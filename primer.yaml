@@ -1,0 +1,26 @@
+schema: 1
+name: velpay                          # the name of its repository (contract 3 rule 32)
+kind: service                         # a dependency of a product: one copy beside each instance (TZ 1.2)
+
+stacks:
+  velpay:                             # the stack's own entry: named as the stack
+    compose: docker-compose.yml
+    app:     { service: app, port: 8000, health: /health, ready: /ready }
+    migrate: python -m alembic upgrade head
+    test:    { run: python -m pytest tests/ --junitxml=/tmp/junit.xml, target: test }
+    persistent: true                  # records of payments outlive destroy and reinstall
+
+env:                                  # where each variable comes from; no values here
+  POSTGRES_PASSWORD:         { source: minted }
+  VELPAY_URL:                { source: address }              # seam: the API's internal address
+  VELPAY_INVOICE_KEY:        { source: minted }               # seam: the key invoices are signed with
+  VELPAY_API_KEY:            { source: minted }               # seam: the product's key to the feed
+  VELPAY_PUBLIC_URL:         { source: seam, from: product }  # the payment page: root of its domain
+  VELPAY_PRODUCT_ORIGIN:     { source: seam, from: product }  # the origin of the product's frontend
+  VELPAY_CONNECTION_SECRETS: { source: asked }                # JSON by connection identifier (TZ 10.4)
+  VELPAY_PROFILE:            { source: param }                # the label of the instance's profile (TZ 7.1)
+
+requires: [VELPAY_PUBLIC_URL, VELPAY_PRODUCT_ORIGIN]          # seams the product gives (contract 1.2)
+provides: [VELPAY_URL, VELPAY_INVOICE_KEY, VELPAY_API_KEY]    # seams velpay gives: names of env
+
+report: { health: /health, ready: /ready, logs: json, junit: true }

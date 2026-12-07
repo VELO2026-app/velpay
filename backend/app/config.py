@@ -1,0 +1,110 @@
+"""Settings of the running backend, read from the environment at start.
+
+Every variable is required; a missing, empty or malformed one stops the start
+with its name (refusal by default, par0 3). The text of the refusal never
+carries the value given (``hide_input_in_errors``, par0 15): two of the
+variables are keys and one holds the secrets of the agents' connections.
+
+Where each variable comes from is ``env`` of ``primer.yaml``:
+
+* ``VELPAY_INVOICE_KEY``, ``VELPAY_API_KEY`` -- minted by the machine and
+  given to the product as seams (``provides``);
+* ``VELPAY_PUBLIC_URL`` -- the seam from the product: the address of the
+  payment page, the root of its own domain;
+* ``VELPAY_PRODUCT_ORIGIN`` -- the seam from the product: the origin of its
+  frontend, the only one the page may be framed in and signal to;
+* ``VELPAY_CONNECTION_SECRETS`` -- asked in the instance's passport: a JSON
+  object by connection identifier (TZ 10.4); its inner form is each
+  adapter's, so here only the outer one is checked;
+* ``VELPAY_PROFILE`` -- a parameter of the passport: the opaque label of the
+  instance's profile (TZ 7.1);
+* ``PRIMER_RELEASE``, ``PRIMER_COMMIT`` -- build arguments the image turns
+  into its environment (contract 3 rule 19).
+
+``VELPAY_URL`` (``source: address``) is not here: the machine renders the
+service's own address for the product and reads it back from the env file;
+the backend never needs it (``ci/check_config.py`` names the exception).
+"""
+
+import json
+import re
+from urllib.parse import urlsplit
+
+from pydantic import Field, SecretStr, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# A minted value is 43 characters (token_urlsafe(32)); a shorter key is not one.
+MIN_KEY_LENGTH = 32
+
+PROFILE_LABEL = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}")
+
+
+def _https_root(value: str, name: str) -> str:
+    """An https address ending with ``/``, with no credentials, query or
+    fragment: the form both seams from the product have."""
+    parts = urlsplit(value)
+    if parts.scheme != "https" or not parts.hostname:
+        raise ValueError(f"{name} is not an https address")
+    if parts.username is not None or parts.password is not None:
+        raise ValueError(f"{name} carries credentials")
+    if parts.query or parts.fragment or "?" in value or "#" in value:
+        raise ValueError(f"{name} carries a query or a fragment")
+    if not parts.path.endswith("/"):
+        raise ValueError(f"{name} does not end with /")
+    return value
+
+
+class Settings(BaseSettings):
+    """The environment of the app container."""
+
+    model_config = SettingsConfigDict(
+        populate_by_name=True, extra="ignore", hide_input_in_errors=True
+    )
+
+    release: str = Field(validation_alias="PRIMER_RELEASE", min_length=1)
+    commit: str = Field(validation_alias="PRIMER_COMMIT", min_length=1)
+    invoice_key: SecretStr = Field(
+        validation_alias="VELPAY_INVOICE_KEY", min_length=MIN_KEY_LENGTH
+    )
+    api_key: SecretStr = Field(
+        validation_alias="VELPAY_API_KEY", min_length=MIN_KEY_LENGTH
+    )
+    public_url: str = Field(validation_alias="VELPAY_PUBLIC_URL")
+    product_origin: str = Field(validation_alias="VELPAY_PRODUCT_ORIGIN")
+    connection_secrets: SecretStr = Field(validation_alias="VELPAY_CONNECTION_SECRETS")
+    profile: str = Field(validation_alias="VELPAY_PROFILE")
+
+    @field_validator("public_url")
+    @classmethod
+    def _public_url(cls, value: str) -> str:
+        return _https_root(value, "VELPAY_PUBLIC_URL")
+
+    @field_validator("product_origin")
+    @classmethod
+    def _product_origin(cls, value: str) -> str:
+        _https_root(value, "VELPAY_PRODUCT_ORIGIN")
+        if urlsplit(value).path != "/":
+            raise ValueError("VELPAY_PRODUCT_ORIGIN is an origin: its path is /")
+        return value
+
+    @field_validator("connection_secrets")
+    @classmethod
+    def _connection_secrets(cls, value: SecretStr) -> SecretStr:
+        try:
+            parsed = json.loads(value.get_secret_value())
+        except json.JSONDecodeError:
+            raise ValueError("VELPAY_CONNECTION_SECRETS is not JSON") from None
+        if not isinstance(parsed, dict):
+            raise ValueError("VELPAY_CONNECTION_SECRETS is not a JSON object")
+        if not all(isinstance(item, dict) for item in parsed.values()):
+            raise ValueError(
+                "VELPAY_CONNECTION_SECRETS: a connection's secrets are not an object"
+            )
+        return value
+
+    @field_validator("profile")
+    @classmethod
+    def _profile(cls, value: str) -> str:
+        if not PROFILE_LABEL.fullmatch(value):
+            raise ValueError(f"VELPAY_PROFILE is not ^{PROFILE_LABEL.pattern}$")
+        return value

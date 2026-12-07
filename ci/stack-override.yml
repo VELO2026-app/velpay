@@ -1,0 +1,8 @@
+# CI only: the port the checks of the stack job reach, on the runner's
+# loopback only. The machine and pridem check never read this file:
+# primer.yaml names docker-compose.yml.
+
+services:
+  app:
+    ports:
+      - "127.0.0.1:18001:8000"

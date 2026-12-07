@@ -1,0 +1,250 @@
+"""``Settings``: every variable required, each refused by its form, no value
+in the text of a refusal; and the tests' settings never come from the
+environment (tests/conftest.py)."""
+
+import pytest
+from pydantic import ValidationError
+
+from app.config import Settings
+from tests.conftest import COMMIT, MARKER, RELEASE, TEST_ENV, make_settings
+
+# Every variable Settings reads, written out: a field added to Settings and not
+# here fails test_the_tests_give_every_variable.
+VARIABLES = {
+    "PRIMER_RELEASE",
+    "PRIMER_COMMIT",
+    "VELPAY_INVOICE_KEY",
+    "VELPAY_API_KEY",
+    "VELPAY_PUBLIC_URL",
+    "VELPAY_PRODUCT_ORIGIN",
+    "VELPAY_CONNECTION_SECRETS",
+    "VELPAY_PROFILE",
+}
+
+# Garbage of a wrong form for every variable: read from the environment, each
+# one is refused.
+GARBAGE = {
+    "PRIMER_RELEASE": "",
+    "PRIMER_COMMIT": "",
+    "VELPAY_INVOICE_KEY": "short",
+    "VELPAY_API_KEY": "short",
+    "VELPAY_PUBLIC_URL": "ftp://garbage",
+    "VELPAY_PRODUCT_ORIGIN": "garbage",
+    "VELPAY_CONNECTION_SECRETS": "[not, json",
+    "VELPAY_PROFILE": "GARBAGE!",
+}
+
+
+@pytest.fixture
+def no_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """None of the variables in the environment: a missing value is missing."""
+    for name in VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+
+
+def _refused(values: dict[str, str]) -> ValidationError:
+    with pytest.raises(ValidationError) as caught:
+        make_settings(values)
+    return caught.value
+
+
+def _names(error: ValidationError) -> set[str]:
+    return {str(item["loc"][0]) for item in error.errors()}
+
+
+def test_the_tests_give_every_variable() -> None:
+    """The settings of the tests name every field of ``Settings``: none is
+    left to the environment (the machine gives the test container
+    ``DATABASE_URL`` alone)."""
+    aliases = {str(field.validation_alias) for field in Settings.model_fields.values()}
+    assert aliases == VARIABLES
+    assert set(TEST_ENV) == VARIABLES
+
+
+def test_the_tests_settings_ignore_garbage_in_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The dispatcher's pair to the conftest: with garbage in every variable of
+    the environment the tests' settings are still exactly ``TEST_ENV`` -- and
+    the garbage is real: ``Settings()`` reading that environment refuses."""
+    for name, value in GARBAGE.items():
+        monkeypatch.setenv(name, value)
+    given = make_settings(TEST_ENV)
+    assert given.release == RELEASE
+    assert given.commit == COMMIT
+    assert given.invoice_key.get_secret_value() == TEST_ENV["VELPAY_INVOICE_KEY"]
+    assert given.api_key.get_secret_value() == TEST_ENV["VELPAY_API_KEY"]
+    assert given.public_url == "https://pay.instance.test/"
+    assert given.product_origin == "https://instance.test/"
+    secrets = TEST_ENV["VELPAY_CONNECTION_SECRETS"]
+    assert given.connection_secrets.get_secret_value() == secrets
+    assert given.profile == "p1"
+    with pytest.raises(ValidationError) as caught:
+        Settings()
+    assert _names(caught.value) == VARIABLES
+
+
+@pytest.mark.usefixtures("no_env")
+@pytest.mark.parametrize("name", sorted(VARIABLES))
+def test_a_missing_variable_stops_the_start_with_its_name(name: str) -> None:
+    """Twin LACK: absent -- refused, named."""
+    values = {k: v for k, v in TEST_ENV.items() if k != name}
+    assert _names(_refused(values)) == {name}
+
+
+@pytest.mark.usefixtures("no_env")
+@pytest.mark.parametrize("name", sorted(VARIABLES))
+def test_an_empty_variable_stops_the_start_with_its_name(name: str) -> None:
+    """Twin EMPTY: present and empty -- refused, named."""
+    assert _names(_refused({**TEST_ENV, name: ""})) == {name}
+
+
+@pytest.mark.usefixtures("no_env")
+def test_every_bad_variable_is_named_at_once() -> None:
+    """Several at once: one refusal names them all."""
+    error = _refused({**TEST_ENV, **GARBAGE})
+    assert _names(error) == VARIABLES
+
+
+@pytest.mark.usefixtures("no_env")
+@pytest.mark.parametrize("name", ["VELPAY_INVOICE_KEY", "VELPAY_API_KEY"])
+def test_a_key_shorter_than_32_is_refused(name: str) -> None:
+    assert _names(_refused({**TEST_ENV, name: "k" * 31})) == {name}
+    assert make_settings({**TEST_ENV, name: "k" * 32})
+
+
+URL_FORMS = [
+    ("http://pay.instance.test/", False),
+    ("https://pay.instance.test", False),
+    ("https:///", False),
+    ("https://user:pw@pay.instance.test/", False),
+    ("https://pay.instance.test/?a=1", False),
+    ("https://pay.instance.test/?", False),
+    ("https://pay.instance.test/#x", False),
+    ("https://pay.instance.test/#", False),
+    ("pay.instance.test/", False),
+    ("https://pay.instance.test/", True),
+    ("https://pay.instance.test:8443/", True),
+]
+
+
+@pytest.mark.usefixtures("no_env")
+@pytest.mark.parametrize(("value", "accepted"), URL_FORMS)
+def test_the_public_url_is_an_https_root(value: str, accepted: bool) -> None:
+    """The seam from the product: ``https://<domain pay>/`` (contract 1.2)."""
+    values = {**TEST_ENV, "VELPAY_PUBLIC_URL": value}
+    if accepted:
+        assert make_settings(values).public_url == value
+    else:
+        assert _names(_refused(values)) == {"VELPAY_PUBLIC_URL"}
+
+
+@pytest.mark.usefixtures("no_env")
+def test_the_public_url_may_have_a_path_ending_with_a_slash() -> None:
+    """The rules of the form ask for a trailing ``/``, not for the root."""
+    values = {**TEST_ENV, "VELPAY_PUBLIC_URL": "https://instance.test/pay/"}
+    assert make_settings(values).public_url == "https://instance.test/pay/"
+
+
+@pytest.mark.usefixtures("no_env")
+@pytest.mark.parametrize(("value", "accepted"), URL_FORMS)
+def test_the_product_origin_has_the_form_of_the_public_url(
+    value: str, accepted: bool
+) -> None:
+    values = {**TEST_ENV, "VELPAY_PRODUCT_ORIGIN": value}
+    if accepted:
+        assert make_settings(values).product_origin == value
+    else:
+        assert _names(_refused(values)) == {"VELPAY_PRODUCT_ORIGIN"}
+
+
+@pytest.mark.usefixtures("no_env")
+@pytest.mark.parametrize(
+    "value", ["https://instance.test/app/", "https://instance.test//"]
+)
+def test_the_product_origin_is_an_origin_its_path_is_slash(value: str) -> None:
+    """An origin has no path (contract 3.4, 3.5): only ``/``."""
+    values = {**TEST_ENV, "VELPAY_PRODUCT_ORIGIN": value}
+    assert _names(_refused(values)) == {"VELPAY_PRODUCT_ORIGIN"}
+
+
+@pytest.mark.usefixtures("no_env")
+@pytest.mark.parametrize(
+    "value",
+    [
+        "[not, json",
+        "[]",
+        '"a string"',
+        "42",
+        "null",
+        '{"conn-1": "a string"}',
+        '{"conn-1": {"secret": "x"}, "conn-2": []}',
+    ],
+)
+def test_connection_secrets_are_a_json_object_of_objects(value: str) -> None:
+    values = {**TEST_ENV, "VELPAY_CONNECTION_SECRETS": value}
+    assert _names(_refused(values)) == {"VELPAY_CONNECTION_SECRETS"}
+
+
+@pytest.mark.usefixtures("no_env")
+@pytest.mark.parametrize(
+    "value", ["{}", '{"conn-1": {}}', '{"a": {"k": 1}, "b": {"k": "v"}}']
+)
+def test_connection_secrets_of_any_number_of_connections_are_taken(value: str) -> None:
+    """Zero connections is a form too: the number changes in the passport,
+    not in ``primer.yaml`` (TZ 10.4); the inner form is each adapter's."""
+    values = {**TEST_ENV, "VELPAY_CONNECTION_SECRETS": value}
+    assert make_settings(values).connection_secrets.get_secret_value() == value
+
+
+@pytest.mark.usefixtures("no_env")
+@pytest.mark.parametrize(
+    ("value", "accepted"),
+    [
+        ("p1", True),
+        ("a", True),
+        ("abcd", True),
+        ("a-b_c9", True),
+        ("a" * 63, True),
+        ("a" * 64, False),
+        ("P1", False),
+        ("-a", False),
+        ("_a", False),
+        ("a b", False),
+        ("a.b", False),
+        ("a\n", False),
+    ],
+)
+def test_the_profile_label_is_opaque_and_plain(value: str, accepted: bool) -> None:
+    values = {**TEST_ENV, "VELPAY_PROFILE": value}
+    if accepted:
+        assert make_settings(values).profile == value
+    else:
+        assert _names(_refused(values)) == {"VELPAY_PROFILE"}
+
+
+@pytest.mark.usefixtures("no_env")
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("VELPAY_INVOICE_KEY", f"{MARKER}-short"),
+        ("VELPAY_API_KEY", f"{MARKER}-short"),
+        ("VELPAY_CONNECTION_SECRETS", f'{{"conn-1": "{MARKER}"}}'),
+        ("VELPAY_CONNECTION_SECRETS", f"{MARKER} not json"),
+        ("VELPAY_CONNECTION_SECRETS", f'["{MARKER}"]'),
+    ],
+)
+def test_a_refusal_never_carries_the_value(name: str, value: str) -> None:
+    """par0 10 and 15, the secrets fence: the text of the refusal -- what the
+    start prints -- names the variable and carries nothing of its value."""
+    error = _refused({**TEST_ENV, name: value})
+    assert _names(error) == {name}
+    assert name in str(error)
+    assert MARKER not in str(error)
+
+
+def test_secrets_are_hidden_in_the_settings_repr() -> None:
+    """A logged ``Settings`` shows no key and no connection secret."""
+    given = make_settings(TEST_ENV)
+    assert MARKER not in repr(given)
+    assert MARKER not in str(given)
