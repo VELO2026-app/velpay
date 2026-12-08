@@ -28,6 +28,13 @@ hold, a missing secret of an enabled connection -- the factory raises, the
 server does not start and ``/ready`` is never green (TZ 7.3, 10.12). The
 profile's label and the fingerprint of what was taken are in
 ``/health.details.config``.
+
+The page itself (``app.page_view``, DM-261) is served from the root, its
+Brand read before the factory returns by the loader of ``python -m
+app.validate payments`` (``app.brand``): no ``VELPAY_PAYMENTS_DIR`` -- the
+neutral look; a directory of a wrong form -- the factory raises, as for the
+configuration (``brand.refused``). What was taken is in
+``/health.details.brand``.
 """
 
 import asyncio
@@ -46,6 +53,8 @@ from starlette.types import ASGIApp
 from app.agents.boundary import TIMEOUTS, Connections
 from app.agents.interface import HttpClient
 from app.agents.registry import Known, discover
+from app.brand import NEUTRAL_BRAND, Brand, BrandError
+from app.brand import load as load_brand
 from app.config import Settings
 from app.configuration.loader import ActiveProfile, ConfigError, load
 from app.database import at_head, database_url, make_engine, read_revision, script_head
@@ -53,6 +62,8 @@ from app.feed import FeedState
 from app.feed import install as install_feed
 from app.page import PageState, now
 from app.page import router as page_router
+from app.page_view import PageHeaders, PageView, read_page
+from app.page_view import router as page_view_router
 from app.payments import PaymentsState
 from app.payments import router as payments_router
 from app.profile import Publisher, body
@@ -103,6 +114,22 @@ def take_profile(settings: Settings, agents: Mapping[str, Known]) -> ActiveProfi
         raise
 
 
+def take_brand(settings: Settings) -> Brand:
+    """The Brand of ``VELPAY_PAYMENTS_DIR``, or the neutral one with no
+    variable; ``BrandError`` is logged with every problem and raised."""
+    if settings.payments_dir is None:
+        return NEUTRAL_BRAND
+    try:
+        return load_brand(Path(settings.payments_dir))
+    except BrandError as refused:
+        logger.error(
+            "the Brand is refused: %d problems",
+            len(refused.problems),
+            extra={"event": "brand.refused", "ctx": {"problems": refused.problems}},
+        )
+        raise
+
+
 def create_app(
     settings: Settings | None = None,
     url: str | None = None,
@@ -114,6 +141,13 @@ def create_app(
     settings = settings or Settings()
     known = discover() if agents is None else agents
     active = take_profile(settings, known)
+    brand = take_brand(settings)
+    index, files = read_page()
+    taken: dict[str, JsonValue] = {
+        "skin": brand.skin != NEUTRAL_BRAND.skin,
+        "logo": brand.logo is not None,
+        "languages": [*sorted(brand.texts)],
+    }
     config: dict[str, JsonValue] = {
         "profile": active.label,
         "fingerprint": active.fingerprint,
@@ -176,6 +210,15 @@ def create_app(
         clock=clock,
     )
     app.include_router(payments_router)
+    app.state.page_view = PageView(
+        brand=brand,
+        product_origin=settings.product_origin,
+        connections=connections,
+        index=index,
+        files=files,
+    )
+    app.include_router(page_view_router)
+    app.add_middleware(PageHeaders)
     install_feed(
         app,
         FeedState(
@@ -200,6 +243,7 @@ def create_app(
         details=lambda: {
             "script_head": head,
             "config": config,
+            "brand": taken,
             "connections": connections.details(),
         },
     )

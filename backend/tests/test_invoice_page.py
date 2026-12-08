@@ -173,7 +173,13 @@ def test_the_route_answers_under_the_request_id(client: TestClient) -> None:
 # -- a new key -----------------------------------------------------------------------
 
 OPEN_BODY = {
-    "invoice": {"key": "k-1", "amount": 50_000, "currency": "EUR", "status": "open"},
+    "invoice": {
+        "key": "k-1",
+        "amount": 50_000,
+        "currency": "EUR",
+        "minor_unit": 2,
+        "status": "open",
+    },
     "channels": [
         {"id": "card", "kind": "card", "charge": 50_750, "fee": 750},
         {"id": "qr", "kind": "qr", "charge": 50_250, "fee": 250},

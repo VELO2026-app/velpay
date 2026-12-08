@@ -25,7 +25,7 @@ from tests.conftest import client_for, query_scalar
 from tests.fakes import ANY, script
 from tests.test_invoice_page import CHANNELS, NOW, make_app, raw_token, token
 
-ACTION = PageAction(kind="external", url="https://agent.example/pay/1")
+ACTION = PageAction(kind="external", url="https://pay.fake-agent.example/pay/1")
 EMBEDDED = PageAction(kind="embedded", params={"widget": "w-1"})
 
 

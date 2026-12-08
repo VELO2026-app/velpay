@@ -20,7 +20,10 @@ run time for this job only and are never printed.
   ``velpay``, ``seams.provides`` are its three seams and
   ``requires_satisfied`` is true; ``details.config`` names the profile of
   ``VELPAY_PROFILE`` and a fingerprint ``sha256:<64 hex>`` -- the package the
-  override mounts was read (DM-255);
+  override mounts was read (DM-255); ``details.brand`` is the tests' Brand
+  the override mounts -- its own skin, a logo, ``pt-br`` and ``uk`` (DM-261);
+* the page is in the image: ``/`` answers 200 with the page, and its files
+  ``/page.css``, ``/logic.js``, ``/page.js`` answer 200;
 * no throwaway secret of the stack -- the two keys, the connections' secrets,
   the database's password -- is in ``/health``, ``/ready`` or the app's log
   (par0 10, the secrets fence, on the live stack).
@@ -177,6 +180,14 @@ def down(folder: Path) -> int:
 # -- reading answers -------------------------------------------------------
 
 
+# What /health says of the tests' Brand, mounted by the override
+# (backend/tests/fixtures/payments).
+BRAND = {"skin": True, "logo": True, "languages": ["pt-br", "uk"]}
+
+# The page and its files, each answering 200 (DM-261).
+PAGE = ("/", "/page.css", "/logic.js", "/page.js")
+
+
 def health_problems(text: str) -> list[str]:
     """What is wrong with the body of ``/health`` of a healthy velpay."""
     try:
@@ -201,6 +212,9 @@ def health_problems(text: str) -> list[str]:
         problems.append(f"/health alembic_head: {body.get('alembic_head')!r}")
     details = body.get("details")
     config = details.get("config") if isinstance(details, dict) else None
+    brand = details.get("brand") if isinstance(details, dict) else None
+    if brand != BRAND:
+        problems.append(f"/health details.brand: {brand!r}, not {BRAND!r}")
     if not isinstance(config, dict):
         problems.append(f"/health details.config: {config!r}")
     else:
@@ -251,6 +265,12 @@ def check(folder: Path) -> int:
     if health_status != 200:
         problems.append(f"app /health: HTTP {health_status}")
     problems += health_problems(health)
+    for path in PAGE:
+        page_status, page = request(path)
+        if page_status != 200:
+            problems.append(f"app {path}: HTTP {page_status}")
+        elif path == "/" and 'name="velpay-product-origin"' not in page:
+            problems.append("app /: not the page")
     log = run(compose(folder, "logs", "--no-color", "app"), capture=True)
     if not log.strip():
         problems.append("app: no log line to look for secrets in")
@@ -260,7 +280,10 @@ def check(folder: Path) -> int:
     for problem in problems:
         print(problem, file=sys.stderr)
     if not problems:
-        print("app: ready, healthy, its seams as declared, no secret shown")
+        print(
+            "app: ready, healthy, its seams as declared, its Brand and page,"
+            " no secret shown"
+        )
     return 1 if problems else 0
 
 
@@ -281,6 +304,7 @@ GOOD = {
     "details": {
         "script_head": "0001",
         "config": {"profile": "ci", "fingerprint": "sha256:" + "0" * 64},
+        "brand": BRAND,
     },
 }
 
@@ -309,7 +333,15 @@ def selftest() -> int:
         "another profile": {
             **GOOD,
             "details": {
-                "config": {"profile": "p1", "fingerprint": "sha256:" + "0" * 64}
+                "config": {"profile": "p1", "fingerprint": "sha256:" + "0" * 64},
+                "brand": BRAND,
+            },
+        },
+        "no Brand taken": {
+            **GOOD,
+            "details": {
+                **GOOD["details"],  # type: ignore[dict-item]
+                "brand": {"skin": False, "logo": False, "languages": []},
             },
         },
         "a fingerprint of another form": {

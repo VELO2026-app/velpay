@@ -47,7 +47,8 @@ def client(tmp_path: Path, migrated_db: str) -> Iterator[TestClient]:
 
 def attempt(client: TestClient) -> uuid.UUID:
     script("c1").expect(
-        "create_payment", returns=PageAction(kind="external", url="https://a.example/p")
+        "create_payment",
+        returns=PageAction(kind="external", url="https://pay.fake-agent.example/p"),
     )
     response = client.post(
         "/v1/page/payment", json={"token": token(), "channel": "card"}

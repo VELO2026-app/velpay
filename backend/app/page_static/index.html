@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="velpay-product-origin" content="__VELPAY_PRODUCT_ORIGIN__">
+<meta name="velpay-agent-hosts" content="__VELPAY_AGENT_HOSTS__">
+<title>Payment</title>
+<link rel="stylesheet" href="/page.css">
+<link rel="stylesheet" href="/brand/skin.css">
+<script type="module" src="/page.js"></script>
+</head>
+<body>
+<main>
+  <header>
+    <img id="logo" alt="" hidden>
+    <h1 id="title"></h1>
+  </header>
+  <p id="notice" role="status" aria-live="polite"></p>
+  <section id="choose" hidden>
+    <h2 id="choose-title"></h2>
+    <ul id="channels"></ul>
+  </section>
+  <section id="wait" hidden>
+    <p id="wait-text"></p>
+    <iframe id="frame" title="" hidden referrerpolicy="no-referrer"
+      sandbox="allow-scripts allow-forms allow-same-origin allow-popups allow-popups-to-escape-sandbox"></iframe>
+    <button id="close" type="button"></button>
+  </section>
+</main>
+</body>
+</html>

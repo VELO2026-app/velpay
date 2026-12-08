@@ -10,6 +10,13 @@ carry what the agent sent) and raised to the caller as
 ``ConnectionFailedError``. ``CancelledError`` and the like are not an
 adapter's error and pass.
 
+The action of the page is in form (DM-261) when an ``external`` or a
+``frame`` leads to an https address on a host of the agent's own
+``external_hosts`` -- exactly that host, no credentials, no port -- with no
+parameters, and an ``embedded`` has parameters and no address. An address
+elsewhere is the agent's answer not in form: the page never gets it, so it
+never frames nor asks the product to open a page the profile does not name.
+
 After ``health.failures`` errors in a row a connection is unhealthy: it leaves
 ``available()`` -- its channels are hidden, the limits recomputed by whoever
 reads that set (``app.pricing``). A success counts it back to zero and
@@ -48,9 +55,10 @@ import asyncio
 import logging
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass
 from typing import Final, Literal, TypeVar
+from urllib.parse import urlsplit
 
 from pydantic import JsonValue
 
@@ -109,11 +117,26 @@ class _Health:
     failures_allowed: int
     retry_s: float
     timeouts: Mapping[Call, float]
+    hosts: frozenset[str]
     failures: int = 0
     unhealthy_since: float | None = None
 
 
-def _page_action(action: object) -> bool:
+def agent_address(url: str, hosts: Collection[str]) -> bool:
+    """An https address on one of ``hosts`` exactly as declared: no
+    credentials, no port, no space or control character anywhere (DM-261).
+    The netloc must equal the host, so ``user@host``, ``host:port`` and a
+    backslash -- which a browser reads as ``/`` -- never pass."""
+    if any(char.isspace() or ord(char) < 0x20 or ord(char) == 0x7F for char in url):
+        return False
+    try:
+        parts = urlsplit(url)
+    except ValueError:  # a broken bracket of IPv6: no address of a host
+        return False
+    return parts.scheme == "https" and parts.netloc in hosts
+
+
+def _page_action(action: object, hosts: Collection[str]) -> bool:
     if not isinstance(action, PageAction):
         return False
     if action.kind == "embedded":
@@ -122,10 +145,10 @@ def _page_action(action: object) -> bool:
             and isinstance(action.params, Mapping)
             and bool(action.params)
         )
-    if action.kind == "external":
+    if action.kind in ("external", "frame"):
         return (
             isinstance(action.url, str)
-            and action.url.startswith("https://")
+            and agent_address(action.url, hosts)
             and not action.params
         )
     return False
@@ -199,6 +222,7 @@ class Connections:
                 failures_allowed=config.health.failures,
                 retry_s=float(config.health.retry_s),
                 timeouts=timeouts,
+                hosts=agent.external_hosts,
             )
 
     # -- the state ------------------------------------------------------------
@@ -207,6 +231,16 @@ class Connections:
         """The enabled connections that are healthy now."""
         return frozenset(
             ident for ident, h in self._health.items() if h.unhealthy_since is None
+        )
+
+    def hosts(self) -> frozenset[str]:
+        """The ``external_hosts`` of the agents of the available connections:
+        the hosts an action of the page may lead to now (DM-261)."""
+        return frozenset(
+            host
+            for health in self._health.values()
+            if health.unhealthy_since is None
+            for host in health.hosts
         )
 
     def details(self) -> dict[str, JsonValue]:
@@ -280,8 +314,15 @@ class Connections:
         return result
 
     async def create_payment(self, ident: str, request: PaymentRequest) -> PageAction:
+        """An address of ``external`` or ``frame`` off the agent's own
+        ``external_hosts`` is not in form: an error of the connection."""
+        health = self._health.get(ident)
+        hosts = health.hosts if health is not None else frozenset[str]()
         action = await self._call(
-            ident, "create_payment", lambda a: a.create_payment(request), _page_action
+            ident,
+            "create_payment",
+            lambda a: a.create_payment(request),
+            lambda found: _page_action(found, hosts),
         )
         self._succeeded(ident)
         return action

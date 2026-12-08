@@ -1,6 +1,10 @@
-"""``Settings``: every variable required, each refused by its form, no value
-in the text of a refusal; and the tests' settings never come from the
-environment (tests/conftest.py)."""
+"""``Settings``: every variable required but ``VELPAY_PAYMENTS_DIR``, each
+refused by its form, no value in the text of a refusal; and the tests'
+settings never come from the environment (tests/conftest.py).
+
+Changed by DM-261: ``VELPAY_PAYMENTS_DIR`` -- the variable of
+``accepts.texts`` the machine gives only with the package -- may be absent;
+given, it is refused by its form like any other."""
 
 import pytest
 from pydantic import ValidationError
@@ -20,7 +24,12 @@ VARIABLES = {
     "VELPAY_CONNECTION_SECRETS",
     "VELPAY_PROFILE",
     "VELPAY_CONFIG_DIR",
+    "VELPAY_PAYMENTS_DIR",
 }
+
+# The one variable that may not come (ci/check_config.py OPTIONAL).
+OPTIONAL = {"VELPAY_PAYMENTS_DIR"}
+REQUIRED = VARIABLES - OPTIONAL
 
 # Garbage of a wrong form for every variable: read from the environment, each
 # one is refused.
@@ -34,6 +43,7 @@ GARBAGE = {
     "VELPAY_CONNECTION_SECRETS": "[not, json",
     "VELPAY_PROFILE": "GARBAGE!",
     "VELPAY_CONFIG_DIR": "relative/garbage",
+    "VELPAY_PAYMENTS_DIR": "relative/garbage",
 }
 
 
@@ -81,17 +91,33 @@ def test_the_tests_settings_ignore_garbage_in_the_environment(
     secrets = TEST_ENV["VELPAY_CONNECTION_SECRETS"]
     assert given.connection_secrets.get_secret_value() == secrets
     assert given.profile == "p1"
+    assert given.payments_dir == TEST_ENV["VELPAY_PAYMENTS_DIR"]
     with pytest.raises(ValidationError) as caught:
         Settings()
     assert _names(caught.value) == VARIABLES
 
 
 @pytest.mark.usefixtures("no_env")
-@pytest.mark.parametrize("name", sorted(VARIABLES))
+@pytest.mark.parametrize("name", sorted(REQUIRED))
 def test_a_missing_variable_stops_the_start_with_its_name(name: str) -> None:
     """Twin LACK: absent -- refused, named."""
     values = {k: v for k, v in TEST_ENV.items() if k != name}
     assert _names(_refused(values)) == {name}
+
+
+@pytest.mark.usefixtures("no_env")
+def test_no_brand_is_no_variable_and_starts() -> None:
+    """Twin LACK of the optional one: the passport gives no package of texts,
+    the machine gives no variable -- the start goes on, with no Brand."""
+    values = {k: v for k, v in TEST_ENV.items() if k != "VELPAY_PAYMENTS_DIR"}
+    assert make_settings(values).payments_dir is None
+
+
+@pytest.mark.usefixtures("no_env")
+@pytest.mark.parametrize("value", ["relative/payments", "payments", "./payments"])
+def test_the_payments_dir_is_an_absolute_path(value: str) -> None:
+    values = {**TEST_ENV, "VELPAY_PAYMENTS_DIR": value}
+    assert _names(_refused(values)) == {"VELPAY_PAYMENTS_DIR"}
 
 
 @pytest.mark.usefixtures("no_env")

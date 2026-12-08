@@ -1,7 +1,11 @@
 """Settings of the running backend, read from the environment at start.
 
-Every variable is required; a missing, empty or malformed one stops the start
-with its name (refusal by default, par0 3). The text of the refusal never
+Every variable is required but one; a missing, empty or malformed one stops
+the start with its name (refusal by default, par0 3). The one is
+``VELPAY_PAYMENTS_DIR``: the product connects its Brand to the page or does
+not (contract for products 1.5), and with no Brand the page shows its neutral
+look -- the owner's decision (TZ 8.3), not a default of money. Given, it is
+checked as strictly as the others. The text of the refusal never
 carries the value given (``hide_input_in_errors``, par0 15): two of the
 variables are keys and one holds the secrets of the agents' connections.
 
@@ -22,13 +26,19 @@ Where each variable comes from is ``env`` of ``primer.yaml``:
   path of the product's package ``velpay-config`` mounted in velpay, the
   variable of ``accepts.velpay-config`` (contract for products 1.3); an
   absolute path, read by ``app.configuration`` at the start;
+* ``VELPAY_PAYMENTS_DIR`` -- not a key of ``env`` either: the path of the
+  section ``payments`` of the product's package of the slot ``texts``, the
+  variable of ``accepts.texts`` (contract for products 1.5); the machine
+  gives it only when the instance's passport gives that package, so it may
+  not come; an absolute path, read by ``app.brand`` at the start (DM-261);
 * ``PRIMER_RELEASE``, ``PRIMER_COMMIT`` -- build arguments the image turns
   into its environment (contract 3 rule 19).
 
 ``VELPAY_URL`` (``source: address``) is not here: the machine renders the
 service's own address for the product and reads it back from the env file;
 the backend never needs it (``ci/check_config.py`` names the exception, and
-names ``VELPAY_CONFIG_DIR`` as the one variable compose does not give).
+names ``VELPAY_CONFIG_DIR`` and ``VELPAY_PAYMENTS_DIR``, the variables of
+``accepts``, as the ones compose does not give).
 """
 
 import json
@@ -80,6 +90,9 @@ class Settings(BaseSettings):
     connection_secrets: SecretStr = Field(validation_alias="VELPAY_CONNECTION_SECRETS")
     profile: str = Field(validation_alias="VELPAY_PROFILE")
     config_dir: str = Field(validation_alias="VELPAY_CONFIG_DIR")
+    payments_dir: str | None = Field(
+        default=None, validation_alias="VELPAY_PAYMENTS_DIR"
+    )
 
     @field_validator("public_url")
     @classmethod
@@ -121,4 +134,11 @@ class Settings(BaseSettings):
     def _config_dir(cls, value: str) -> str:
         if not PurePosixPath(value).is_absolute():
             raise ValueError("VELPAY_CONFIG_DIR is not an absolute path")
+        return value
+
+    @field_validator("payments_dir")
+    @classmethod
+    def _payments_dir(cls, value: str | None) -> str | None:
+        if value is not None and not PurePosixPath(value).is_absolute():
+            raise ValueError("VELPAY_PAYMENTS_DIR is not an absolute path")
         return value

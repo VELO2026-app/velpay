@@ -5,9 +5,12 @@ sends it in the body, ``{"token": "..."}``; no key of the API -- the
 signature is the proof. Only velpay's page reads it: its form is velpay's,
 not the contract's for products (the answer to the gate of DM-257).
 
-* 200 -- ``{"invoice": {"key", "amount", "currency", "status"}, "channels":
-  [{"id", "kind", "charge", "fee"}]}``: the invoice is open, each channel
-  with the amount charged and its fee, in minor units;
+* 200 -- ``{"invoice": {"key", "amount", "currency", "minor_unit",
+  "status"}, "channels": [{"id", "kind", "charge", "fee"}]}``: the invoice
+  is open, each channel with the amount charged and its fee, in minor units;
+  ``minor_unit`` -- the decimals of the currency by ISO 4217
+  (``app.iso4217``), so the page shows an amount exactly, never by the
+  browser's own table (DM-261);
 * 422 -- ``{"code": "<code>"}`` for any refusal (contract 6): the page shows
   the text of the instance's Brand for it.
 
@@ -26,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from app.agents.boundary import Connections
 from app.configuration.loader import ActiveProfile
 from app.invoices import Outcome, RefusalError, accept
+from app.iso4217 import minor_units
 
 router = APIRouter()
 
@@ -53,12 +57,16 @@ def _answer(outcome: Outcome) -> JSONResponse:
     if outcome.code is not None:
         return _refused(outcome.code)
     invoice = outcome.invoice
+    unit = minor_units(invoice.currency)
+    if unit is None:
+        raise RuntimeError("an invoice taken is of a money currency (DM-257)")
     return JSONResponse(
         {
             "invoice": {
                 "key": invoice.key,
                 "amount": invoice.amount,
                 "currency": invoice.currency,
+                "minor_unit": unit,
                 "status": outcome.status,
             },
             "channels": [

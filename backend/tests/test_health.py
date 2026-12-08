@@ -15,6 +15,7 @@ from app.database import make_engine, read_revision, script_head
 from app.main import MAX_UPLOAD_MB, create_app
 from primer_report import Health
 from tests.conftest import (
+    BRAND_DETAILS,
     COMMIT,
     CONFIG_DETAILS,
     MARKER,
@@ -74,6 +75,10 @@ def test_health_has_the_eleven_fields_of_protocol_9_1(
 
     Changed by DM-258: ``details`` carries ``connections`` -- each connection's
     state; the configuration of these tests has none.
+
+    Changed by DM-261: ``details`` carries ``brand`` -- what was taken of the
+    Brand of the page; the tests' Brand (tests/fixtures/payments) has its own
+    skin, a logo and two languages.
     """
     client: TestClient = request.getfixturevalue(state)
     response = client.get("/health")
@@ -84,6 +89,7 @@ def test_health_has_the_eleven_fields_of_protocol_9_1(
     assert body[DETAILS] == {
         "script_head": script_head(),
         "config": CONFIG_DETAILS,
+        "brand": BRAND_DETAILS,
         "connections": {},
     }
     Health.model_validate(body)

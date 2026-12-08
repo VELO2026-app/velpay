@@ -105,12 +105,13 @@ jobs:
         run: python ci/check_config.py
 
   accepts:
-    # The command the machine runs from accepts.velpay-config before a deploy,
-    # and its selftest planting each defect, on the package of the tests --
-    # every form of the package, kept with the code. The package as it is
-    # published is checked by package.yml: an alarm, not a gate of the
+    # The commands the machine runs from accepts before a deploy, and their
+    # selftests planting each defect, on the data of the tests -- every form
+    # of it, kept with the code: velpay-config (accepts.velpay-config) and the
+    # Brand's payments/ (accepts.texts, DM-261). The package velpay-config as
+    # it is published is checked by package.yml: an alarm, not a gate of the
     # release button (TZ 12.3, DM-266).
-    name: The command of accepts on the package of the tests
+    name: The commands of accepts on the data of the tests
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -123,11 +124,30 @@ jobs:
           python -m venv .venv
           .venv/bin/pip install --require-hashes -r requirements.lock
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
-      - name: The package of the tests, by the command of accepts
+      - name: The data of the tests, by the commands of accepts
         working-directory: backend
         run: |
           python -m app.validate velpay-config tests/fixtures/config
-          python -m app.validate --selftest tests/fixtures/config
+          python -m app.validate velpay-config --selftest tests/fixtures/config
+          python -m app.validate payments tests/fixtures/payments
+          python -m app.validate payments --selftest tests/fixtures/payments
+
+  page:
+    # The logic of the payment page (backend/app/page_static/logic.js) by the
+    # runner built into Node: no package of npm, nothing installed but Node
+    # itself, pinned by the action's commit and its exact version (DM-261).
+    name: The logic of the page, node --test
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: "22.23.5"
+      - name: node --test
+        run: node --test "tests/js/**/*.test.mjs"
 
   stack:
     name: The stack on throwaway values

@@ -1,0 +1,99 @@
+/* The payment page. Colours and font are the Brand's: /brand/skin.css sets
+   the custom properties below, after this file. No font is loaded. */
+
+:root {
+  --velpay-primary: #1f4fd1;
+  --velpay-background: #ffffff;
+  --velpay-text: #1a1a1a;
+  --velpay-error: #b3261e;
+  --velpay-font: system-ui;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+[hidden] { display: none !important; }
+
+html, body {
+  margin: 0;
+  background: var(--velpay-background);
+  color: var(--velpay-text);
+  font-family: var(--velpay-font);
+  font-size: 16px;
+  line-height: 1.4;
+}
+
+main {
+  max-width: 28rem;
+  margin: 0 auto;
+  padding: 1.25rem 1rem 2rem;
+}
+
+header {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+#logo {
+  width: 2.5rem;
+  height: 2.5rem;
+  object-fit: contain;
+}
+
+h1 { font-size: 1.375rem; margin: 0; }
+h2 { font-size: 1.0625rem; margin: 1.25rem 0 0.75rem; }
+
+#notice { min-height: 1.4em; margin: 1rem 0 0; }
+#notice.refused, #notice.failure { color: var(--velpay-error); }
+
+#channels {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.75rem;
+}
+
+button {
+  font: inherit;
+  cursor: pointer;
+}
+
+.channel {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0.25rem 1rem;
+  text-align: start;
+  padding: 0.875rem 1rem;
+  border: 2px solid var(--velpay-primary);
+  border-radius: 0.5rem;
+  background: var(--velpay-primary);
+  color: var(--velpay-background);
+}
+
+.channel .kind { font-weight: 600; }
+.channel .pay { justify-self: end; font-weight: 600; }
+.channel .total, .channel .fee { font-size: 0.9375rem; }
+
+button:focus-visible {
+  outline: 3px solid var(--velpay-text);
+  outline-offset: 2px;
+}
+
+button:disabled { cursor: wait; opacity: 0.7; }
+
+#frame {
+  width: 100%;
+  height: 32rem;
+  border: 0;
+  margin: 0.75rem 0;
+}
+
+#close {
+  padding: 0.75rem 1.25rem;
+  border: 2px solid var(--velpay-primary);
+  border-radius: 0.5rem;
+  background: var(--velpay-background);
+  color: var(--velpay-text);
+}

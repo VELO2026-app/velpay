@@ -15,11 +15,11 @@ a) every key of ``env`` is a variable of the compose file (``${KEY``), but
 b) the keys of ``env`` the compose file uses are exactly the environment of
    CI -- a key CI does not give leaves the stack job without it, a value CI
    gives that ``env`` lacks is one the machine will never give;
-c) every field of ``Settings`` is required (refusal by default, par0 3) and
-   its variable comes in the environment of the ``app`` service in compose,
-   or is one the machine sets itself (``MACHINE_SETS``); every variable of
-   the ``app`` service is read -- by ``Settings`` or by the module named in
-   ``READ_ELSEWHERE``;
+c) every field of ``Settings`` is required (refusal by default, par0 3) --
+   but a variable of ``OPTIONAL`` -- and its variable comes in the
+   environment of the ``app`` service in compose, or is one the machine sets
+   itself (``MACHINE_SETS``); every variable of the ``app`` service is read
+   -- by ``Settings`` or by the module named in ``READ_ELSEWHERE``;
 d) the seams have their agreed forms (contract for products 1.2, DM-254):
    ``provides`` and ``requires`` are exactly ``PROVIDES`` and ``REQUIRES``,
    each seam a key of ``env`` with its source, and ``PROVIDES`` of
@@ -27,7 +27,8 @@ d) the seams have their agreed forms (contract for products 1.2, DM-254):
 e) the ``app`` service and every ``test.services`` of a stack are services of
    its compose file;
 f) the workflow runs every check of ci/ and its ``--selftest`` (par0 6.6),
-   and the command of every ``accepts`` with ``--selftest`` too;
+   and the command of every ``accepts`` -- once on its own, once as
+   ``<command> --selftest``;
 g) every workflow checks out another repository only at a tag ``vX.Y.Z``
    (``ref``), never its moving ``main`` or its default branch;
 h) tags are made one way only -- the release button (DM-266): no workflow
@@ -51,6 +52,14 @@ be one: the ``env`` of an ``accepts`` of ``primer.yaml``, read by
 ``/primer/data/<kind>`` in the app's environment, mounted there. An
 ``accepts`` whose variable is not named, or a name with no ``accepts``, is a
 problem.
+
+A field of ``Settings`` with a default is the third named exception,
+``OPTIONAL``, and only a variable of ``accepts`` can be one: the machine gives
+that variable only when the instance's passport gives the package of its
+slot (pridem/steps/services.py, ``data_items``). Each is checked to be one:
+named with its reason, a field of ``Settings`` that is not required, a
+variable of ``ACCEPTED``. A default on any other field is a problem, as it
+always was.
 
 Nothing checked is a problem too: a check that finds no key, no service or no
 required field to check proves nothing.
@@ -106,6 +115,23 @@ ACCEPTED: Mapping[str, str] = {
         "accepts.velpay-config.env -- the machine mounts the product's package"
         " velpay-config in app and gives its path by its own override; a key of"
         " env with that name is refused (S.accepts-env), compose never names it"
+    ),
+    "VELPAY_PAYMENTS_DIR": (
+        "accepts.texts.env -- the machine mounts payments/ of the product's"
+        " package of the slot texts (the Brand of the page) in app and gives its"
+        " path by its own override; a key of env with that name is refused"
+        " (S.accepts-env), compose never names it"
+    ),
+}
+
+# Variables of accepts Settings may go without -> why (the third named
+# exception, (c)).
+OPTIONAL: Mapping[str, str] = {
+    "VELPAY_PAYMENTS_DIR": (
+        "the slot texts is the product's Brand: a passport may give no package"
+        " of it, and then the machine gives no variable; with no Brand the page"
+        " shows its neutral look -- the owner's decision (TZ 8.3, contract for"
+        " products 1.5), not a default of money"
     ),
 }
 
@@ -423,7 +449,9 @@ def tagging_problems(root: Path) -> list[str]:
 
 def accepts_run_problems(root: Path, primer: dict[str, object]) -> list[str]:
     """(f), the part of accepts: the workflow runs each command of
-    ``accepts`` and its ``--selftest``."""
+    ``accepts`` on a directory, and the same command with ``--selftest`` --
+    the command whole, so two kinds of one program are two runs (DM-261);
+    the run of the selftest is not taken for the run of the command."""
     text = (root / WORKFLOW).read_text(encoding="utf-8")
     problems: list[str] = []
     for kind, (_, command) in accepts_of(primer).items():
@@ -431,11 +459,31 @@ def accepts_run_problems(root: Path, primer: dict[str, object]) -> list[str]:
         if not head:
             problems.append(f"accepts.{kind}: no validate")
             continue
-        program = head.removesuffix(kind).strip()
-        if head not in text:
+        if not re.search(re.escape(head) + r" (?!--selftest\b)\S", text):
             problems.append(f"{WORKFLOW}: {head!r} is not run")
-        if f"{program} --selftest" not in text:
-            problems.append(f"{WORKFLOW}: {program} --selftest is not run")
+        if f"{head} --selftest" not in text:
+            problems.append(f"{WORKFLOW}: {head} --selftest is not run")
+    return problems
+
+
+def optional_problems(
+    fields: Sequence[tuple[str, bool]],
+    accepted: Mapping[str, str],
+    optional: Mapping[str, str],
+) -> list[str]:
+    """Each named optional variable is one: a variable of accepts that
+    ``Settings`` reads and does not require."""
+    problems: list[str] = []
+    required = dict(fields)
+    for name, reason in optional.items():
+        if not reason:
+            problems.append(f"the optional {name} gives no reason")
+        if name not in accepted:
+            problems.append(f"the optional {name} is no variable of accepts")
+        if name not in required:
+            problems.append(f"the optional {name} is read by no Settings")
+        elif required[name]:
+            problems.append(f"the optional {name} is required after all")
     return problems
 
 
@@ -443,6 +491,7 @@ def collect(
     root: Path,
     exceptions: Mapping[str, str] = NOT_IN_COMPOSE,
     accepted: Mapping[str, str] = ACCEPTED,
+    optional: Mapping[str, str] = OPTIONAL,
 ) -> list[str]:
     """Every problem of the configuration under ``root``."""
     problems: list[str] = []
@@ -501,7 +550,7 @@ def collect(
         problems.append(f"{SETTINGS_FILE}: no field of Settings to check")
     settings = {name for name, _ in fields}
     for name, required in fields:
-        if not required:
+        if not required and name not in optional:
             problems.append(f"Settings.{name} has a default: every field is required")
         if name not in app_env and name not in MACHINE_SETS and name not in accepted:
             problems.append(
@@ -518,6 +567,7 @@ def collect(
 
     problems += exception_problems(env, used, settings, exceptions)
     problems += accepted_problems(root, primer, env, used, app_env, settings, accepted)
+    problems += optional_problems(fields, accepted, optional)
 
     # (d)
     problems += seam_problems(primer, env)
@@ -546,7 +596,8 @@ def check(root: Path) -> int:
         print(
             "primer.yaml, compose, the environment of CI and Settings agree;"
             f" exceptions: {', '.join(NOT_IN_COMPOSE)};"
-            f" variables of accepts: {', '.join(ACCEPTED)}"
+            f" variables of accepts: {', '.join(ACCEPTED)};"
+            f" optional: {', '.join(OPTIONAL)}"
         )
     return 1 if problems else 0
 
@@ -878,7 +929,7 @@ NEW_DEFECTS: dict[str, tuple[Callable[[Path], None], Mapping[str, str], str]] = 
     "the command of accepts not run": (
         _replace(
             WORKFLOW,
-            "python -m app.validate velpay-config tests/fixtures/config\n",
+            "          python -m app.validate velpay-config tests/fixtures/config\n",
             "",
         ),
         ACCEPTED,
@@ -886,10 +937,84 @@ NEW_DEFECTS: dict[str, tuple[Callable[[Path], None], Mapping[str, str], str]] = 
     ),
     "the command of accepts run without its selftest": (
         _replace(
-            WORKFLOW, "python -m app.validate --selftest tests/fixtures/config\n", ""
+            WORKFLOW,
+            "          python -m app.validate velpay-config --selftest"
+            " tests/fixtures/config\n",
+            "",
         ),
         ACCEPTED,
-        "python -m app.validate --selftest is not run",
+        "python -m app.validate velpay-config --selftest is not run",
+    ),
+    "the command of accepts.texts not run": (
+        _replace(
+            WORKFLOW,
+            "          python -m app.validate payments tests/fixtures/payments\n",
+            "",
+        ),
+        ACCEPTED,
+        "'python -m app.validate payments' is not run",
+    ),
+    "the command of accepts.texts run without its selftest": (
+        _replace(
+            WORKFLOW,
+            "          python -m app.validate payments --selftest"
+            " tests/fixtures/payments\n",
+            "",
+        ),
+        ACCEPTED,
+        "python -m app.validate payments --selftest is not run",
+    ),
+    "the stack job without the Brand mounted": (
+        _replace(
+            OVERRIDE,
+            "      - ./backend/tests/fixtures/payments:/primer/data/texts:ro\n",
+            "",
+        ),
+        ACCEPTED,
+        "app has nothing mounted at /primer/data/texts",
+    ),
+    "the variable of accepts.texts not named": (
+        _unchanged,
+        {"VELPAY_CONFIG_DIR": ACCEPTED["VELPAY_CONFIG_DIR"]},
+        "accepts.texts.env VELPAY_PAYMENTS_DIR is not named",
+    ),
+}
+
+# planted defect of the optional variables -> (the change, the optional
+# variables, a text the problem holds).
+OPTIONAL_DEFECTS: dict[str, tuple[Callable[[Path], None], Mapping[str, str], str]] = {
+    "the optional variable not named": (
+        _unchanged,
+        {},
+        "Settings.VELPAY_PAYMENTS_DIR has a default: every field is required",
+    ),
+    "the optional variable required after all": (
+        _replace(
+            SETTINGS_FILE,
+            'default=None, validation_alias="VELPAY_PAYMENTS_DIR"',
+            'validation_alias="VELPAY_PAYMENTS_DIR"',
+        ),
+        OPTIONAL,
+        "the optional VELPAY_PAYMENTS_DIR is required after all",
+    ),
+    "an optional variable not of accepts": (
+        _replace(
+            SETTINGS_FILE,
+            'profile: str = Field(validation_alias="VELPAY_PROFILE")',
+            'profile: str = Field(validation_alias="VELPAY_PROFILE", default="p")',
+        ),
+        {**OPTIONAL, "VELPAY_PROFILE": "planted"},
+        "the optional VELPAY_PROFILE is no variable of accepts",
+    ),
+    "an optional variable read by no Settings": (
+        _unchanged,
+        {**OPTIONAL, "PLANTED_DIR": "planted"},
+        "the optional PLANTED_DIR is read by no Settings",
+    ),
+    "an optional variable with no reason": (
+        _unchanged,
+        {"VELPAY_PAYMENTS_DIR": ""},
+        "the optional VELPAY_PAYMENTS_DIR gives no reason",
     ),
 }
 
@@ -940,6 +1065,17 @@ def selftest(root: Path) -> int:
             _copy(root, copy)
             plant(copy)
             found = collect(copy, NOT_IN_COMPOSE, accepted)
+        hit = [problem for problem in found if expected in problem]
+        if hit:
+            print(f"selftest: {name!r} refused: {hit[0]}")
+        else:
+            passed.append(f"{name} (not refused with {expected!r}: {found})")
+    for name, (plant, optional, expected) in OPTIONAL_DEFECTS.items():
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(tmp)
+            _copy(root, copy)
+            plant(copy)
+            found = collect(copy, NOT_IN_COMPOSE, ACCEPTED, optional)
         hit = [problem for problem in found if expected in problem]
         if hit:
             print(f"selftest: {name!r} refused: {hit[0]}")

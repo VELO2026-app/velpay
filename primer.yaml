@@ -28,10 +28,21 @@ env:                                  # where each variable comes from; no value
 # VELPAY_CONFIG_DIR, read by Settings; it is not a key of `env` above
 # (S.accepts-env; ci/check_config.py names it). The validator is the loader of
 # velpay's start (app/validate.py, app/configuration/loader.py).
+#
+# And the section payments/ of the product's package of the slot texts (the
+# Brand of the payment page, contract for products 1.5, 8): the key is the
+# slot's name, the command checks the directory by the loader of the start
+# (app/brand.py); the path comes under VELPAY_PAYMENTS_DIR -- only when the
+# passport gives the package, so Settings takes it as optional: no Brand, the
+# neutral look (TZ 8.3).
 accepts:
   velpay-config:
     validate: "python -m app.validate velpay-config <dir>"
     env: VELPAY_CONFIG_DIR
+    services: [app]
+  texts:
+    validate: "python -m app.validate payments <dir>"
+    env: VELPAY_PAYMENTS_DIR
     services: [app]
 
 requires: [VELPAY_PUBLIC_URL, VELPAY_PRODUCT_ORIGIN]          # seams the product gives (contract 1.2)

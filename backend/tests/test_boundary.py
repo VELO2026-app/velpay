@@ -54,7 +54,7 @@ REQUEST = PaymentRequest(
     callback_url="https://velpay.example/v1/callback/c1",
     lifetime_s=900,
 )
-ACTION = PageAction(kind="external", url="https://agent.example/pay/1")
+ACTION = PageAction(kind="external", url="https://pay.fake-agent.example/pay/1")
 APPROVED = Verified(
     payment_id=PAYMENT, result="approved", amount=50_750, currency="EUR"
 )
@@ -256,13 +256,17 @@ def test_a_cancellation_is_not_an_adapter_s_error(boundary: Boundary) -> None:
     "returned",
     [
         None,
-        {"kind": "external", "url": "https://agent.example/pay/1"},
-        PageAction(kind="external", url="http://agent.example/pay/1"),
+        {"kind": "external", "url": "https://pay.fake-agent.example/pay/1"},
+        PageAction(kind="external", url="http://pay.fake-agent.example/pay/1"),
         PageAction(kind="external", url=None),
-        PageAction(kind="external", url="https://a.example", params={"x": 1}),
+        PageAction(
+            kind="external", url="https://pay.fake-agent.example", params={"x": 1}
+        ),
         PageAction(kind="embedded"),
-        PageAction(kind="embedded", params={"x": 1}, url="https://a.example"),
-        PageAction(kind="other", url="https://a.example"),  # type: ignore[arg-type]
+        PageAction(
+            kind="embedded", params={"x": 1}, url="https://pay.fake-agent.example"
+        ),
+        PageAction(kind="other", url="https://pay.fake-agent.example"),  # type: ignore[arg-type]
     ],
 )
 def test_a_page_action_out_of_form_is_an_error(

@@ -144,6 +144,11 @@ def query_scalar(url: str, statement: str) -> object:
 # (the latter is the stack job's, ci/stack-override.yml).
 CONFIG_SET = BACKEND / "tests" / "fixtures" / "config"
 
+# The Brand of the payment page of the tests (DM-261): payments/ of a package
+# of texts, of every part; what /health.details.brand says of it, written out.
+BRAND_SET = BACKEND / "tests" / "fixtures" / "payments"
+BRAND_DETAILS = {"skin": True, "logo": True, "languages": ["pt-br", "uk"]}
+
 # What the app reports of CONFIG_SET in /health.details.config: the profile's
 # label and the sha256 of the canonical JSON
 # {"connections":{},"label":"p1","profile":{"channels":[],"currency":"EUR"}},
@@ -177,6 +182,7 @@ TEST_ENV = {
     "VELPAY_CONNECTION_SECRETS": f'{{"conn-1": {{"secret": "{MARKER}-conn-1"}}}}',
     "VELPAY_PROFILE": "p1",
     "VELPAY_CONFIG_DIR": str(CONFIG_SET),
+    "VELPAY_PAYMENTS_DIR": str(BRAND_SET),
 }
 
 

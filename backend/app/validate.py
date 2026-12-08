@@ -1,12 +1,20 @@
-"""Check the product's data velpay takes, before a deploy (contract 1.3).
+"""Check the product's data velpay takes, before a deploy (contract 1.3, 1.5).
 
-    python -m app.validate velpay-config DIR   the package velpay-config in DIR
-    python -m app.validate --selftest [DIR]    planted defects must be refused
+    python -m app.validate velpay-config DIR              the package velpay-config
+    python -m app.validate payments DIR                   the Brand's payments/
+    python -m app.validate velpay-config --selftest [DIR] planted defects refused
+    python -m app.validate payments --selftest [DIR]      planted defects refused
+    python -m app.validate --selftest [DIR]               as velpay-config --selftest
 
-The machine runs the first form from ``accepts.velpay-config.validate`` of
-``primer.yaml`` in a throwaway container of the new image: no network, no
-environment of the instance but the path, DIR the package's copy (protocol
-4.5). It reads the whole set -- every profile -- by the loader of the start
+The machine runs the first two forms from ``accepts`` of ``primer.yaml``
+(``accepts.velpay-config``, ``accepts.texts``) in a throwaway container of
+the new image: no network, no environment of the instance but the path, DIR
+the copy of the data (protocol 4.5). The last form is the one of DM-255,
+which the repository velpay-config runs; it stays.
+
+``payments`` reads the directory by the loader of the start
+(``app.brand.load``, DM-261): exit 0 and a line of what it holds, or exit 1
+and every problem. It reads the whole set -- every profile -- by the loader of the start
 (``app.configuration.loader.read_set``); which profile the instance takes and
 its secrets are the start's to check, they are not in that container. Exit 0
 and a line of what was read, or exit 1 and every problem.
@@ -19,6 +27,7 @@ they plant in any valid package.
 """
 
 import argparse
+import json
 import shutil
 import sys
 import tempfile
@@ -28,6 +37,15 @@ from pathlib import Path
 import yaml
 
 from app.agents.registry import discover
+from app.brand import (
+    LOGO,
+    NEUTRAL,
+    NEUTRAL_SKIN,
+    SKIN,
+    TEXTS,
+    BrandError,
+)
+from app.brand import load as load_brand
 from app.configuration.loader import (
     CONNECTIONS,
     MANIFEST,
@@ -54,8 +72,28 @@ def check_package(directory: Path) -> int:
     return 0
 
 
-KINDS: dict[str, Callable[[Path], int]] = {"velpay-config": check_package}
-"""The kinds of data velpay takes (``accepts`` of primer.yaml), by name."""
+def check_payments(directory: Path) -> int:
+    """The Brand's ``payments/`` in ``directory``: every problem, or a line of
+    what it holds."""
+    try:
+        brand = load_brand(directory)
+    except BrandError as refused:
+        for problem in refused.problems:
+            print(f"payments: {problem}", file=sys.stderr)
+        return 1
+    skin = "its own" if brand.skin != NEUTRAL_SKIN else "neutral"
+    logo = "a logo" if brand.logo is not None else "no logo"
+    languages = ", ".join(sorted(brand.texts)) or "none"
+    print(f"payments: skin {skin}, {logo}, languages: {languages}: the form is right")
+    return 0
+
+
+KINDS: dict[str, Callable[[Path], int]] = {
+    "velpay-config": check_package,
+    "payments": check_payments,
+}
+"""The kinds of data velpay takes (``accepts`` of primer.yaml), by the name of
+the command; ``payments`` is the command of ``accepts.texts``."""
 
 # -- selftest ----------------------------------------------------------------
 
@@ -276,6 +314,256 @@ def selftest(base: Path | None) -> int:
     return 1 if wrong else 0
 
 
+# -- selftest of payments/ ----------------------------------------------------
+
+SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">{}</svg>\n'
+GOOD_SKIN = {
+    "primary": NEUTRAL_SKIN.primary,
+    "background": NEUTRAL_SKIN.background,
+    "text": NEUTRAL_SKIN.text,
+    "error": NEUTRAL_SKIN.error,
+    "font": NEUTRAL_SKIN.font,
+}
+PLANTED_TEXTS = f"{TEXTS}/zz.json"
+
+
+def _json_text(document: object) -> str:
+    return json.dumps(document, ensure_ascii=False)
+
+
+def _skin(**changed: object) -> str:
+    return _json_text({**GOOD_SKIN, **changed})
+
+
+def _texts(**changed: object) -> str:
+    document: dict[str, object] = {**NEUTRAL, **changed}
+    return _json_text({k: v for k, v in document.items() if v is not None})
+
+
+def _write_bytes(name: str, data: bytes) -> Callable[[Path], None]:
+    def plant(root: Path) -> None:
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_bytes(data)
+
+    return plant
+
+
+def _write_text(name: str, text: str) -> Callable[[Path], None]:
+    return _write_bytes(name, text.encode("utf-8"))
+
+
+def _symlink(root: Path) -> None:
+    (root / "zz-link").symlink_to(TEXTS)
+
+
+def _subdirectory(root: Path) -> None:
+    (root / TEXTS / "zz").mkdir(parents=True)
+
+
+MINIMAL_PAYMENTS = {
+    SKIN: _skin(),
+    LOGO: SVG.format('<rect width="10" height="10" fill="#1f4fd1"/>'),
+    f"{TEXTS}/en.json": _texts(),
+}
+
+PAYMENTS_DEFECTS: dict[str, tuple[Callable[[Path], None], str]] = {
+    "a file not of payments/": (
+        _write_text("planted.txt", "x\n"),
+        "planted.txt: not a part of payments/",
+    ),
+    "a symlink": (_symlink, "zz-link: a symlink"),
+    "a skin not JSON": (_write_text(SKIN, "{"), f"{SKIN}: not JSON"),
+    "a skin not an object": (_write_text(SKIN, "[]"), f"{SKIN}: not an object"),
+    "a skin with a key twice": (
+        _write_text(SKIN, _skin()[:-1] + ', "font": "serif"}'),
+        "the key 'font' twice",
+    ),
+    "a skin with a key more": (
+        _write_text(SKIN, _skin(shadow="#000000")),
+        "extra ['shadow']",
+    ),
+    "a skin with a key missing": (
+        _write_text(
+            SKIN, _json_text({k: v for k, v in GOOD_SKIN.items() if k != "error"})
+        ),
+        "missing ['error']",
+    ),
+    "a colour not #rrggbb": (
+        _write_text(SKIN, _skin(primary="blue")),
+        "primary is not #rrggbb",
+    ),
+    "a font off the list": (
+        _write_text(SKIN, _skin(font="Planted Sans")),
+        "font is not one of",
+    ),
+    "text on background below 4.5": (
+        _write_text(SKIN, _skin(text="#777777")),
+        "the contrast of text on background",
+    ),
+    "error on background below 4.5": (
+        _write_text(SKIN, _skin(error="#e0453b")),
+        "the contrast of error on background",
+    ),
+    "background on primary below 4.5": (
+        _write_text(SKIN, _skin(primary="#3d7be0")),
+        "the contrast of background on primary",
+    ),
+    "a logo over 64 KiB": (
+        _write_text(LOGO, SVG.format("<!--" + "x" * 65536 + "-->")),
+        "more than 65536",
+    ),
+    "a logo not UTF-8": (
+        _write_bytes(LOGO, SVG.format("<title>\xe9</title>").encode("latin-1")),
+        f"{LOGO}: not UTF-8",
+    ),
+    "a logo with a DOCTYPE": (
+        _write_text(LOGO, '<!DOCTYPE svg [<!ENTITY a "b">]>' + SVG.format("&a;")),
+        "a DOCTYPE",
+    ),
+    "a logo with a script": (
+        _write_text(LOGO, SVG.format("<script>1</script>")),
+        "an element script",
+    ),
+    "a logo with a foreignObject": (
+        _write_text(LOGO, SVG.format("<foreignObject/>")),
+        "an element foreignObject",
+    ),
+    "a logo with an attribute on*": (
+        _write_text(LOGO, SVG.format('<rect onload="1"/>')),
+        "an attribute onload",
+    ),
+    "a logo with an outer href": (
+        _write_text(LOGO, SVG.format('<use href="https://planted.example/a#b"/>')),
+        "href that is not inner",
+    ),
+    "a logo with an outer xlink:href": (
+        _write_text(
+            LOGO,
+            '<svg xmlns="http://www.w3.org/2000/svg"'
+            ' xmlns:xlink="http://www.w3.org/1999/xlink">'
+            '<image xlink:href="https://planted.example/a.png"/></svg>',
+        ),
+        "href that is not inner",
+    ),
+    "a logo with url( out in an attribute": (
+        _write_text(LOGO, SVG.format('<rect fill="url(https://planted.example)"/>')),
+        "fill: url( that leads out",
+    ),
+    "a logo with url( spelled by a character reference": (
+        _write_text(LOGO, SVG.format('<rect fill="&#117;rl(//planted.example)"/>')),
+        "fill: url( that leads out",
+    ),
+    "a logo with url( out in a style": (
+        _write_text(LOGO, SVG.format("<style>a{b:url('//planted.example')}</style>")),
+        "a text: url( that leads out",
+    ),
+    "a logo with @import": (
+        _write_text(LOGO, SVG.format("<style>@import 'planted.css';</style>")),
+        "a text: @import",
+    ),
+    "a logo with a CSS escape": (
+        _write_text(LOGO, SVG.format("<style>a{b:\\75rl(//planted.example)}</style>")),
+        "a backslash",
+    ),
+    "a logo with a processing instruction": (
+        _write_text(
+            LOGO,
+            '<?xml-stylesheet href="https://planted.example/a.css"?>' + SVG.format(""),
+        ),
+        "a processing instruction xml-stylesheet",
+    ),
+    "a logo whose root is not svg": (
+        _write_text(LOGO, '<html xmlns="http://www.w3.org/1999/xhtml"/>'),
+        "the root is not an svg",
+    ),
+    "a logo not XML": (_write_text(LOGO, "<svg"), "not XML"),
+    "a language not named <tag>.json": (
+        _write_text(f"{TEXTS}/EN.json", _texts()),
+        "texts/EN.json: not <tag>.json",
+    ),
+    "a language with a key more": (
+        _write_text(PLANTED_TEXTS, _texts(planted="x")),
+        "keys not of the set: ['planted']",
+    ),
+    "a language with a key missing": (
+        _write_text(PLANTED_TEXTS, _texts(close=None)),
+        "keys missing: ['close']",
+    ),
+    "a language with a key twice": (
+        _write_text(PLANTED_TEXTS, _texts()[:-1] + ', "close": "x"}'),
+        "the key 'close' twice",
+    ),
+    "a language not an object": (
+        _write_text(PLANTED_TEXTS, '"x"'),
+        f"{PLANTED_TEXTS}: not an object",
+    ),
+    "a text not a string": (
+        _write_text(PLANTED_TEXTS, _texts(close=1)),
+        "close is not a string",
+    ),
+    "an empty text": (
+        _write_text(PLANTED_TEXTS, _texts(close="")),
+        "close is not 1-200 characters",
+    ),
+    "a text over 200 characters": (
+        _write_text(PLANTED_TEXTS, _texts(close="x" * 201)),
+        "close is not 1-200 characters",
+    ),
+    "a text with a control character": (
+        _write_text(PLANTED_TEXTS, _texts(close="a\u0007b")),
+        "close holds a control character",
+    ),
+    "a directory in texts/": (_subdirectory, "texts/zz: not a file"),
+}
+
+
+def _payments_problems(directory: Path) -> list[str]:
+    try:
+        load_brand(directory)
+    except BrandError as refused:
+        return refused.problems
+    return []
+
+
+def selftest_payments(base: Path | None) -> int:
+    """The base ``payments/`` must pass; each defect planted in a copy of it
+    must be refused with its own problem."""
+    with tempfile.TemporaryDirectory() as tmp:
+        source = Path(tmp) / "base"
+        if base is None:
+            for name, text in MINIMAL_PAYMENTS.items():
+                (source / name).parent.mkdir(parents=True, exist_ok=True)
+                (source / name).write_text(text, encoding="utf-8")
+        else:
+            shutil.copytree(base, source, symlinks=True)
+        found = _payments_problems(source)
+        if found:
+            for problem in found:
+                print(f"selftest: the base payments/: {problem}", file=sys.stderr)
+            return 1
+        wrong: list[str] = []
+        for name, (plant, expected) in PAYMENTS_DEFECTS.items():
+            copy = Path(tmp) / "copy"
+            shutil.copytree(source, copy, symlinks=True)
+            plant(copy)
+            found = _payments_problems(copy)
+            shutil.rmtree(copy)
+            hit = [problem for problem in found if expected in problem]
+            if hit:
+                print(f"selftest: {name!r} refused: {hit[0]}")
+            else:
+                wrong.append(f"{name!r} not refused with {expected!r}: {found}")
+    for line in wrong:
+        print(f"selftest: {line}", file=sys.stderr)
+    return 1 if wrong else 0
+
+
+SELFTESTS: dict[str, Callable[[Path | None], int]] = {
+    "velpay-config": selftest,
+    "payments": selftest_payments,
+}
+
+
 def main(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.validate")
     parser.add_argument("--selftest", nargs="?", const="", metavar="DIR")
@@ -283,9 +571,10 @@ def main(argv: Sequence[str]) -> int:
     parser.add_argument("dir", nargs="?", type=Path)
     args = parser.parse_args(argv)
     if args.selftest is not None:
-        if args.kind is not None:
-            parser.error("--selftest takes a directory, not a kind")
-        return selftest(Path(args.selftest) if args.selftest else None)
+        if args.dir is not None:
+            parser.error("--selftest takes one directory")
+        kind = args.kind or "velpay-config"  # the form of DM-255
+        return SELFTESTS[kind](Path(args.selftest) if args.selftest else None)
     if args.kind is None or args.dir is None:
         parser.error("a kind and a directory")
     return KINDS[args.kind](args.dir)

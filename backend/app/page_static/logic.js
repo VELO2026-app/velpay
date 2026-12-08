@@ -1,0 +1,293 @@
+// The logic of the payment page: pure functions, no DOM (DM-261).
+// page.js binds them to the document; backend/tests/js/ tests them with
+// the runner built into Node (node --test), no package.
+//
+// The page shows what velpay's server says and nothing else: the status of
+// a payment never comes from the browser; a signal of the window only says
+// "open this" or "you may close" -- never anything about money.
+
+export const SIGNAL_CLOSE = "velpay.close";
+export const SIGNAL_OPEN_EXTERNAL = "velpay.open_external";
+
+const TAG = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,4}$/;
+const CURRENCY = /^[A-Z]{3}$/;
+const CODE = /^[a-z_]{1,32}$/;
+const UNSAFE = /[\s\u0000-\u001f\u007f\\]/;
+
+// -- the token -------------------------------------------------------------
+
+// The token of the fragment of the page's address (contract 3.1), or null
+// when there is none: the token is never read from the query.
+export function tokenFrom(hash) {
+  if (typeof hash !== "string" || hash.length < 2 || hash[0] !== "#") {
+    return null;
+  }
+  return hash.slice(1);
+}
+
+function base64url(text) {
+  if (!/^[A-Za-z0-9_-]*$/.test(text)) {
+    return null;
+  }
+  const padded = text.replace(/-/g, "+").replace(/_/g, "/");
+  const binary = atob(padded + "=".repeat((4 - (padded.length % 4)) % 4));
+  return Uint8Array.from(binary, (char) => char.charCodeAt(0));
+}
+
+// The language of the invoice, read from the token's payload only to choose
+// the texts: the payload is not checked here -- the server checks the
+// signature -- so nothing else of it is used. null when it cannot be read.
+export function langFrom(token) {
+  if (typeof token !== "string") {
+    return null;
+  }
+  const payload = token.split(".")[0];
+  let document;
+  try {
+    const bytes = base64url(payload);
+    if (bytes === null) {
+      return null;
+    }
+    document = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch {
+    return null; // not base64url of JSON in UTF-8: the neutral language
+  }
+  const lang = document !== null && typeof document === "object" ? document.lang : null;
+  return typeof lang === "string" && TAG.test(lang) ? lang : null;
+}
+
+// -- amounts -----------------------------------------------------------------
+
+function numberFormat(lang, options) {
+  try {
+    return new Intl.NumberFormat(lang || "en", options);
+  } catch {
+    return new Intl.NumberFormat("en", options); // a tag Intl does not take
+  }
+}
+
+// An amount in minor units shown exactly: the whole part and the fraction
+// cut from the digits of the integer, never divided; the language gives
+// only the separators (Intl, on BigInt). ``minorUnit`` -- the decimals of
+// the currency by ISO 4217, from the server.
+export function formatAmount(minor, minorUnit, currency, lang) {
+  if (!Number.isSafeInteger(minor) || minor < 0) {
+    throw new RangeError("an amount is a whole number of minor units");
+  }
+  if (!Number.isInteger(minorUnit) || minorUnit < 0 || minorUnit > 4) {
+    throw new RangeError("minor_unit is 0 to 4");
+  }
+  const digits = String(minor).padStart(minorUnit + 1, "0");
+  const whole = digits.slice(0, digits.length - minorUnit);
+  const fraction = digits.slice(digits.length - minorUnit);
+  let text = numberFormat(lang, { useGrouping: true }).format(BigInt(whole));
+  if (minorUnit > 0) {
+    const parts = numberFormat(lang, { minimumFractionDigits: 1 }).formatToParts(1n);
+    const decimal = parts.find((part) => part.type === "decimal");
+    text += (decimal ? decimal.value : ".") + fraction;
+  }
+  return `${text} ${currency}`;
+}
+
+// -- the answers of the server ---------------------------------------------
+
+function isText(value) {
+  return typeof value === "string" && value.length > 0;
+}
+
+function isCount(value) {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
+function refusal(body) {
+  if (body !== null && typeof body === "object" && typeof body.code === "string" && CODE.test(body.code)) {
+    return { screen: "refused", code: body.code };
+  }
+  return { screen: "failure" };
+}
+
+// The answer of POST /v1/page/invoice as a screen: the channels of an open
+// invoice, a refusal with its code, or a failure -- an answer not of the
+// page's form is a failure, never a guess.
+export function readInvoice(status, body, texts) {
+  if (status === 422) {
+    return refusal(body);
+  }
+  if (status !== 200 || body === null || typeof body !== "object") {
+    return { screen: "failure" };
+  }
+  const invoice = body.invoice;
+  const channels = body.channels;
+  const sound =
+    invoice !== null &&
+    typeof invoice === "object" &&
+    isText(invoice.key) &&
+    isCount(invoice.amount) &&
+    invoice.amount > 0 &&
+    typeof invoice.currency === "string" &&
+    CURRENCY.test(invoice.currency) &&
+    Number.isInteger(invoice.minor_unit) &&
+    invoice.minor_unit >= 0 &&
+    invoice.minor_unit <= 4 &&
+    Array.isArray(channels) &&
+    channels.length > 0 &&
+    channels.every(
+      (channel) =>
+        channel !== null &&
+        typeof channel === "object" &&
+        isText(channel.id) &&
+        isText(texts[`kind.${channel.kind}`]) &&
+        isCount(channel.charge) &&
+        isCount(channel.fee),
+    );
+  if (!sound) {
+    return { screen: "failure" };
+  }
+  return { screen: "channels", invoice, channels };
+}
+
+// An address of an agent's page: https, its netloc exactly one of the
+// hosts the server named -- the form the boundary checks (DM-261).
+export function agentAddress(url, hosts) {
+  if (typeof url !== "string" || UNSAFE.test(url)) {
+    return false;
+  }
+  const found = /^https:\/\/([^/?#]*)/.exec(url);
+  return found !== null && hosts.includes(found[1]);
+}
+
+function noParams(params) {
+  return (
+    params === null ||
+    params === undefined ||
+    (typeof params === "object" && !Array.isArray(params) && Object.keys(params).length === 0)
+  );
+}
+
+// The answer of POST /v1/page/payment as the next step: open the agent's
+// page outside (external) or here (frame); ask for the invoice again
+// (no_method: the channels changed); the channels again with a text
+// (agent_unavailable); a refusal; a failure. An embedded widget is the first
+// agent's card (DM-262): not opened here.
+export function readPayment(status, body, hosts) {
+  if (status === 422) {
+    const found = refusal(body);
+    if (found.screen === "refused" && found.code === "no_method") {
+      return { screen: "reload" };
+    }
+    if (found.screen === "refused" && found.code === "agent_unavailable") {
+      return { screen: "again", code: found.code };
+    }
+    return found;
+  }
+  if (status !== 200 || body === null || typeof body !== "object") {
+    return { screen: "failure" };
+  }
+  const action = body.action;
+  if (
+    !isText(body.payment) ||
+    action === null ||
+    typeof action !== "object" ||
+    !(action.kind === "external" || action.kind === "frame") ||
+    !agentAddress(action.url, hosts) ||
+    !noParams(action.params)
+  ) {
+    return { screen: "failure" };
+  }
+  return { screen: action.kind, url: action.url };
+}
+
+// The text of a refusal: the Brand's text of its code, or the text of a
+// failure for a code with none.
+export function refusalText(texts, code) {
+  const text = texts[`code.${code}`];
+  return isText(text) ? text : texts.failure;
+}
+
+// -- the screens -------------------------------------------------------------
+
+export function initial() {
+  return { screen: "loading", busy: false };
+}
+
+// The next state of the page. A choice while a choice is on its way changes
+// nothing: the channels are off until the server answers (no second
+// request); the caller sends a request only when ``busy`` turned on.
+export function next(state, event) {
+  switch (event.type) {
+    case "invoice":
+      if (event.result.screen === "channels") {
+        return {
+          screen: "channels",
+          busy: false,
+          invoice: event.result.invoice,
+          channels: event.result.channels,
+          notice: null,
+        };
+      }
+      return { screen: event.result.screen, busy: false, code: event.result.code };
+    case "choose":
+      if (state.screen !== "channels" || state.busy) {
+        return state;
+      }
+      return { ...state, busy: true, chosen: event.channel };
+    case "payment": {
+      const result = event.result;
+      if (result.screen === "external" || result.screen === "frame") {
+        return {
+          screen: "wait",
+          busy: false,
+          invoice: state.invoice,
+          chosen: state.chosen,
+          action: result,
+        };
+      }
+      if (result.screen === "reload") {
+        return { screen: "loading", busy: false, reload: true };
+      }
+      if (result.screen === "again") {
+        return { ...state, busy: false, notice: result.code };
+      }
+      return { screen: result.screen, busy: false, code: result.code };
+    }
+    default:
+      return state;
+  }
+}
+
+// -- the signals of the window (contract 3.5) ------------------------------
+
+// Where a signal goes: only the origin of the product's frontend.
+export function targetOrigin(productOrigin) {
+  if (typeof productOrigin !== "string" || !/^https:\/\/[^/?#]+$/.test(productOrigin)) {
+    throw new RangeError("the origin of the product is https://<host>");
+  }
+  return productOrigin;
+}
+
+export function closeSignal(key) {
+  return { type: SIGNAL_CLOSE, key };
+}
+
+export function openExternalSignal(key, url) {
+  return { type: SIGNAL_OPEN_EXTERNAL, key, url };
+}
+
+// What the page does once the server gave an action: a frame shows the
+// agent's page here; an external page is opened by the product (a signal
+// to the parent) or, with no parent (the page opened as a page), by going
+// to it. Never ``velpay.close``: that is the person's press of "close".
+export function afterPayment(state, hasParent) {
+  const action = state.action;
+  if (action.screen === "frame") {
+    return { frame: action.url, navigate: null, signals: [] };
+  }
+  if (!hasParent) {
+    return { frame: null, navigate: action.url, signals: [] };
+  }
+  return {
+    frame: null,
+    navigate: null,
+    signals: [openExternalSignal(state.invoice.key, action.url)],
+  };
+}

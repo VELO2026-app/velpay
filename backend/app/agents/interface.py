@@ -87,10 +87,19 @@ class PaymentRequest:
 
 @dataclass(frozen=True)
 class PageAction:
-    """What the page does to pay (TZ 5.6): the agent's form embedded, with
-    its parameters, or an address opened in an external window."""
+    """What the page does to pay (TZ 5.6), one of three kinds (DM-261):
 
-    kind: Literal["embedded", "external"]
+    * ``external`` -- ``url``, a page of the agent the product opens in an
+      external window (contract 3.5, ``velpay.open_external``);
+    * ``frame`` -- ``url``, a page of the agent the page shows in its own
+      frame;
+    * ``embedded`` -- ``params``, the agent's widget: a socket of the first
+      agent's card (DM-262); the page does not open it yet.
+
+    The address of ``external`` and ``frame`` is on a host of the agent's
+    ``external_hosts``; the boundary checks it (``app.agents.boundary``)."""
+
+    kind: Literal["embedded", "frame", "external"]
     params: Mapping[str, JsonValue] = field(default_factory=dict)
     url: str | None = None
 
