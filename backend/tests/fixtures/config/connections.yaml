@@ -1,0 +1,4 @@
+# The package of the tests and of the stack job of CI (tests/conftest.py,
+# ci/stack-override.yml). No adapter is in this build, so no connection's type
+# is known: the set has none, as the package of the test stands (TZ 7.5).
+connections: {}

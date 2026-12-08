@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 
 from app.database import script_head
 from primer_report import FAILED_EVENT, JsonFormatter
-from tests.conftest import BACKEND, MARKER, RELEASE, TEST_ENV
+from tests.conftest import BACKEND, CONFIG_DETAILS, MARKER, RELEASE, TEST_ENV
 from tests.failing import FAILING_FACTORY, FAILING_MESSAGE, FAILING_PATH
 
 # Protocol 9.4, written out here and not imported from primer_report.
@@ -105,6 +105,9 @@ def test_probe_DM_26_logs_are_json_with_fixed_fields(unreachable_url: str) -> No
     velpay (DM-254): the service is named by its repository, ``velpay``; it
     has one edition, so ``app.started`` names none. No line carries a secret
     of the environment (par0 10, the secrets fence).
+
+    Changed by DM-255: ``app.started`` carries ``config`` too -- the label and
+    the fingerprint of the configuration taken.
     """
     sent = [
         {},
@@ -135,7 +138,7 @@ def test_probe_DM_26_logs_are_json_with_fixed_fields(unreachable_url: str) -> No
     started = [r for r in records if r["event"] == "app.started"]
     assert len(started) == 1
     assert started[0]["request_id"] is None
-    assert started[0][CTX] == {"script_head": script_head()}
+    assert started[0][CTX] == {"script_head": script_head(), "config": CONFIG_DETAILS}
     assert all(MARKER not in line for line in lines)
 
     access = [

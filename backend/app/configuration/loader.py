@@ -1,0 +1,348 @@
+"""Read the configuration package, check it, and take the instance's profile.
+
+One loader for the start and for the check of the package before a deploy
+(``python -m app.validate velpay-config <dir>``): what the check passes, the
+start reads the same way.
+
+``read_set`` -- the form of the whole set, every profile, in a directory that
+holds nothing else of the instance (the check runs in a throwaway container
+with no network and no environment of the instance but the path):
+
+* the directory exists and holds ``primer-package.yaml``, ``connections.yaml``
+  and ``profiles/`` with at least one ``<label>.yaml``; ``*.md`` may lie in its
+  root; an entry whose name starts with ``.`` is the repository's (the package
+  is a git worktree on the box: ``.git``, ``.github``) and is not read; any
+  other entry is refused;
+* a YAML file is one mapping, without a key twice;
+* each file has the form of its model (``app.configuration.models``);
+* a connection's type is an adapter of this build (``app.agents.registry``)
+  and its ``params`` pass that adapter's schema;
+* a channel names a connection of the set and a method of the connection's
+  agent, and its ``id`` holds no word of any adapter's dictionary.
+
+``resolve`` -- the instance's part, at the start: the profile of
+``VELPAY_PROFILE`` is in the set, and every enabled connection a channel of
+it names has its entry in ``VELPAY_CONNECTION_SECRETS`` passing its agent's
+schema of secrets. Entries of other connections are allowed and not read. Its
+fingerprint is the sha256 of the canonical JSON of the profile with the
+connections it names, the label with it: comments, the order of keys and the
+other profiles do not change it.
+
+Every problem found is reported at once; none carries a secret's value.
+"""
+
+import hashlib
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+
+import yaml
+from pydantic import BaseModel, ValidationError
+
+from app.agents.interface import Connection as AdapterConnection
+from app.agents.registry import Known
+from app.config import PROFILE_LABEL
+from app.configuration.models import Connection, Connections, PackageManifest, Profile
+
+MANIFEST = "primer-package.yaml"
+CONNECTIONS = "connections.yaml"
+PROFILES = "profiles"
+PROFILE_SUFFIX = ".yaml"
+
+
+class ConfigError(Exception):
+    """The configuration cannot be taken: every problem, one per line."""
+
+    def __init__(self, problems: list[str]) -> None:
+        super().__init__("\n".join(problems))
+        self.problems = problems
+
+
+@dataclass(frozen=True)
+class ConfigSet:
+    """A checked package: connections by identifier, profiles by label."""
+
+    connections: Mapping[str, Connection]
+    profiles: Mapping[str, Profile]
+
+
+@dataclass(frozen=True)
+class ActiveProfile:
+    """The instance's profile, taken at the start."""
+
+    label: str
+    profile: Profile
+    connections: Mapping[str, Connection]
+    """Every connection a channel of the profile names, enabled or not."""
+    adapters: Mapping[str, AdapterConnection]
+    """What each enabled connection's adapter gets: its own secrets only."""
+    fingerprint: str
+
+
+def _twice(node: object) -> list[str]:
+    """Every key written twice in one mapping of a composed YAML document."""
+    found: list[str] = []
+    if isinstance(node, yaml.MappingNode):
+        seen: set[tuple[str, str]] = set()
+        for key, value in node.value:
+            if isinstance(key, yaml.ScalarNode):
+                mark = (str(key.tag), str(key.value))
+                if mark in seen:
+                    found.append(str(key.value))
+                seen.add(mark)
+            found += _twice(value)
+    elif isinstance(node, yaml.SequenceNode):
+        for item in node.value:
+            found += _twice(item)
+    return found
+
+
+def _load(path: Path, where: str, problems: list[str]) -> object:
+    """The one document of a YAML file; a problem and ``None`` if it is not
+    one mapping."""
+    try:
+        text = path.read_text(encoding="utf-8")
+        twice = _twice(yaml.compose(text, Loader=yaml.SafeLoader))
+        loaded: object = yaml.safe_load(text)
+    except UnicodeDecodeError:
+        problems.append(f"{where}: not UTF-8")
+        return None
+    except yaml.YAMLError as error:
+        problems.append(f"{where}: not YAML: {_one_line(str(error))}")
+        return None
+    if twice:
+        problems.append(f"{where}: a key twice in one mapping: {sorted(set(twice))}")
+        return None
+    if not isinstance(loaded, dict):
+        problems.append(f"{where}: not a mapping")
+        return None
+    return loaded
+
+
+def _one_line(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _errors(where: str, error: ValidationError, within: str = "") -> list[str]:
+    """The problems of a model's refusal: the field (under ``within``) and the
+    reason."""
+    out = []
+    for item in error.errors(include_input=False, include_url=False):
+        at = ".".join([within, *(str(part) for part in item["loc"])]).strip(".")
+        out.append(f"{where}: {at or '(the document)'}: {item['msg']}")
+    return out
+
+
+def _validated[M: BaseModel](
+    model: type[M], data: object, where: str, problems: list[str]
+) -> M | None:
+    try:
+        return model.model_validate(data)
+    except ValidationError as error:
+        problems.extend(_errors(where, error))
+        return None
+
+
+def _entries(directory: Path, problems: list[str]) -> None:
+    """The root holds the package's files and nothing else of its own."""
+    for entry in sorted(directory.iterdir()):
+        name = entry.name
+        if name.startswith("."):
+            continue
+        if name in (MANIFEST, CONNECTIONS) and entry.is_file():
+            continue
+        if name == PROFILES and entry.is_dir():
+            continue
+        if name.endswith(".md") and entry.is_file():
+            continue
+        problems.append(f"{name}: not a file of the package")
+
+
+def _profiles(directory: Path, problems: list[str]) -> dict[str, Profile]:
+    folder = directory / PROFILES
+    if not folder.is_dir():
+        problems.append(f"{PROFILES}/: no such directory")
+        return {}
+    found: dict[str, Profile] = {}
+    files = sorted(folder.iterdir())
+    if not files:
+        problems.append(f"{PROFILES}/: no profile")
+    for entry in files:
+        where = f"{PROFILES}/{entry.name}"
+        label = entry.name.removesuffix(PROFILE_SUFFIX)
+        named = entry.name.endswith(PROFILE_SUFFIX) and PROFILE_LABEL.fullmatch(label)
+        if not entry.is_file() or not named:
+            problems.append(
+                f"{where}: not a profile -- <label>{PROFILE_SUFFIX},"
+                f" the label ^{PROFILE_LABEL.pattern}$"
+            )
+            continue
+        data = _load(entry, where, problems)
+        if data is None:
+            continue
+        profile = _validated(Profile, data, where, problems)
+        if profile is not None:
+            found[label] = profile
+    return found
+
+
+def _agent_problems(
+    connections: Mapping[str, Connection], agents: Mapping[str, Known]
+) -> list[str]:
+    """Each connection's type is an adapter, its params pass the adapter's
+    schema."""
+    problems: list[str] = []
+    for ident, connection in sorted(connections.items()):
+        where = f"{CONNECTIONS}: connections.{ident}"
+        known = agents.get(connection.type)
+        if known is None:
+            problems.append(f"{where}.type: {connection.type!r} is no agent's type")
+            continue
+        try:
+            known.agent.params.model_validate(connection.params)
+        except ValidationError as error:
+            problems.extend(_errors(CONNECTIONS, error, f"connections.{ident}.params"))
+    return problems
+
+
+def _channel_problems(
+    label: str,
+    profile: Profile,
+    connections: Mapping[str, Connection],
+    agents: Mapping[str, Known],
+) -> list[str]:
+    """Each channel names a connection of the set, a method of its agent, and
+    no word of an agent."""
+    problems: list[str] = []
+    words = {word: name for name, known in agents.items() for word in known.words}
+    for number, channel in enumerate(profile.channels):
+        where = f"{PROFILES}/{label}{PROFILE_SUFFIX}: channels.{number}"
+        for word, name in sorted(words.items()):
+            if word in channel.id.lower():
+                problems.append(
+                    f"{where}.id: {channel.id!r} holds {word!r} of the agent {name}"
+                )
+        connection = connections.get(channel.connection)
+        if connection is None:
+            problems.append(
+                f"{where}.connection: {channel.connection!r} is no connection"
+            )
+            continue
+        known = agents.get(connection.type)
+        if known is not None and channel.method not in known.agent.methods:
+            problems.append(
+                f"{where}.method: {channel.method!r} is no method of"
+                f" {connection.type!r}"
+            )
+    return problems
+
+
+def read_set(directory: Path, agents: Mapping[str, Known]) -> ConfigSet:
+    """The checked set of ``directory``; ``ConfigError`` with every problem."""
+    if not directory.is_dir():
+        raise ConfigError([f"{directory}: no such directory"])
+    problems: list[str] = []
+    _entries(directory, problems)
+
+    manifest = directory / MANIFEST
+    if manifest.is_file():
+        data = _load(manifest, MANIFEST, problems)
+        if data is not None:
+            _validated(PackageManifest, data, MANIFEST, problems)
+    else:
+        problems.append(f"{MANIFEST}: no such file")
+
+    connections: dict[str, Connection] = {}
+    path = directory / CONNECTIONS
+    if path.is_file():
+        data = _load(path, CONNECTIONS, problems)
+        if data is not None:
+            checked = _validated(Connections, data, CONNECTIONS, problems)
+            if checked is not None:
+                connections = dict(checked.connections)
+                problems += _agent_problems(connections, agents)
+    else:
+        problems.append(f"{CONNECTIONS}: no such file")
+
+    profiles = _profiles(directory, problems)
+    for label, profile in sorted(profiles.items()):
+        problems += _channel_problems(label, profile, connections, agents)
+    if problems:
+        raise ConfigError(problems)
+    return ConfigSet(connections=connections, profiles=profiles)
+
+
+def fingerprint(
+    label: str, profile: Profile, connections: Mapping[str, Connection]
+) -> str:
+    """``sha256:<hex>`` of the canonical JSON of what the instance takes."""
+    document = {
+        "label": label,
+        "profile": profile.model_dump(mode="json"),
+        "connections": {
+            ident: connection.model_dump(mode="json")
+            for ident, connection in sorted(connections.items())
+        },
+    }
+    text = json.dumps(
+        document, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    )
+    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def resolve(
+    config: ConfigSet,
+    label: str,
+    secrets: Mapping[str, object],
+    agents: Mapping[str, Known],
+) -> ActiveProfile:
+    """The profile of ``label`` with the connections it names; ``secrets`` is
+    ``VELPAY_CONNECTION_SECRETS`` parsed. ``ConfigError`` with every
+    problem; a problem names a connection and a field, never a value."""
+    profile = config.profiles.get(label)
+    if profile is None:
+        raise ConfigError([f"VELPAY_PROFILE: no profile {label!r} in the package"])
+    named = {channel.connection for channel in profile.channels}
+    connections = {ident: config.connections[ident] for ident in sorted(named)}
+    problems: list[str] = []
+    adapters: dict[str, AdapterConnection] = {}
+    for ident, connection in connections.items():
+        if not connection.enabled:
+            continue
+        where = f"VELPAY_CONNECTION_SECRETS: {ident}"
+        if ident not in secrets:
+            problems.append(f"{where}: no entry for an enabled connection")
+            continue
+        known = agents[connection.type]
+        try:
+            given = known.agent.secrets.model_validate(secrets[ident])
+        except ValidationError as error:
+            for item in error.errors(include_input=False, include_url=False):
+                at = ".".join(str(part) for part in item["loc"]) or "(the entry)"
+                problems.append(f"{where}: {at}: {item['type']}")
+            continue
+        adapters[ident] = AdapterConnection(
+            id=ident,
+            params=known.agent.params.model_validate(connection.params),
+            secrets=given,
+        )
+    if problems:
+        raise ConfigError(problems)
+    return ActiveProfile(
+        label=label,
+        profile=profile,
+        connections=connections,
+        adapters=adapters,
+        fingerprint=fingerprint(label, profile, connections),
+    )
+
+
+def load(
+    directory: Path,
+    label: str,
+    secrets: Mapping[str, object],
+    agents: Mapping[str, Known],
+) -> ActiveProfile:
+    """The start's whole reading: the set's form, then the instance's part."""
+    return resolve(read_set(directory, agents), label, secrets, agents)

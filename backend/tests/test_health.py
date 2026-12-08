@@ -16,6 +16,7 @@ from app.main import MAX_UPLOAD_MB, create_app
 from primer_report import Health
 from tests.conftest import (
     COMMIT,
+    CONFIG_DETAILS,
     MARKER,
     PROTOCOL_CHECK_TIMEOUT_S,
     RELEASE,
@@ -67,6 +68,9 @@ def test_probe_DM_26_health_matches_schema_11(
     ``seams.provides`` are its three seams by name (contract for products
     1.2) and ``requires_satisfied`` is true -- ``Settings`` does not start
     without both seams from the product; one edition, ``core``, no modules.
+
+    Changed by DM-255: ``details`` carries ``config`` -- the profile's label
+    and the fingerprint of the configuration taken at the start.
     """
     client: TestClient = request.getfixturevalue(state)
     response = client.get("/health")
@@ -74,7 +78,7 @@ def test_probe_DM_26_health_matches_schema_11(
     body = response.json()
     assert set(body) - {DETAILS} == FIELDS_11
     assert isinstance(body[DETAILS], dict)
-    assert body[DETAILS] == {"script_head": script_head()}
+    assert body[DETAILS] == {"script_head": script_head(), "config": CONFIG_DETAILS}
     Health.model_validate(body)
 
     status, checks, at_head = EXPECTED[state]

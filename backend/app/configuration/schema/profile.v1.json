@@ -1,0 +1,142 @@
+{
+  "$defs": {
+    "Channel": {
+      "additionalProperties": false,
+      "description": "A method of payment of a profile (contract 4.7).",
+      "properties": {
+        "connection": {
+          "description": "a key of connections",
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
+          "title": "Connection",
+          "type": "string"
+        },
+        "direction": {
+          "const": "topup",
+          "title": "Direction",
+          "type": "string"
+        },
+        "fee": {
+          "$ref": "#/$defs/Fee"
+        },
+        "id": {
+          "description": "opaque and stable; no word of an agent",
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "card",
+            "apple_pay",
+            "google_pay",
+            "qr"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "limits": {
+          "$ref": "#/$defs/Limits"
+        },
+        "method": {
+          "description": "a method the connection's agent declares",
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
+          "title": "Method",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "direction",
+        "connection",
+        "method",
+        "limits",
+        "fee"
+      ],
+      "title": "Channel",
+      "type": "object"
+    },
+    "Fee": {
+      "additionalProperties": false,
+      "description": "The fee of a channel (contract 4.8): amount x percent / 100 + fixed,\nrounded up to a minor unit.",
+      "properties": {
+        "fixed": {
+          "description": "minor units of the profile's currency",
+          "minimum": 0,
+          "title": "Fixed",
+          "type": "integer"
+        },
+        "payer": {
+          "const": "person",
+          "title": "Payer",
+          "type": "string"
+        },
+        "percent": {
+          "pattern": "^(0|[1-9][0-9]?)(\\.[0-9]{1,4})?$",
+          "title": "Percent",
+          "type": "string"
+        }
+      },
+      "required": [
+        "percent",
+        "fixed",
+        "payer"
+      ],
+      "title": "Fee",
+      "type": "object"
+    },
+    "Limits": {
+      "additionalProperties": false,
+      "description": "The amounts charged a channel takes, in minor units of the profile's\ncurrency (TZ 6.6).",
+      "properties": {
+        "max": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "null: no maximum",
+          "title": "Max"
+        },
+        "min": {
+          "minimum": 1,
+          "title": "Min",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "min",
+        "max"
+      ],
+      "title": "Limits",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "``profiles/<label>.yaml``: the label is the file's name.",
+  "properties": {
+    "channels": {
+      "items": {
+        "$ref": "#/$defs/Channel"
+      },
+      "title": "Channels",
+      "type": "array"
+    },
+    "currency": {
+      "pattern": "^[A-Z]{3}$",
+      "title": "Currency",
+      "type": "string"
+    }
+  },
+  "required": [
+    "currency",
+    "channels"
+  ],
+  "title": "profiles/<label>.yaml of velpay-config",
+  "type": "object"
+}

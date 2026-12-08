@@ -18,7 +18,9 @@ run time for this job only and are never printed.
 * ``app`` answers ``/ready`` with 200;
 * ``/health`` is ``ok`` with ``db`` and ``schema`` ok, the service is
   ``velpay``, ``seams.provides`` are its three seams and
-  ``requires_satisfied`` is true;
+  ``requires_satisfied`` is true; ``details.config`` names the profile of
+  ``VELPAY_PROFILE`` and a fingerprint ``sha256:<64 hex>`` -- the package the
+  override mounts was read (DM-255);
 * no throwaway secret of the stack -- the two keys, the connections' secrets,
   the database's password -- is in ``/health``, ``/ready`` or the app's log
   (par0 10, the secrets fence, on the live stack).
@@ -30,6 +32,7 @@ The one port the checks reach -- app on the runner's loopback -- comes from
 import argparse
 import http.client
 import json
+import re
 import secrets
 import subprocess
 import sys
@@ -59,6 +62,8 @@ STACK_KEYS = frozenset({*MINTED, *PLACES, *ASKED})
 """Every variable ``prepare`` writes: the environment of CI (par0 14)."""
 
 PROVIDES = ["VELPAY_URL", "VELPAY_INVOICE_KEY", "VELPAY_API_KEY"]
+
+FINGERPRINT = re.compile(r"sha256:[0-9a-f]{64}")
 
 
 def throwaway() -> dict[str, str]:
@@ -194,6 +199,19 @@ def health_problems(text: str) -> list[str]:
             problems.append(f"/health {field}: {body.get(field)!r}, not {value!r}")
     if not isinstance(body.get("alembic_head"), str) or not body["alembic_head"]:
         problems.append(f"/health alembic_head: {body.get('alembic_head')!r}")
+    details = body.get("details")
+    config = details.get("config") if isinstance(details, dict) else None
+    if not isinstance(config, dict):
+        problems.append(f"/health details.config: {config!r}")
+    else:
+        if config.get("profile") != PLACES["VELPAY_PROFILE"]:
+            problems.append(
+                f"/health details.config.profile: {config.get('profile')!r}"
+            )
+        if not FINGERPRINT.fullmatch(str(config.get("fingerprint"))):
+            problems.append(
+                f"/health details.config.fingerprint: {config.get('fingerprint')!r}"
+            )
     return problems
 
 
@@ -260,6 +278,10 @@ GOOD = {
     "limits": {"max_upload_mb": 1},
     "edition": "core",
     "modules": [],
+    "details": {
+        "script_head": "0001",
+        "config": {"profile": "ci", "fingerprint": "sha256:" + "0" * 64},
+    },
 }
 
 
@@ -283,6 +305,17 @@ def selftest() -> int:
             "seams": {"provides": PROVIDES, "requires_satisfied": False},
         },
         "no head": {**GOOD, "alembic_head": None},
+        "no details": {k: v for k, v in GOOD.items() if k != "details"},
+        "another profile": {
+            **GOOD,
+            "details": {
+                "config": {"profile": "p1", "fingerprint": "sha256:" + "0" * 64}
+            },
+        },
+        "a fingerprint of another form": {
+            **GOOD,
+            "details": {"config": {"profile": "ci", "fingerprint": "0" * 64}},
+        },
     }
     for name, body in refused.items():
         if not health_problems(json.dumps(body)):

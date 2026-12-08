@@ -19,6 +19,7 @@ VARIABLES = {
     "VELPAY_PRODUCT_ORIGIN",
     "VELPAY_CONNECTION_SECRETS",
     "VELPAY_PROFILE",
+    "VELPAY_CONFIG_DIR",
 }
 
 # Garbage of a wrong form for every variable: read from the environment, each
@@ -32,6 +33,7 @@ GARBAGE = {
     "VELPAY_PRODUCT_ORIGIN": "garbage",
     "VELPAY_CONNECTION_SECRETS": "[not, json",
     "VELPAY_PROFILE": "GARBAGE!",
+    "VELPAY_CONFIG_DIR": "relative/garbage",
 }
 
 

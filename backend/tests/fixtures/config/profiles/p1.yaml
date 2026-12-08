@@ -1,0 +1,4 @@
+# The profile of the tests (TEST_ENV of tests/conftest.py). XTS: the code
+# ISO 4217 keeps for tests.
+currency: XTS
+channels: []

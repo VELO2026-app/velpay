@@ -128,6 +128,21 @@ def query_scalar(url: str, statement: str) -> object:
     return asyncio.run(run())
 
 
+# The configuration package of the tests: no connection, profiles p1 and ci
+# (the latter is the stack job's, ci/stack-override.yml).
+CONFIG_SET = BACKEND / "tests" / "fixtures" / "config"
+
+# What the app reports of CONFIG_SET in /health.details.config: the profile's
+# label and the sha256 of the canonical JSON
+# {"connections":{},"label":"p1","profile":{"channels":[],"currency":"XTS"}},
+# written out, not computed by the code under test.
+CONFIG_DETAILS = {
+    "profile": "p1",
+    "fingerprint": (
+        "sha256:13157909feb16bdd4a17581a13c89c685bccbc95b84954d19c6adc45b66938eb"
+    ),
+}
+
 # Invented values, never real keys (par0 15). MARKER is in every secret so a
 # test can look for any of them in a log, a response or the text of an error.
 MARKER = "invented-not-a-key"
@@ -147,6 +162,7 @@ TEST_ENV = {
     "VELPAY_PRODUCT_ORIGIN": "https://instance.test/",
     "VELPAY_CONNECTION_SECRETS": f'{{"conn-1": {{"secret": "{MARKER}-conn-1"}}}}',
     "VELPAY_PROFILE": "p1",
+    "VELPAY_CONFIG_DIR": str(CONFIG_SET),
 }
 
 

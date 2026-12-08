@@ -1,8 +1,15 @@
 # CI only: the port the checks of the stack job reach, on the runner's
-# loopback only. The machine and pridem check never read this file:
+# loopback only; and the package velpay-config as the machine mounts it -- the
+# tests' package, read-only at /primer/data/velpay-config, its path under
+# VELPAY_CONFIG_DIR (accepts.velpay-config of primer.yaml; ci/check_config.py
+# holds the two equal). The machine and pridem check never read this file:
 # primer.yaml names docker-compose.yml.
 
 services:
   app:
     ports:
       - "127.0.0.1:18001:8000"
+    environment:
+      VELPAY_CONFIG_DIR: /primer/data/velpay-config
+    volumes:
+      - ./backend/tests/fixtures/config:/primer/data/velpay-config:ro

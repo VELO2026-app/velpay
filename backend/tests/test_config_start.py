@@ -1,0 +1,324 @@
+"""The configuration at the start and before a deploy (DM-255): a package of
+a wrong form, a label it does not hold or a missing secret stops the start
+and ``/ready`` is never green; the command of ``accepts.velpay-config`` reads
+the package with nothing of the instance but its path; the registry finds the
+adapters by walking its package and names none."""
+
+import json
+import os
+import re
+import shlex
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import httpx
+import pytest
+import yaml
+
+from app.agents.interface import AgentType
+from app.agents.registry import discover, find
+from app.configuration.loader import ConfigError
+from app.main import create_app
+from tests.conftest import BACKEND, CONFIG_SET, MARKER, TEST_ENV, make_settings
+from tests.fakes import AGENTS, channel, connection, profile, write_set
+
+ROOT = BACKEND.parent
+
+# -- the start -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("changed", "problem"),
+    [
+        ({"VELPAY_CONFIG_DIR": "/nonexistent/velpay-config"}, "no such directory"),
+        ({"VELPAY_PROFILE": "p9"}, "VELPAY_PROFILE: no profile 'p9'"),
+    ],
+)
+def test_the_app_is_not_built_on_a_refused_configuration(
+    changed: dict[str, str], problem: str, test_url: str
+) -> None:
+    """Pair: the tests' settings build it (every test of the app)."""
+    settings = make_settings({**TEST_ENV, **changed})
+    with pytest.raises(ConfigError) as caught:
+        create_app(settings, test_url)
+    assert any(problem in line for line in caught.value.problems)
+
+
+def test_an_empty_directory_is_no_configuration(tmp_path: Path, test_url: str) -> None:
+    """Twin EMPTY apart from the missing directory: no default set."""
+    settings = make_settings({**TEST_ENV, "VELPAY_CONFIG_DIR": str(tmp_path)})
+    with pytest.raises(ConfigError) as caught:
+        create_app(settings, test_url)
+    assert "connections.yaml: no such file" in caught.value.problems
+
+
+def test_the_app_takes_the_agents_it_is_given(tmp_path: Path, test_url: str) -> None:
+    """With an agent known, a profile with a channel builds the app; the same
+    package with the build's agents (none) does not."""
+    write_set(tmp_path, {"c1": connection()}, {"p1": profile(channel())})
+    secrets = json.dumps({"c1": {"key": f"{MARKER}-c1"}})
+    settings = make_settings(
+        {
+            **TEST_ENV,
+            "VELPAY_CONFIG_DIR": str(tmp_path),
+            "VELPAY_CONNECTION_SECRETS": secrets,
+        }
+    )
+    assert create_app(settings, test_url, AGENTS) is not None
+    with pytest.raises(ConfigError):
+        create_app(settings, test_url)
+
+
+def test_a_missing_secret_stops_the_build_without_any_secret_shown(
+    tmp_path: Path, test_url: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    write_set(
+        tmp_path,
+        {"c1": connection(), "c2": connection()},
+        {
+            "p1": profile(
+                channel(), channel(id="qr", kind="qr", connection="c2", method="m-qr")
+            )
+        },
+    )
+    secrets = json.dumps({"c1": {"key": f"{MARKER}-c1"}, "zz": {"k": f"{MARKER}-z"}})
+    settings = make_settings(
+        {
+            **TEST_ENV,
+            "VELPAY_CONFIG_DIR": str(tmp_path),
+            "VELPAY_CONNECTION_SECRETS": secrets,
+        }
+    )
+    with pytest.raises(ConfigError) as caught:
+        create_app(settings, test_url, AGENTS)
+    assert caught.value.problems == [
+        "VELPAY_CONNECTION_SECRETS: c2: no entry for an enabled connection"
+    ]
+    refused = [r for r in caplog.records if getattr(r, "event", "") == "config.refused"]
+    assert len(refused) == 1
+    assert MARKER not in str(caught.value)
+    assert MARKER not in caplog.text
+    assert MARKER not in json.dumps(refused[0].__dict__.get("ctx"))
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port: int = sock.getsockname()[1]
+        return port
+
+
+def _serve(
+    env_changes: dict[str, str], database_url: str
+) -> tuple[int | None, bool, str]:
+    """Run the image's server command; (its exit code, whether /ready ever
+    answered 200, its stdout)."""
+    port = _free_port()
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONUNBUFFERED"}
+    env.update(TEST_ENV, DATABASE_URL=database_url, **env_changes)
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "uvicorn",
+            "--factory",
+            "app.main:create_app",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+            "--log-config",
+            "logging.json",
+        ],
+        cwd=BACKEND,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    ready = False
+    try:
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline and proc.poll() is None:
+            try:
+                ready = httpx.get(
+                    f"http://127.0.0.1:{port}/ready", timeout=1
+                ).is_success
+                if ready:
+                    break
+            except httpx.TransportError:
+                time.sleep(0.1)
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+        out, _ = proc.communicate(timeout=20)
+    return proc.returncode, ready, out
+
+
+def test_the_server_does_not_start_on_a_refused_label(migrated_db: str) -> None:
+    """``/ready`` is never green: the server exits, naming the problem in its
+    JSON log, with no secret in it. Pair: the tests' label serves ``/ready``."""
+    code, ready, out = _serve({"VELPAY_PROFILE": "p9"}, migrated_db)
+    assert not ready
+    assert code not in (None, 0)
+    events = [json.loads(line) for line in out.splitlines() if line.startswith("{")]
+    refused = [e for e in events if e.get("event") == "config.refused"]
+    assert refused[0]["ctx"]["problems"] == [
+        "VELPAY_PROFILE: no profile 'p9' in the package"
+    ]
+    assert MARKER not in out
+
+    code, ready, _ = _serve({}, migrated_db)
+    assert ready
+
+
+# -- the command of accepts ------------------------------------------------------
+
+
+def _accepts() -> dict[str, object]:
+    primer = yaml.safe_load((ROOT / "primer.yaml").read_text(encoding="utf-8"))
+    accepted: dict[str, object] = primer["accepts"]["velpay-config"]
+    return accepted
+
+
+def _run_validate(directory: Path) -> subprocess.CompletedProcess[str]:
+    """The command of ``accepts.velpay-config``, ``<dir>`` replaced, as the
+    machine runs it: nothing of the instance in the environment but the path
+    under the variable of ``accepts``."""
+    accepted = _accepts()
+    command = shlex.split(str(accepted["validate"]).replace("<dir>", str(directory)))
+    assert command[0] == "python"
+    env = {"PATH": os.environ["PATH"], str(accepted["env"]): str(directory)}
+    return subprocess.run(
+        [sys.executable, *command[1:]],
+        cwd=BACKEND,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+
+
+def test_accepts_names_the_command_the_service_and_the_variable() -> None:
+    assert _accepts() == {
+        "validate": "python -m app.validate velpay-config <dir>",
+        "env": "VELPAY_CONFIG_DIR",
+        "services": ["app"],
+    }
+
+
+def test_the_command_passes_the_tests_package_with_no_environment() -> None:
+    done = _run_validate(CONFIG_SET)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == (
+        "velpay-config: 0 connections, 2 profiles (ci, p1): the form is right\n"
+    )
+
+
+def test_the_command_refuses_a_wrong_package_with_every_problem(
+    tmp_path: Path,
+) -> None:
+    write_set(tmp_path, profiles={"p1": profile(channel(limits={"min": 5, "max": 1}))})
+    (tmp_path / "stray").write_text("", encoding="utf-8")
+    done = _run_validate(tmp_path)
+    assert done.returncode == 1
+    lines = done.stderr.splitlines()
+    assert "velpay-config: stray: not a file of the package" in lines
+    assert any("channels.0.limits" in line for line in lines)
+    assert done.stdout == ""
+
+
+def test_the_command_refuses_no_directory(tmp_path: Path) -> None:
+    done = _run_validate(tmp_path / "none")
+    assert done.returncode == 1
+    assert done.stderr == f"velpay-config: {tmp_path / 'none'}: no such directory\n"
+
+
+@pytest.mark.parametrize("base", [None, CONFIG_SET])
+def test_the_selftest_of_the_command_refuses_each_defect(base: Path | None) -> None:
+    argv = ["--selftest"] if base is None else ["--selftest", str(base)]
+    done = subprocess.run(
+        [sys.executable, "-m", "app.validate", *argv],
+        cwd=BACKEND,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.count(" refused: ") >= 20
+
+
+# -- the registry ----------------------------------------------------------------
+
+
+def test_this_build_has_no_adapter() -> None:
+    """No adapter yet: every connection's type is unknown on a box."""
+    assert dict(discover()) == {}
+
+
+ADAPTER = """
+from pydantic import BaseModel
+from app.agents.interface import AgentType
+
+class P(BaseModel):
+    pass
+
+AGENT_TYPE = AgentType(name={name!r}, params=P, secrets=P, methods=frozenset({{"m"}}))
+"""
+
+
+def _package(root: Path, package: str, name: str, body: str, words: str | None) -> None:
+    folder = root / package / name
+    folder.mkdir(parents=True)
+    (root / package / "__init__.py").write_text("", encoding="utf-8")
+    (folder / "__init__.py").write_text(body, encoding="utf-8")
+    if words is not None:
+        (folder / "words.txt").write_text(words, encoding="utf-8")
+
+
+def test_the_registry_finds_an_adapter_by_walking_its_package(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pair of ``test_this_build_has_no_adapter``: a package of the form is
+    found, with its words, by no name written in the registry."""
+    monkeypatch.syspath_prepend(str(tmp_path))
+    _package(
+        tmp_path,
+        "zzfound",
+        "zzone",
+        ADAPTER.format(name="zzone"),
+        "ZzOne  # the name\nzzterm\n",
+    )
+    (tmp_path / "zzfound" / "plain.py").write_text("", encoding="utf-8")
+    found = find([str(tmp_path / "zzfound")], "zzfound")
+    assert list(found) == ["zzone"]
+    assert isinstance(found["zzone"].agent, AgentType)
+    assert found["zzone"].words == frozenset({"zzone", "zzterm"})
+
+
+@pytest.mark.parametrize(
+    ("body", "words", "problem"),
+    [
+        ("", "w\n", "no AGENT_TYPE"),
+        (ADAPTER.format(name="other"), "w\n", "AGENT_TYPE is named 'other'"),
+        (ADAPTER.format(name="{n}"), None, "no words.txt"),
+        (ADAPTER.format(name="{n}"), "# none\n\n", "words.txt has no word"),
+    ],
+)
+def test_a_package_half_declared_stops_the_registry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    body: str,
+    words: str | None,
+    problem: str,
+) -> None:
+    package = "zzbad_" + re.sub(r"\W", "", problem).lower()
+    monkeypatch.syspath_prepend(str(tmp_path))
+    _package(tmp_path, package, "zztwo", body.replace("{n}", "zztwo"), words)
+    with pytest.raises(RuntimeError, match=problem):
+        find([str(tmp_path / package)], package)

@@ -26,12 +26,26 @@ d) the seams have their agreed forms (contract for products 1.2, DM-254):
    app/main.py -- what ``/health`` reports -- is ``provides``;
 e) the ``app`` service and every ``test.services`` of a stack are services of
    its compose file;
-f) the workflow runs every check of ci/ and its ``--selftest`` (par0 6.6).
+f) the workflow runs every check of ci/ and its ``--selftest`` (par0 6.6),
+   and the command of every ``accepts`` with ``--selftest`` too;
+g) the workflow checks out another repository only at a tag ``vX.Y.Z``
+   (``ref``), never its moving ``main`` or its default branch.
 
 Exceptions to (a) and (c) are named in ``NOT_IN_COMPOSE`` with the reason,
 and each is checked to be one: a key of ``env`` with ``source: address``
 that neither compose nor ``Settings`` names. An exception that stopped being
 one, or a second name added without that form, is a problem.
+
+The variables of ``accepts`` are the second named exception, ``ACCEPTED``:
+the path of the product's data the machine gives under ``accepts.<kind>.env``
+by its own override (protocol 4.5) -- ``Settings`` reads it, compose does not
+give it and ``env`` does not hold it (``S.accepts-env``). Each is checked to
+be one: the ``env`` of an ``accepts`` of ``primer.yaml``, read by
+``Settings``, in neither compose nor ``env``, and given in the stack job
+(``ci/stack-override.yml``) as the machine gives it -- the path
+``/primer/data/<kind>`` in the app's environment, mounted there. An
+``accepts`` whose variable is not named, or a name with no ``accepts``, is a
+problem.
 
 Nothing checked is a problem too: a check that finds no key, no service or no
 required field to check proves nothing.
@@ -53,6 +67,7 @@ PRIMER_YAML = "primer.yaml"
 SETTINGS_FILE = "backend/app/config.py"
 MAIN_FILE = "backend/app/main.py"
 STACK_FILE = "ci/check_stack.py"
+OVERRIDE = "ci/stack-override.yml"
 WORKFLOW = ".github/workflows/ci.yml"
 
 # Keys of env no compose file and no Settings carry -> why.
@@ -63,6 +78,22 @@ NOT_IN_COMPOSE: Mapping[str, str] = {
         " the app never needs its own address"
     ),
 }
+
+# Variables of accepts -> why (the second named exception).
+ACCEPTED: Mapping[str, str] = {
+    "VELPAY_CONFIG_DIR": (
+        "accepts.velpay-config.env -- the machine mounts the product's package"
+        " velpay-config in app and gives its path by its own override; a key of"
+        " env with that name is refused (S.accepts-env), compose never names it"
+    ),
+}
+
+# Where the machine puts the data of a kind in the service's container
+# (pridem/steps/services.py, CONTAINER_DATA).
+CONTAINER_DATA = "/primer/data"
+
+# A checkout of another repository is pinned by its release tag (par0 3).
+TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
 
 # Variables of the app the machine sets itself, not compose: the build
 # arguments of every build, which the Dockerfile turns into the image's
@@ -238,9 +269,113 @@ def workflow_problems(root: Path) -> list[str]:
     return problems
 
 
+def accepts_of(primer: dict[str, object]) -> dict[str, tuple[str, str]]:
+    """``accepts`` of primer.yaml: kind -> (its variable, its command)."""
+    found: dict[str, tuple[str, str]] = {}
+    for kind, raw in _mapping(primer.get("accepts", {}), "accepts").items():
+        accepted = _mapping(raw, f"accepts.{kind}")
+        found[kind] = (str(accepted.get("env", "")), str(accepted.get("validate", "")))
+    return found
+
+
+def _service(path: Path, name: str) -> dict[str, object]:
+    services = _mapping(_load(path).get("services", {}), f"{path.name} services")
+    return _mapping(services.get(name, {}), f"{path.name} services.{name}")
+
+
+def accepted_problems(
+    root: Path,
+    primer: dict[str, object],
+    env: dict[str, object],
+    used: set[str],
+    app_env: set[str],
+    settings: set[str],
+    accepted: Mapping[str, str],
+) -> list[str]:
+    """Each named variable of ``accepts`` is one; each ``accepts`` is named."""
+    problems: list[str] = []
+    kinds = {variable: kind for kind, (variable, _) in accepts_of(primer).items()}
+    override = _service(root / OVERRIDE, "app")
+    given = override.get("environment", {})
+    given_env = given if isinstance(given, dict) else {}
+    volumes = override.get("volumes", [])
+    mounted = {
+        str(item).split(":")[1]
+        for item in (volumes if isinstance(volumes, list) else [])
+        if str(item).count(":") >= 1
+    }
+    for variable in sorted(set(kinds) - set(accepted)):
+        problems.append(f"accepts.{kinds[variable]}.env {variable} is not named")
+    for variable, reason in accepted.items():
+        if not reason:
+            problems.append(f"the exception {variable} gives no reason")
+        kind = kinds.get(variable)
+        if kind is None:
+            problems.append(f"the exception {variable} is the env of no accepts")
+            continue
+        if variable in env:
+            problems.append(f"the exception {variable} is a key of env")
+        if variable in used or variable in app_env:
+            problems.append(f"the exception {variable} is given by compose")
+        if variable not in settings:
+            problems.append(f"the exception {variable} is read by no Settings")
+        path = f"{CONTAINER_DATA}/{kind}"
+        if given_env.get(variable) != path:
+            problems.append(f"{OVERRIDE}: app does not get {variable}={path}")
+        if path not in mounted:
+            problems.append(f"{OVERRIDE}: app has nothing mounted at {path}")
+    return problems
+
+
+def checkout_problems(root: Path) -> list[str]:
+    """(g): every checkout of another repository names a tag."""
+    # YAML 1.1 reads the workflow's key `on` as true: only `jobs` is taken.
+    workflow: object = yaml.safe_load((root / WORKFLOW).read_text(encoding="utf-8"))
+    jobs = workflow.get("jobs", {}) if isinstance(workflow, dict) else {}
+    problems: list[str] = []
+    for job_name, raw in _mapping(jobs, "jobs").items():
+        steps = _mapping(raw, f"jobs.{job_name}").get("steps", [])
+        for step in steps if isinstance(steps, list) else []:
+            if not isinstance(step, dict):
+                continue
+            if not str(step.get("uses", "")).startswith("actions/checkout@"):
+                continue
+            given = step.get("with", {})
+            options = given if isinstance(given, dict) else {}
+            repository = options.get("repository")
+            if repository is None:
+                continue
+            ref = str(options.get("ref", ""))
+            if not TAG.fullmatch(ref):
+                problems.append(
+                    f"{WORKFLOW}: jobs.{job_name} checks out {repository}"
+                    f" at {ref or 'its default branch'!r}, not a tag vX.Y.Z"
+                )
+    return problems
+
+
+def accepts_run_problems(root: Path, primer: dict[str, object]) -> list[str]:
+    """(f), the part of accepts: the workflow runs each command of
+    ``accepts`` and its ``--selftest``."""
+    text = (root / WORKFLOW).read_text(encoding="utf-8")
+    problems: list[str] = []
+    for kind, (_, command) in accepts_of(primer).items():
+        head = command.replace("<dir>", "").strip()
+        if not head:
+            problems.append(f"accepts.{kind}: no validate")
+            continue
+        program = head.removesuffix(kind).strip()
+        if head not in text:
+            problems.append(f"{WORKFLOW}: {head!r} is not run")
+        if f"{program} --selftest" not in text:
+            problems.append(f"{WORKFLOW}: {program} --selftest is not run")
+    return problems
+
+
 def collect(
     root: Path,
     exceptions: Mapping[str, str] = NOT_IN_COMPOSE,
+    accepted: Mapping[str, str] = ACCEPTED,
 ) -> list[str]:
     """Every problem of the configuration under ``root``."""
     problems: list[str] = []
@@ -301,7 +436,7 @@ def collect(
     for name, required in fields:
         if not required:
             problems.append(f"Settings.{name} has a default: every field is required")
-        if name not in app_env and name not in MACHINE_SETS:
+        if name not in app_env and name not in MACHINE_SETS and name not in accepted:
             problems.append(
                 f"Settings needs {name}: not in the environment of the app"
                 " service and not set by the machine"
@@ -315,6 +450,7 @@ def collect(
         problems.append(f"compose gives the app {name}, which nothing reads")
 
     problems += exception_problems(env, used, settings, exceptions)
+    problems += accepted_problems(root, primer, env, used, app_env, settings, accepted)
 
     # (d)
     problems += seam_problems(primer, env)
@@ -324,6 +460,10 @@ def collect(
 
     # (f)
     problems += workflow_problems(root)
+    problems += accepts_run_problems(root, primer)
+
+    # (g)
+    problems += checkout_problems(root)
     return problems
 
 
@@ -335,7 +475,8 @@ def check(root: Path) -> int:
     if not problems:
         print(
             "primer.yaml, compose, the environment of CI and Settings agree;"
-            f" exceptions: {', '.join(NOT_IN_COMPOSE)}"
+            f" exceptions: {', '.join(NOT_IN_COMPOSE)};"
+            f" variables of accepts: {', '.join(ACCEPTED)}"
         )
     return 1 if problems else 0
 
@@ -488,12 +629,104 @@ DEFECTS: dict[str, tuple[Callable[[Path], None], Mapping[str, str]]] = {
     ),
 }
 
+# planted defect of the variables of accepts, the checkouts and the runs of
+# accepts -> (the change, the accepted variables, a text the problem holds).
+NEW_DEFECTS: dict[str, tuple[Callable[[Path], None], Mapping[str, str], str]] = {
+    "Settings reading another variable than accepts gives": (
+        _replace(
+            SETTINGS_FILE,
+            'validation_alias="VELPAY_CONFIG_DIR"',
+            'validation_alias="VELPAY_CONFIG_PATH"',
+        ),
+        ACCEPTED,
+        "the exception VELPAY_CONFIG_DIR is read by no Settings",
+    ),
+    "accepts giving another variable": (
+        _replace(PRIMER_YAML, "env: VELPAY_CONFIG_DIR", "env: VELPAY_CONFIG"),
+        ACCEPTED,
+        "the exception VELPAY_CONFIG_DIR is the env of no accepts",
+    ),
+    "the variable of accepts a key of env": (
+        _replace(
+            PRIMER_YAML,
+            "  VELPAY_PROFILE:            { source: param }",
+            "  VELPAY_PROFILE:            { source: param }\n"
+            "  VELPAY_CONFIG_DIR:         { source: param }",
+        ),
+        ACCEPTED,
+        "the exception VELPAY_CONFIG_DIR is a key of env",
+    ),
+    "the variable of accepts given by compose": (
+        _replace(
+            COMPOSE,
+            "      VELPAY_PROFILE: ${VELPAY_PROFILE:?}\n",
+            "      VELPAY_PROFILE: ${VELPAY_PROFILE:?}\n"
+            "      VELPAY_CONFIG_DIR: /primer/data/velpay-config\n",
+        ),
+        ACCEPTED,
+        "the exception VELPAY_CONFIG_DIR is given by compose",
+    ),
+    "the stack job without the package mounted": (
+        _replace(
+            OVERRIDE,
+            "      - ./backend/tests/fixtures/config:/primer/data/velpay-config:ro\n",
+            "",
+        ),
+        ACCEPTED,
+        "app has nothing mounted at /primer/data/velpay-config",
+    ),
+    "the stack job giving another path": (
+        _replace(
+            OVERRIDE,
+            "VELPAY_CONFIG_DIR: /primer/data/velpay-config",
+            "VELPAY_CONFIG_DIR: /config",
+        ),
+        ACCEPTED,
+        "app does not get VELPAY_CONFIG_DIR=/primer/data/velpay-config",
+    ),
+    "the variable of accepts not named": (
+        _unchanged,
+        {},
+        "accepts.velpay-config.env VELPAY_CONFIG_DIR is not named",
+    ),
+    "a name with no accepts": (
+        _unchanged,
+        {**ACCEPTED, "POSTGRES_PASSWORD": "planted"},
+        "the exception POSTGRES_PASSWORD is the env of no accepts",
+    ),
+    "another repository checked out at main": (
+        _replace(WORKFLOW, "ref: v0.1.0", "ref: main"),
+        ACCEPTED,
+        "at 'main', not a tag vX.Y.Z",
+    ),
+    "another repository checked out at its default branch": (
+        _replace(WORKFLOW, "          ref: v0.1.0\n", ""),
+        ACCEPTED,
+        "at 'its default branch', not a tag vX.Y.Z",
+    ),
+    "the command of accepts not run": (
+        _replace(
+            WORKFLOW,
+            "python -m app.validate velpay-config ../velpay-config\n",
+            "",
+        ),
+        ACCEPTED,
+        "'python -m app.validate velpay-config' is not run",
+    ),
+    "the command of accepts run without its selftest": (
+        _replace(WORKFLOW, "python -m app.validate --selftest ../velpay-config\n", ""),
+        ACCEPTED,
+        "python -m app.validate --selftest is not run",
+    ),
+}
+
 COPIED = (
     PRIMER_YAML,
     COMPOSE,
     SETTINGS_FILE,
     MAIN_FILE,
     WORKFLOW,
+    OVERRIDE,
     *(module for module, _ in READ_ELSEWHERE.values()),
 )
 
@@ -525,6 +758,17 @@ def selftest(root: Path) -> int:
             print(f"selftest: {name!r} refused: {found[0]}")
         else:
             passed.append(name)
+    for name, (plant, accepted, expected) in NEW_DEFECTS.items():
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(tmp)
+            _copy(root, copy)
+            plant(copy)
+            found = collect(copy, NOT_IN_COMPOSE, accepted)
+        hit = [problem for problem in found if expected in problem]
+        if hit:
+            print(f"selftest: {name!r} refused: {hit[0]}")
+        else:
+            passed.append(f"{name} (not refused with {expected!r}: {found})")
     for name in passed:
         print(f"selftest: planted defect {name!r} passed", file=sys.stderr)
     return 1 if passed else 0

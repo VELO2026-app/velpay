@@ -1,0 +1,3 @@
+# The profile of the stack job of CI (VELPAY_PROFILE of ci/check_stack.py).
+currency: XTS
+channels: []

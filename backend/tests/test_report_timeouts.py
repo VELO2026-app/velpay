@@ -1,5 +1,8 @@
-"""Probes of DM-66: protocol 9.5 -- every check under a timeout, a fallen
-database reported as ``db: error`` with the revision measured before."""
+"""Protocol 9.5: every check under a timeout, a fallen database reported as
+``db: error`` with the revision measured before.
+
+Taken from the blank as the probes of a card of another line; renamed by
+DM-255 without that card's number -- what the tests check is unchanged."""
 
 import asyncio
 import time
@@ -12,7 +15,7 @@ from tests.conftest import PROTOCOL_CHECK_TIMEOUT_S, client_for, report_app
 from tests.test_report import hang, ok
 
 
-def test_probe_DM_66_health_is_200_and_degraded_when_a_check_hangs() -> None:
+def test_health_is_200_and_degraded_when_a_check_hangs() -> None:
     """One check hangs: 200, it is ``error``, the others are measured, the
     answer comes within the timeout and a margin. Pair: all ok -- ``ok``."""
     for client in client_for(report_app(checks={"db": ok, "redis": ok})):
@@ -42,7 +45,7 @@ class _Database:
         return await read_revision(self.engine)
 
 
-def test_probe_DM_66_db_down_gives_checks_db_error_not_null_head_of_a_migrated_stack(
+def test_db_down_gives_checks_db_error_not_null_head_of_a_migrated_stack(
     migrated_db: str, unreachable_url: str
 ) -> None:
     """Measured at the head, then the database falls: ``db: error``,

@@ -18,16 +18,22 @@ Where each variable comes from is ``env`` of ``primer.yaml``:
   adapter's, so here only the outer one is checked;
 * ``VELPAY_PROFILE`` -- a parameter of the passport: the opaque label of the
   instance's profile (TZ 7.1);
+* ``VELPAY_CONFIG_DIR`` -- not a key of ``env``: the machine gives it as the
+  path of the product's package ``velpay-config`` mounted in velpay, the
+  variable of ``accepts.velpay-config`` (contract for products 1.3); an
+  absolute path, read by ``app.configuration`` at the start;
 * ``PRIMER_RELEASE``, ``PRIMER_COMMIT`` -- build arguments the image turns
   into its environment (contract 3 rule 19).
 
 ``VELPAY_URL`` (``source: address``) is not here: the machine renders the
 service's own address for the product and reads it back from the env file;
-the backend never needs it (``ci/check_config.py`` names the exception).
+the backend never needs it (``ci/check_config.py`` names the exception, and
+names ``VELPAY_CONFIG_DIR`` as the one variable compose does not give).
 """
 
 import json
 import re
+from pathlib import PurePosixPath
 from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, field_validator
@@ -73,6 +79,7 @@ class Settings(BaseSettings):
     product_origin: str = Field(validation_alias="VELPAY_PRODUCT_ORIGIN")
     connection_secrets: SecretStr = Field(validation_alias="VELPAY_CONNECTION_SECRETS")
     profile: str = Field(validation_alias="VELPAY_PROFILE")
+    config_dir: str = Field(validation_alias="VELPAY_CONFIG_DIR")
 
     @field_validator("public_url")
     @classmethod
@@ -107,4 +114,11 @@ class Settings(BaseSettings):
     def _profile(cls, value: str) -> str:
         if not PROFILE_LABEL.fullmatch(value):
             raise ValueError(f"VELPAY_PROFILE is not ^{PROFILE_LABEL.pattern}$")
+        return value
+
+    @field_validator("config_dir")
+    @classmethod
+    def _config_dir(cls, value: str) -> str:
+        if not PurePosixPath(value).is_absolute():
+            raise ValueError("VELPAY_CONFIG_DIR is not an absolute path")
         return value

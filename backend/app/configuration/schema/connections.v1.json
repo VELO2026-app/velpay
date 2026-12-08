@@ -1,0 +1,56 @@
+{
+  "$defs": {
+    "Connection": {
+      "additionalProperties": false,
+      "description": "A merchant account of an agent. Its identifier is its key in\n``connections``.",
+      "properties": {
+        "enabled": {
+          "description": "false switches the connection off (TZ 10.10): its channels are not offered and its secrets are not needed",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "params": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "description": "checked by the schema the agent's type declares",
+          "title": "Params",
+          "type": "object"
+        },
+        "type": {
+          "description": "the type of the agent: an adapter's name",
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "enabled",
+        "params"
+      ],
+      "title": "Connection",
+      "type": "object"
+    },
+    "JsonValue": {}
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "``connections.yaml``.",
+  "properties": {
+    "connections": {
+      "patternProperties": {
+        "^[a-z0-9][a-z0-9_-]{0,62}$": {
+          "$ref": "#/$defs/Connection"
+        }
+      },
+      "title": "Connections",
+      "type": "object"
+    }
+  },
+  "required": [
+    "connections"
+  ],
+  "title": "connections.yaml of velpay-config",
+  "type": "object"
+}
