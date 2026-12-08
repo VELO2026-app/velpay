@@ -94,7 +94,9 @@ def _serve_and_log(
     return out.splitlines(), err, ids
 
 
-def test_probe_DM_26_logs_are_json_with_fixed_fields(unreachable_url: str) -> None:
+def test_logs_are_json_with_the_fixed_fields_of_protocol_9_4(
+    unreachable_url: str,
+) -> None:
     """Every line: the seven fields of protocol 9.4 and, given, ``ctx`` last.
 
     Changed by DM-66 (protocol 9.1/9.4 v1.7: the optional ``details``,
@@ -111,7 +113,7 @@ def test_probe_DM_26_logs_are_json_with_fixed_fields(unreachable_url: str) -> No
     """
     sent = [
         {},
-        {"X-Request-ID": "probe-26.a_b"},
+        {"X-Request-ID": "probe.a_b"},
         {"X-Request-ID": ""},
         {"X-Request-ID": "has space"},
         {"X-Request-ID": "x" * 129},
@@ -145,7 +147,7 @@ def test_probe_DM_26_logs_are_json_with_fixed_fields(unreachable_url: str) -> No
         r for r in records if r["event"] == "uvicorn.access" and "/health" in r["msg"]
     ]
     assert [r["request_id"] for r in access] == ids
-    assert ids[1] == "probe-26.a_b"
+    assert ids[1] == "probe.a_b"
     for generated in (ids[0], ids[2], ids[3], ids[4]):
         assert GENERATED_ID.fullmatch(generated)
     assert len(set(ids)) == len(ids)
@@ -241,7 +243,7 @@ def test_a_ctx_over_8_kb_is_written_whole(monkeypatch: pytest.MonkeyPatch) -> No
     assert _line_with(monkeypatch, ctx=ctx)[CTX] == ctx
 
 
-def test_probe_DM_74_500_carries_request_id_and_its_failure_line(
+def test_a_500_carries_the_request_id_and_its_failure_line(
     unreachable_url: str,
 ) -> None:
     """A request the application fails: its ``500`` carries ``X-Request-ID``,

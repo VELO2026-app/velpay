@@ -1,5 +1,9 @@
-"""The migrations: one head, the cycle up -> down -> up, nothing but alembic's
-own table (DM-254: the base revision creates nothing)."""
+"""The migrations: one head, the cycle up -> down -> up on a clean database
+and on one with a row in every table (par0 6.1).
+
+Changed by DM-256: the head is 0002, the model of money; its tables are there
+after ``upgrade`` and gone after ``downgrade -1``, back at 0001, which creates
+nothing (DM-254)."""
 
 import subprocess
 import sys
@@ -9,15 +13,44 @@ from alembic.config import Config
 from alembic.script import ScriptDirectory
 
 from app.database import ALEMBIC_INI, script_head
-from tests.conftest import BACKEND, alembic_config, query_scalar
+from tests.conftest import BACKEND, alembic_config, execute, query_scalar
 
 # The head as the machine and /health see it, written out (par0 9: a literal,
 # not the function the code uses).
-HEAD = "0001"
+HEAD = "0002"
+BASE = "0001"
 
 TABLES = (
     "SELECT string_agg(tablename, ',' ORDER BY tablename) FROM pg_tables"
     " WHERE schemaname = 'public'"
+)
+AT_HEAD = "alembic_version,facts,feed,invoices,payments,status_log"
+AT_BASE = "alembic_version"
+
+# A row in every table, each by the rules of the schema: the invoice and the
+# payment with their journal rows, a fact numbered by the feed.
+ROWS = (
+    "INSERT INTO invoices VALUES ('00000000-0000-4000-8000-000000000001',"
+    " 'k-1', 1, 50000, 'XTS', 'en', 1765000000, 1765086400, 'open',"
+    " '2026-12-08T10:00:00Z', '2026-12-08T10:00:00Z')",
+    "INSERT INTO status_log (invoice_id, entity, from_status, to_status, at)"
+    " VALUES ('00000000-0000-4000-8000-000000000001', 'invoice', NULL, 'open',"
+    " '2026-12-08T10:00:00Z')",
+    "INSERT INTO payments VALUES ('00000000-0000-4000-8000-000000000002',"
+    " '00000000-0000-4000-8000-000000000001', 'card', 'c1', 50000, 0, 'XTS',"
+    " 'created', '2026-12-08T10:01:00Z', '2026-12-08T10:01:00Z')",
+    "INSERT INTO status_log (invoice_id, payment_id, entity, from_status,"
+    " to_status, at) VALUES ('00000000-0000-4000-8000-000000000001',"
+    " '00000000-0000-4000-8000-000000000002', 'payment', NULL, 'created',"
+    " '2026-12-08T10:01:00Z')",
+    "UPDATE feed SET last_seq = last_seq + 1",
+    "INSERT INTO facts VALUES ('00000000-0000-4000-8000-000000000003', 1,"
+    " 'invoice', 'invoice.expired', '2026-12-08T10:02:00Z', 'k-1', '{}')",
+)
+COUNTS = (
+    "SELECT (SELECT count(*) FROM invoices) || ',' || (SELECT count(*) FROM payments)"
+    " || ',' || (SELECT count(*) FROM status_log) || ',' || (SELECT count(*) FROM"
+    " facts) || ',' || (SELECT last_seq FROM feed)"
 )
 
 
@@ -48,21 +81,41 @@ def test_the_cycle_up_down_up_on_a_clean_database(clean_db: str) -> None:
 
     command.upgrade(alembic_config(), "head")
     assert query_scalar(clean_db, "SELECT version_num FROM alembic_version") == HEAD
-    assert query_scalar(clean_db, TABLES) == "alembic_version"
+    assert query_scalar(clean_db, TABLES) == AT_HEAD
 
     command.downgrade(alembic_config(), "-1")
-    assert query_scalar(clean_db, "SELECT count(*) FROM alembic_version") == 0
-    assert query_scalar(clean_db, TABLES) == "alembic_version"
+    assert query_scalar(clean_db, "SELECT version_num FROM alembic_version") == BASE
+    assert query_scalar(clean_db, TABLES) == AT_BASE
 
     command.upgrade(alembic_config(), "head")
     assert query_scalar(clean_db, "SELECT version_num FROM alembic_version") == HEAD
-    assert query_scalar(clean_db, TABLES) == "alembic_version"
+    assert query_scalar(clean_db, TABLES) == AT_HEAD
+    assert query_scalar(clean_db, COUNTS) == "0,0,0,0,0"
+
+
+def test_the_cycle_up_down_up_on_a_database_with_data(clean_db: str) -> None:
+    """par0 6.1: the same cycle with a row in every table. There is no live
+    payment yet (TZ 15.1): ``downgrade`` drops the tables with their rows, and
+    ``upgrade`` makes them anew, empty, the feed at zero."""
+    command.upgrade(alembic_config(), "head")
+    execute(clean_db, *ROWS)
+    assert query_scalar(clean_db, COUNTS) == "1,1,2,1,1"
+
+    command.downgrade(alembic_config(), "-1")
+    assert query_scalar(clean_db, "SELECT version_num FROM alembic_version") == BASE
+    assert query_scalar(clean_db, TABLES) == AT_BASE
+
+    command.upgrade(alembic_config(), "head")
+    assert query_scalar(clean_db, TABLES) == AT_HEAD
+    assert query_scalar(clean_db, COUNTS) == "0,0,0,0,0"
 
 
 def test_upgrade_head_twice_changes_nothing(clean_db: str) -> None:
-    """Twin REPEAT: the machine runs ``migrate`` on every deploy."""
+    """Twin REPEAT: the machine runs ``migrate`` on every deploy -- the feed's
+    row is not seeded twice."""
     command.upgrade(alembic_config(), "head")
     command.upgrade(alembic_config(), "head")
     assert query_scalar(clean_db, "SELECT count(*) FROM alembic_version") == 1
     assert query_scalar(clean_db, "SELECT version_num FROM alembic_version") == HEAD
-    assert query_scalar(clean_db, TABLES) == "alembic_version"
+    assert query_scalar(clean_db, TABLES) == AT_HEAD
+    assert query_scalar(clean_db, "SELECT count(*) FROM feed") == 1

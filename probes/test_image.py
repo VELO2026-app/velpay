@@ -34,7 +34,7 @@ def _python_has(image: str, module: str) -> bool:
     return out == "True"
 
 
-def test_probe_DM_26_image_excludes_tests_and_docs(
+def test_the_runtime_image_has_no_tests_and_no_documents(
     backend_runtime: str, backend_test: str
 ) -> None:
     backend = list_files(backend_runtime, "/app")

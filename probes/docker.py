@@ -1,6 +1,6 @@
 """Docker for the probes: build, run, read, remove -- all labelled.
 
-Every image and container a probe makes carries ``pridem.probe=DM-26`` and is
+Every image and container a probe makes carries ``velpay.probe=image`` and is
 removed when the probe session ends. A docker command that fails raises with
 its output; nothing here is silent.
 """
@@ -10,7 +10,7 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-LABEL = "pridem.probe=DM-26"
+LABEL = "velpay.probe=image"
 
 
 def docker(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:

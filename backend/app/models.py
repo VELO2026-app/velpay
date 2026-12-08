@@ -1,7 +1,218 @@
-"""Tables of the backend: none yet -- the base only, the target of migrations."""
+"""The model of money: invoices, payments, the journal of statuses, the facts
+and the feed's cursor (DM-256).
 
-from sqlalchemy.orm import DeclarativeBase
+The rules of money live in the database (migration 0002), not only here:
+CHECK on every amount, currency, key and status; UNIQUE on the invoice's key;
+triggers that keep the journal append-only, the money fields of a written row
+unchanged, every status change journaled and the feed's counters monotonic.
+This module declares the tables as the migration makes them (the target of
+``alembic`` and of the test that compares the two), the statuses, the one
+table of allowed transitions and the order of locks.
+
+ORDER OF LOCKS -- one for every path that writes money (par0 8); a writer
+takes, in its own transaction, only what it needs, and always in this order:
+
+    1. the invoice   -- SELECT ... FOR UPDATE (from a payment: through its
+                        invoice_id, before the payment itself);
+    2. the payment   -- SELECT ... FOR UPDATE;
+    3. the journal   -- INSERT only; its foreign keys take KEY SHARE on the
+                        rows already held;
+    4. the feed      -- UPDATE feed ... RETURNING (a fact's number), last.
+
+Reading and acknowledging the feed, and the start's fact of the profile, take
+the feed alone. A path that takes the feed and then an invoice can deadlock
+with one that follows the order (tests/test_money_races.py builds it).
+
+The writers of each table and the card that writes them: the acceptance of
+an invoice from the page (DM-257), the payment at the agent (DM-257/258), the
+agent's callback and the reconciliation (DM-260), the feed's reading and
+acknowledgement and the facts of the profile (DM-259), the deletion by the
+term of keeping (its own card), the migrations.
+
+Facts are numbered by the one row of ``feed``: a writer runs
+``UPDATE feed SET last_seq = last_seq + 1 RETURNING last_seq`` and inserts its
+fact with that number in the same transaction (a trigger refuses any other
+number). The row stays locked until the writer commits or rolls back, so the
+numbers go without a gap and commit in their order: a reader never sees a
+fact while a smaller number is still to come (contract 4.3-4.5).
+"""
+
+import uuid
+from datetime import datetime
+from typing import Final, Literal
+
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Index,
+    MetaData,
+    SmallInteger,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+THREE_YEARS_S: Final = 94_694_400
+"""Three years in seconds: 1096 days, the longest three calendar years. The
+bound of an invoice's ``exp`` after its ``iat`` (contract 2.2) and the term of
+keeping (TZ 15.2); the migration writes the same number in its CHECK and its
+triggers."""
+
+INVOICE_STATUSES: Final = ("open", "paid", "expired", "refused")
+PAYMENT_STATUSES: Final = (
+    "created",
+    "pending",
+    "approved",
+    "declined",
+    "cancelled",
+    "expired",
+    "failed",
+)
+FACT_TYPES: Final = (
+    "invoice.paid",
+    "invoice.overpaid",
+    "invoice.attempt_failed",
+    "invoice.expired",
+    "invoice.refused",
+    "profile.changed",
+)
+"""The types of contract 5.2; the kind is the part before the dot."""
+
+Entity = Literal["invoice", "payment"]
+
+_UNPAID: Final = ("declined", "cancelled", "expired", "failed")
+
+TRANSITIONS: Final[dict[Entity, frozenset[tuple[str | None, str]]]] = {
+    "invoice": frozenset(
+        {
+            (None, "open"),
+            (None, "refused"),  # registered with a refusal (bad_currency, no_method)
+            ("open", "paid"),
+            ("open", "expired"),
+            ("expired", "paid"),  # a late payment is paid, always (TZ 9.6)
+            ("refused", "open"),  # no_method again: the channels came back (DM-257)
+        }
+    ),
+    "payment": frozenset(
+        {
+            (None, "created"),
+            ("created", "pending"),
+            ("created", "failed"),
+            *(("pending", status) for status in ("approved", *_UNPAID)),
+            # Money the agent took is never lost: its callback or the
+            # reconciliation says approved after any unpaid end.
+            *((status, "approved") for status in _UNPAID),
+        }
+    ),
+}
+"""The one table of the allowed transitions; ``None`` -- the row's creation.
+A second success of an invoice changes no status: it is the fact
+``invoice.overpaid``. Nothing leaves ``approved``: a refund is a socket."""
+
+
+def allowed(entity: Entity, before: str | None, after: str) -> bool:
+    """Whether ``before -> after`` is a transition of ``entity``."""
+    return (before, after) in TRANSITIONS[entity]
 
 
 class Base(DeclarativeBase):
     """Base of every ORM model; its metadata is the target of migrations."""
+
+    metadata = MetaData(
+        naming_convention={
+            "pk": "pk_%(table_name)s",
+            "fk": "fk_%(table_name)s_%(column_0_name)s",
+            "uq": "uq_%(table_name)s_%(column_0_name)s",
+            "ix": "ix_%(table_name)s_%(column_0_name)s",
+            "ck": "ck_%(table_name)s_%(constraint_name)s",
+        }
+    )
+
+
+class Invoice(Base):
+    """A registered invoice: the fields of contract 2.2, its status."""
+
+    __tablename__ = "invoices"
+    __table_args__ = (UniqueConstraint("key"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True)
+    key: Mapped[str] = mapped_column(Text)
+    v: Mapped[int] = mapped_column(SmallInteger)
+    amount: Mapped[int] = mapped_column(BigInteger)
+    currency: Mapped[str] = mapped_column(Text)
+    lang: Mapped[str] = mapped_column(Text)
+    iat: Mapped[int] = mapped_column(BigInteger)
+    exp: Mapped[int] = mapped_column(BigInteger)
+    status: Mapped[str] = mapped_column(Text)
+    status_changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class Payment(Base):
+    """An attempt to pay an invoice through a channel. Its ``id`` is the
+    order's reference at the agent (TZ 5.6). The channel and the connection
+    are identifiers of the configuration, which is not in the database; the
+    amount charged, the fee and the currency are those of the attempt."""
+
+    __tablename__ = "payments"
+    __table_args__ = (Index(None, "invoice_id"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True)
+    invoice_id: Mapped[uuid.UUID] = mapped_column(UUID, ForeignKey("invoices.id"))
+    channel: Mapped[str] = mapped_column(Text)
+    connection: Mapped[str] = mapped_column(Text)
+    charge: Mapped[int] = mapped_column(BigInteger)
+    fee: Mapped[int] = mapped_column(BigInteger)
+    currency: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text)
+    status_changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class StatusLog(Base):
+    """The journal of statuses: one row per change of an invoice's or a
+    payment's status, written in the same transaction; append-only."""
+
+    __tablename__ = "status_log"
+    __table_args__ = (Index(None, "invoice_id"), Index(None, "payment_id"))
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    invoice_id: Mapped[uuid.UUID] = mapped_column(UUID, ForeignKey("invoices.id"))
+    payment_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID, ForeignKey("payments.id")
+    )
+    entity: Mapped[str] = mapped_column(Text)
+    from_status: Mapped[str | None] = mapped_column(Text)
+    to_status: Mapped[str] = mapped_column(Text)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class Fact(Base):
+    """A fact for the instance (contract 5): kept until acknowledged and
+    then until the term of keeping."""
+
+    __tablename__ = "facts"
+    __table_args__ = (UniqueConstraint("seq"), Index(None, "key"))
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True)
+    seq: Mapped[int] = mapped_column(BigInteger)
+    kind: Mapped[str] = mapped_column(Text)
+    type: Mapped[str] = mapped_column(Text)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    key: Mapped[str | None] = mapped_column(Text, ForeignKey("invoices.key"))
+    data: Mapped[dict[str, object]] = mapped_column(JSONB)
+
+
+class Feed(Base):
+    """The feed's one row: the last number given, the last number issued to
+    the instance and the last it acknowledged (contract 4.3-4.4)."""
+
+    __tablename__ = "feed"
+
+    id: Mapped[bool] = mapped_column(Boolean, primary_key=True)
+    last_seq: Mapped[int] = mapped_column(BigInteger)
+    issued_up_to: Mapped[int] = mapped_column(BigInteger)
+    acked_up_to: Mapped[int] = mapped_column(BigInteger)

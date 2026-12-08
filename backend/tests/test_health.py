@@ -54,7 +54,7 @@ EXPECTED = {
 
 
 @pytest.mark.parametrize("state", sorted(EXPECTED))
-def test_probe_DM_26_health_matches_schema_11(
+def test_health_has_the_eleven_fields_of_protocol_9_1(
     state: str, request: pytest.FixtureRequest
 ) -> None:
     """The eleven fields of protocol 9.1 and, given, ``details`` -- an object.
