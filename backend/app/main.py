@@ -10,6 +10,13 @@ unhealthy connections again, and closes the client. ``/health.details`` names
 each connection's state; an unhealthy connection hides its channels from the
 page but never makes ``/ready`` red (TZ 10.12).
 
+``/v1`` of the product (``app.feed``): the feed of facts, its
+acknowledgement and the profile. Before it serves, the lifespan publishes the
+profile once (``app.profile.Publisher``: ``profile.changed`` when what the
+product sees differs from what it was last told); the database may be down
+then -- the publication's task tries again every second, and every change of
+the available channels (the boundary's ``on_change``) makes it due again.
+
 The factory reads the configuration package before it returns
 (``app.configuration``): a package of a wrong form, a label it does not
 hold, a missing secret of an enabled connection -- the factory raises, the
@@ -37,8 +44,11 @@ from app.agents.registry import Known, discover
 from app.config import Settings
 from app.configuration.loader import ActiveProfile, ConfigError, load
 from app.database import at_head, database_url, make_engine, read_revision, script_head
+from app.feed import FeedState
+from app.feed import install as install_feed
 from app.page import PageState, now
 from app.page import router as page_router
+from app.profile import Publisher, body
 from primer_report import Limits, PrimerReport, Seams
 
 SERVICE = "velpay"
@@ -105,7 +115,14 @@ def create_app(
     client = HttpClient(
         trust_env=False, follow_redirects=False, timeout=max(TIMEOUTS.values())
     )
-    connections = Connections(active.connections, active.adapters, known, client)
+    publisher = Publisher(
+        engine,
+        lambda: body(active, connections.available(), known),
+        lambda: clock(),
+    )
+    connections = Connections(
+        active.connections, active.adapters, known, client, on_change=publisher.poke
+    )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -117,11 +134,17 @@ def create_app(
                 "ctx": {"script_head": head, "config": config},
             },
         )
-        monitor = asyncio.create_task(connections.monitor())
+        await publisher.start()
+        tasks = [
+            asyncio.create_task(connections.monitor()),
+            asyncio.create_task(publisher.run()),
+        ]
         yield
-        monitor.cancel()
-        with suppress(asyncio.CancelledError):
-            await monitor
+        for task in tasks:
+            task.cancel()
+        for task in tasks:
+            with suppress(asyncio.CancelledError):
+                await task
         await client.aclose()
         await engine.dispose()
 
@@ -134,6 +157,15 @@ def create_app(
     )
     app.state.clock = clock
     app.include_router(page_router)
+    install_feed(
+        app,
+        FeedState(
+            engine=engine,
+            key=settings.api_key.get_secret_value().encode("utf-8"),
+            head=head,
+            profile=lambda: body(active, connections.available(), known),
+        ),
+    )
     report = PrimerReport(
         service=SERVICE,
         release=settings.release,

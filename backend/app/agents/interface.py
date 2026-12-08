@@ -160,13 +160,18 @@ class AgentType:
     connection of the package names; ``params`` checks a connection's
     ``params`` and ``secrets`` its entry of ``VELPAY_CONNECTION_SECRETS``;
     ``methods`` are the codes a channel may name as its ``method``;
-    ``factory`` makes the adapter of a connection; ``timeouts`` may lower the
-    core's timeout of a call, never raise it.
+    ``external_hosts`` are the hosts of the agent's pages a product may open
+    in an external window (contract 3.5, 4.7: lower-case DNS names, no
+    scheme, port or wildcard -- the registry checks the form; empty for an
+    agent with no external window); ``factory`` makes the adapter of a
+    connection; ``timeouts`` may lower the core's timeout of a call, never
+    raise it.
     """
 
     name: str
     params: type[BaseModel]
     secrets: type[BaseModel]
     methods: frozenset[str]
+    external_hosts: frozenset[str]
     factory: Callable[[Connection, HttpClient], Adapter]
     timeouts: Mapping[Call, float] = field(default_factory=dict)

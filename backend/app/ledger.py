@@ -16,6 +16,7 @@ before anything is written.
 
 import json
 import uuid
+from collections.abc import Mapping
 from datetime import datetime
 
 from sqlalchemy import text
@@ -51,6 +52,9 @@ _MOVE = {
     ),
 }
 _NUMBER = text("UPDATE feed SET last_seq = last_seq + 1 RETURNING last_seq")
+_NOTIFY = text("SELECT pg_notify('velpay_facts', '')")
+"""Wakes the readers waiting on the feed (``app.feed``); Postgres delivers it
+at COMMIT and drops it on ROLLBACK -- a fact not committed wakes no one."""
 _FACT = text(
     "INSERT INTO facts (id, seq, kind, type, at, key, data) VALUES (:id, :seq,"
     " :kind, :type, :at, :key, CAST(:data AS jsonb))"
@@ -142,11 +146,12 @@ async def append_fact(
     conn: AsyncConnection,
     type_: str,
     key: str | None,
-    data: dict[str, object],
+    data: Mapping[str, object],
     at: datetime,
 ) -> int:
     """A fact numbered by the feed in this transaction -- the last step of
-    the order of locks; its number."""
+    the order of locks; its number. Its notification goes out with the
+    caller's COMMIT."""
     seq = int((await conn.execute(_NUMBER)).scalar_one())
     await conn.execute(
         _FACT,
@@ -160,4 +165,5 @@ async def append_fact(
             "data": json.dumps(data, separators=(",", ":")),
         },
     )
+    await conn.execute(_NOTIFY)
     return seq

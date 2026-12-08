@@ -26,7 +26,7 @@ from app.database import make_engine
 from app.invoices import accept
 from app.ledger import append_fact, transition
 from app.main import create_app
-from tests.conftest import MARKER, TEST_ENV, client_for, make_settings
+from tests.conftest import MARKER, TEST_ENV, client_for, make_settings, query_scalar
 from tests.fakes import AGENTS, channel, connection, profile, write_set
 from tests.money import PROFILE_DATA
 
@@ -114,7 +114,11 @@ def ask(client: TestClient, tok: str) -> tuple[int, object]:
 
 def rows(url: str) -> dict[str, list[object]]:
     """What is written: invoices with their status, the journal as
-    ``from>to``, the facts as ``(key, type, data)``."""
+    ``from>to``, the facts of invoices as ``(key, type, data)``.
+
+    Changed by DM-259: the facts of the profile are left out -- the app's
+    start publishes ``profile.changed`` before any request
+    (tests/test_profile.py measures it); the acceptance writes none."""
 
     async def go() -> dict[str, list[object]]:
         engine = make_engine(url)
@@ -130,7 +134,10 @@ def rows(url: str) -> dict[str, list[object]]:
                     )
                 )
                 facts = await conn.execute(
-                    text("SELECT key, type, data FROM facts ORDER BY seq")
+                    text(
+                        "SELECT key, type, data FROM facts WHERE kind = 'invoice'"
+                        " ORDER BY seq"
+                    )
                 )
                 return {
                     "invoices": [tuple(row) for row in invoices],
@@ -588,7 +595,7 @@ def test_the_acceptance_and_the_fact_of_the_profile_do_not_deadlock(
             await engine.dispose()
 
     asyncio.run(go())
-    assert [fact[1] for fact in rows(migrated_db)["facts"]] == [  # type: ignore[index]
-        "invoice.refused",
-        "profile.changed",
-    ]
+    # Changed by DM-259: every fact, read here -- rows() leaves the profile's
+    # out.
+    types = "SELECT string_agg(type, ',' ORDER BY seq) FROM facts"
+    assert query_scalar(migrated_db, types) == "invoice.refused,profile.changed"

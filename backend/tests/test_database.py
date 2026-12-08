@@ -3,7 +3,11 @@ and on one with a row in every table (par0 6.1).
 
 Changed by DM-256: the head is 0002, the model of money; its tables are there
 after ``upgrade`` and gone after ``downgrade -1``, back at 0001, which creates
-nothing (DM-254)."""
+nothing (DM-254).
+
+Changed by DM-259: the head is 0003, the row ``published``; ``downgrade -1``
+goes back to 0002 and drops only it -- the rows of money stay -- and
+``upgrade`` makes it anew, nothing published."""
 
 import subprocess
 import sys
@@ -17,15 +21,15 @@ from tests.conftest import BACKEND, alembic_config, execute, query_scalar
 
 # The head as the machine and /health see it, written out (par0 9: a literal,
 # not the function the code uses).
-HEAD = "0002"
-BASE = "0001"
+HEAD = "0003"
+BASE = "0002"
 
 TABLES = (
     "SELECT string_agg(tablename, ',' ORDER BY tablename) FROM pg_tables"
     " WHERE schemaname = 'public'"
 )
-AT_HEAD = "alembic_version,facts,feed,invoices,payments,status_log"
-AT_BASE = "alembic_version"
+AT_HEAD = "alembic_version,facts,feed,invoices,payments,published,status_log"
+AT_BASE = "alembic_version,facts,feed,invoices,payments,status_log"
 
 # A row in every table, each by the rules of the schema: the invoice and the
 # payment with their journal rows, a fact numbered by the feed.
@@ -46,12 +50,14 @@ ROWS = (
     "UPDATE feed SET last_seq = last_seq + 1",
     "INSERT INTO facts VALUES ('00000000-0000-4000-8000-000000000003', 1,"
     " 'invoice', 'invoice.expired', '2026-12-08T10:02:00Z', 'k-1', '{}')",
+    "UPDATE published SET body_hash = 'sha256:' || repeat('a', 64)",
 )
 COUNTS = (
     "SELECT (SELECT count(*) FROM invoices) || ',' || (SELECT count(*) FROM payments)"
     " || ',' || (SELECT count(*) FROM status_log) || ',' || (SELECT count(*) FROM"
     " facts) || ',' || (SELECT last_seq FROM feed)"
 )
+PUBLISHED = "SELECT count(*) || ',' || count(body_hash) FROM published"
 
 
 def test_migrations_have_one_head() -> None:
@@ -91,23 +97,29 @@ def test_the_cycle_up_down_up_on_a_clean_database(clean_db: str) -> None:
     assert query_scalar(clean_db, "SELECT version_num FROM alembic_version") == HEAD
     assert query_scalar(clean_db, TABLES) == AT_HEAD
     assert query_scalar(clean_db, COUNTS) == "0,0,0,0,0"
+    assert query_scalar(clean_db, PUBLISHED) == "1,0"
 
 
 def test_the_cycle_up_down_up_on_a_database_with_data(clean_db: str) -> None:
     """par0 6.1: the same cycle with a row in every table. There is no live
-    payment yet (TZ 15.1): ``downgrade`` drops the tables with their rows, and
-    ``upgrade`` makes them anew, empty, the feed at zero."""
+    payment yet (TZ 15.1). Changed by DM-259: ``downgrade -1`` drops
+    ``published`` with its hash and leaves the rows of money; ``upgrade``
+    makes ``published`` anew with nothing published -- the next start
+    publishes."""
     command.upgrade(alembic_config(), "head")
     execute(clean_db, *ROWS)
     assert query_scalar(clean_db, COUNTS) == "1,1,2,1,1"
+    assert query_scalar(clean_db, PUBLISHED) == "1,1"
 
     command.downgrade(alembic_config(), "-1")
     assert query_scalar(clean_db, "SELECT version_num FROM alembic_version") == BASE
     assert query_scalar(clean_db, TABLES) == AT_BASE
+    assert query_scalar(clean_db, COUNTS) == "1,1,2,1,1"
 
     command.upgrade(alembic_config(), "head")
     assert query_scalar(clean_db, TABLES) == AT_HEAD
-    assert query_scalar(clean_db, COUNTS) == "0,0,0,0,0"
+    assert query_scalar(clean_db, COUNTS) == "1,1,2,1,1"
+    assert query_scalar(clean_db, PUBLISHED) == "1,0"
 
 
 def test_upgrade_head_twice_changes_nothing(clean_db: str) -> None:
@@ -119,3 +131,4 @@ def test_upgrade_head_twice_changes_nothing(clean_db: str) -> None:
     assert query_scalar(clean_db, "SELECT version_num FROM alembic_version") == HEAD
     assert query_scalar(clean_db, TABLES) == AT_HEAD
     assert query_scalar(clean_db, "SELECT count(*) FROM feed") == 1
+    assert query_scalar(clean_db, PUBLISHED) == "1,0"

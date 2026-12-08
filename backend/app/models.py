@@ -19,15 +19,23 @@ takes, in its own transaction, only what it needs, and always in this order:
                         rows already held;
     4. the feed      -- UPDATE feed ... RETURNING (a fact's number), last.
 
-Reading and acknowledging the feed, and the start's fact of the profile, take
-the feed alone. A path that takes the feed and then an invoice can deadlock
-with one that follows the order (tests/test_money_races.py builds it).
+Reading and acknowledging the feed take the feed alone. Publishing the
+profile (DM-259) takes the row ``published`` and then the feed:
+
+    published -> feed
+
+-- no path holds an invoice and ``published``, so the two orders never meet.
+A path that takes the feed and then an invoice can deadlock with one that
+follows the order (tests/test_money_races.py builds it); so can a
+publication that takes the feed before ``published``
+(tests/test_profile_races.py).
 
 The writers of each table and the card that writes them: the acceptance of
 an invoice from the page (DM-257), the payment at the agent (DM-257/258), the
 agent's callback and the reconciliation (DM-260), the feed's reading and
-acknowledgement and the facts of the profile (DM-259), the deletion by the
-term of keeping (its own card), the migrations.
+acknowledgement and the facts of the profile (DM-259; ``published`` is the
+publisher's alone), the deletion by the term of keeping (its own card), the
+migrations.
 
 Facts are numbered by the one row of ``feed``: a writer runs
 ``UPDATE feed SET last_seq = last_seq + 1 RETURNING last_seq`` and inserts its
@@ -216,3 +224,14 @@ class Feed(Base):
     last_seq: Mapped[int] = mapped_column(BigInteger)
     issued_up_to: Mapped[int] = mapped_column(BigInteger)
     acked_up_to: Mapped[int] = mapped_column(BigInteger)
+
+
+class Published(Base):
+    """The one row of what the instance was last told of its profile: the
+    sha256 of the body of the last ``profile.changed``, ``None`` before the
+    first (migration 0003, DM-259)."""
+
+    __tablename__ = "published"
+
+    id: Mapped[bool] = mapped_column(Boolean, primary_key=True)
+    body_hash: Mapped[str | None] = mapped_column(Text)

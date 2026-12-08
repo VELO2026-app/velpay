@@ -178,6 +178,7 @@ def test_an_agent_s_type_lowers_a_timeout_never_raises_it(tmp_path: Path) -> Non
         params=FAKE.params,
         secrets=FAKE.secrets,
         methods=FAKE.methods,
+        external_hosts=FAKE.external_hosts,
         factory=FAKE.factory,
         timeouts={"status": 60.0, "probe": 1.0},
     )

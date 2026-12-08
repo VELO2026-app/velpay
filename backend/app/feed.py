@@ -1,0 +1,296 @@
+"""The feed of facts and the profile for the product: ``/v1`` (contract 4).
+
+* ``GET /v1/facts?limit=<1..100>&wait=<0..30>`` -- the unacknowledged facts
+  (``seq > acked_up_to``) in order, at most ``limit``; ``more`` -- whether
+  more wait behind them. The feed's ``issued_up_to`` moves to the last one
+  given in the same transaction, committed before the answer. Read again
+  without an acknowledgement, the same facts come again (contract 4.4).
+  With none and ``wait > 0`` the request waits for a fact's notification
+  (``pg_notify`` of ``app.ledger.append_fact``, delivered at COMMIT) at most
+  ``wait`` seconds and reads again. It listens before its first read, so a
+  fact committed between the two is not missed.
+* ``POST /v1/facts/ack`` ``{"up_to": n}`` -- ``n`` above ``issued_up_to`` is
+  ``409`` and changes nothing; at or below ``acked_up_to`` changes nothing;
+  else ``acked_up_to = n``. ``200 {"acked_up_to": <the bound now>}``. The
+  feed's row is taken ``FOR UPDATE``: two at once are one after the other.
+* ``GET /v1/profile`` -- ``app.profile.body``.
+
+Every request is checked by one dependency, in this order (contract 4.6):
+the key -- exactly one ``Authorization: Bearer <VELPAY_API_KEY>``, compared
+in constant time; anything else ``401`` with ``WWW-Authenticate: Bearer`` and
+no body, nothing read; then readiness -- the database's revision is the head
+of the migrations, the conditions of ``/ready``; else ``503`` with no body.
+A failure of the database in the middle of a request is ``503`` too, logged
+as ``feed.db_error`` with the kind of the error. A request not of its form is
+``422 {"code": "bad_request"}``; nothing is cut to fit. The key is never
+logged nor answered.
+"""
+
+import asyncio
+import hmac
+import json
+import logging
+import re
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Annotated, Protocol, cast
+
+from fastapi import APIRouter, Depends, FastAPI, Request
+from fastapi.responses import JSONResponse, Response
+from pydantic import JsonValue
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
+
+from app.database import read_revision
+
+logger = logging.getLogger(__name__)
+
+CHANNEL = "velpay_facts"
+"""The channel of ``pg_notify`` of a fact (``app.ledger``)."""
+
+LIMIT = (1, 100)
+WAIT = (0, 30)
+BIGINT_MAX = 2**63 - 1
+WHOLE = re.compile(r"(?:0|[1-9][0-9]*)\Z")
+
+_FEED = text("SELECT acked_up_to, issued_up_to FROM feed FOR UPDATE")
+_FACTS = text(
+    "SELECT id, seq, kind, type, at, key, data FROM facts WHERE seq > :after"
+    " ORDER BY seq LIMIT :n"
+)
+_ISSUE = text("UPDATE feed SET issued_up_to = :seq WHERE issued_up_to < :seq")
+_ACK = text("UPDATE feed SET acked_up_to = :seq")
+
+
+@dataclass(frozen=True)
+class FeedState:
+    """What ``/v1`` reads, set on ``app.state.feed`` by ``create_app``."""
+
+    engine: AsyncEngine
+    key: bytes
+    head: str
+    profile: Callable[[], dict[str, JsonValue]]
+
+
+class RefusalError(Exception):
+    """A refusal of ``/v1``: its status, headers and body (``None`` -- no
+    body)."""
+
+    def __init__(
+        self,
+        status: int,
+        body: Mapping[str, JsonValue] | None = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> None:
+        super().__init__(status)
+        self.status = status
+        self.body = body
+        self.headers = dict(headers or {})
+
+
+def bad_request() -> RefusalError:
+    """A request not of its form (contract 4.6)."""
+    return RefusalError(422, {"code": "bad_request"})
+
+
+class _Listening(Protocol):
+    """The two methods of the driver's connection (asyncpg ships no types)
+    a waiting reader uses."""
+
+    async def add_listener(
+        self, channel: str, callback: Callable[[object, int, str, str], None]
+    ) -> None: ...
+
+    async def remove_listener(
+        self, channel: str, callback: Callable[[object, int, str, str], None]
+    ) -> None: ...
+
+
+async def woken_within(event: asyncio.Event, seconds: float) -> bool:
+    """Whether ``event`` is set within ``seconds``: waiting out the time is
+    an answer, not an error."""
+    waiter = asyncio.ensure_future(event.wait())
+    done, _ = await asyncio.wait({waiter}, timeout=seconds)
+    if not done:
+        waiter.cancel()
+    return bool(done)
+
+
+def _state(request: Request) -> FeedState:
+    state: FeedState = request.app.state.feed
+    return state
+
+
+async def _db[T](make: Callable[[], Awaitable[T]]) -> T:
+    """``make()``; a failure of the database is ``503``, logged."""
+    try:
+        return await make()
+    except (DBAPIError, OSError) as error:
+        kind = type(error).__name__
+        logger.error(
+            "the database failed in a request of the feed (%s)",
+            kind,
+            extra={"event": "feed.db_error", "ctx": {"error": kind}},
+        )
+        raise RefusalError(503) from None
+
+
+async def guard(request: Request) -> FeedState:
+    """The key, then readiness (contract 4.6)."""
+    state = _state(request)
+    given = request.headers.getlist("authorization")
+    scheme, _, token = given[0].partition(" ") if len(given) == 1 else ("", "", "")
+    if not (
+        scheme.lower() == "bearer"
+        and token
+        and hmac.compare_digest(token.encode("utf-8"), state.key)
+    ):
+        raise RefusalError(401, headers={"WWW-Authenticate": "Bearer"})
+    try:
+        revision = await read_revision(state.engine)
+    except Exception:  # the db check of /ready: any failure is not ready
+        raise RefusalError(503) from None
+    if revision != state.head:
+        raise RefusalError(503)
+    return state
+
+
+router = APIRouter(prefix="/v1")
+Guarded = Annotated[FeedState, Depends(guard)]
+
+
+def _param(request: Request, name: str, bounds: tuple[int, int]) -> int:
+    values = request.query_params.getlist(name)
+    if len(values) != 1 or not WHOLE.match(values[0]):
+        raise bad_request()
+    value = int(values[0])
+    if not bounds[0] <= value <= bounds[1]:
+        raise bad_request()
+    return value
+
+
+def _at(moment: datetime) -> str:
+    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+async def _issue(conn: AsyncConnection, limit: int) -> tuple[list[JsonValue], bool]:
+    """The facts after the acknowledged, at most ``limit``, issued."""
+    acked, _ = (await conn.execute(_FEED)).one()
+    rows = (await conn.execute(_FACTS, {"after": acked, "n": limit + 1})).all()
+    more = len(rows) > limit
+    rows = rows[:limit]
+    facts: list[JsonValue] = []
+    for ident, seq, kind, type_, at, key, data in rows:
+        fact: dict[str, JsonValue] = {
+            "id": str(ident),
+            "seq": seq,
+            "kind": kind,
+            "type": type_,
+            "at": _at(at),
+        }
+        if key is not None:
+            fact["key"] = key
+        fact["data"] = data
+        facts.append(fact)
+    if rows:
+        await conn.execute(_ISSUE, {"seq": rows[-1][1]})
+    return facts, more
+
+
+async def _read(engine: AsyncEngine, limit: int, wait: int) -> dict[str, JsonValue]:
+    async with engine.connect() as conn:
+        woken = asyncio.Event()
+
+        def wake(*_: object) -> None:
+            woken.set()
+
+        listening: _Listening | None = None
+        if wait > 0:
+            raw = await conn.get_raw_connection()
+            listening = cast(_Listening, raw.driver_connection)
+            await listening.add_listener(CHANNEL, wake)
+        try:
+            async with conn.begin():
+                facts, more = await _issue(conn, limit)
+            if not facts and wait > 0:
+                await woken_within(woken, wait)
+                async with conn.begin():
+                    facts, more = await _issue(conn, limit)
+        finally:
+            if listening is not None:
+                await listening.remove_listener(CHANNEL, wake)
+    return {"facts": facts, "more": more}
+
+
+@router.get("/facts")
+async def read_facts(request: Request, state: Guarded) -> JSONResponse:
+    if set(request.query_params) - {"limit", "wait"}:
+        raise bad_request()
+    limit = _param(request, "limit", LIMIT)
+    wait = _param(request, "wait", WAIT)
+    found = await _db(lambda: _read(state.engine, limit, wait))
+    return JSONResponse(found)
+
+
+def _no_twice(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    found: dict[str, object] = {}
+    for key, value in pairs:
+        if key in found:
+            raise ValueError(f"{key} twice")
+        found[key] = value
+    return found
+
+
+def _up_to(raw: bytes) -> int:
+    try:
+        document: object = json.loads(raw, object_pairs_hook=_no_twice)
+    except ValueError:  # not JSON, not UTF-8, or a key twice
+        raise bad_request() from None
+    if not isinstance(document, dict) or set(document) != {"up_to"}:
+        raise bad_request()
+    value: object = document["up_to"]
+    if type(value) is not int or not 0 <= value <= BIGINT_MAX:
+        raise bad_request()
+    return value
+
+
+async def _ack(engine: AsyncEngine, up_to: int) -> int:
+    async with engine.begin() as conn:
+        acked, issued = (await conn.execute(_FEED)).one()
+        if up_to > issued:
+            raise RefusalError(409)
+        if up_to <= acked:
+            return int(acked)
+        await conn.execute(_ACK, {"seq": up_to})
+        return up_to
+
+
+@router.post("/facts/ack")
+async def ack(request: Request, state: Guarded) -> JSONResponse:
+    up_to = _up_to(await request.body())
+    acked = await _db(lambda: _ack(state.engine, up_to))
+    return JSONResponse({"acked_up_to": acked})
+
+
+@router.get("/profile")
+async def profile(state: Guarded) -> JSONResponse:
+    return JSONResponse(state.profile())
+
+
+async def _refused(_: Request, refusal: Exception) -> Response:
+    if not isinstance(refusal, RefusalError):  # registered for RefusalError only
+        raise refusal
+    if refusal.body is None:
+        return Response(status_code=refusal.status, headers=refusal.headers)
+    return JSONResponse(
+        dict(refusal.body), status_code=refusal.status, headers=refusal.headers
+    )
+
+
+def install(app: FastAPI, state: FeedState) -> None:
+    """Mount ``/v1`` of the feed and the profile on ``app``."""
+    app.state.feed = state
+    app.add_exception_handler(RefusalError, _refused)
+    app.include_router(router)

@@ -143,6 +143,7 @@ FAKE = AgentType(
     params=FakeParams,
     secrets=FakeSecrets,
     methods=frozenset({"m-card", "m-qr"}),
+    external_hosts=frozenset({"pay.fake-agent.example", "qr.fake-agent.example"}),
     factory=FakeAdapter,
     timeouts={
         "create_payment": 0.3,

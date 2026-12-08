@@ -270,9 +270,12 @@ class P(BaseModel):
 
 AGENT_TYPE = AgentType(
     name={name!r}, params=P, secrets=P, methods=frozenset({{"m"}}),
-    factory=lambda connection, client: None,
+    external_hosts={hosts}, factory=lambda connection, client: None,
 )
 """
+
+
+HOSTS = 'frozenset({"pay.zz-agent.example"})'
 
 
 def _package(root: Path, package: str, name: str, body: str, words: str | None) -> None:
@@ -294,7 +297,7 @@ def test_the_registry_finds_an_adapter_by_walking_its_package(
         tmp_path,
         "zzfound",
         "zzone",
-        ADAPTER.format(name="zzone"),
+        ADAPTER.format(hosts=HOSTS, name="zzone"),
         "ZzOne  # the name\nzzterm\n",
     )
     (tmp_path / "zzfound" / "plain.py").write_text("", encoding="utf-8")
@@ -308,9 +311,17 @@ def test_the_registry_finds_an_adapter_by_walking_its_package(
     ("body", "words", "problem"),
     [
         ("", "w\n", "no AGENT_TYPE"),
-        (ADAPTER.format(name="other"), "w\n", "AGENT_TYPE is named 'other'"),
-        (ADAPTER.format(name="{n}"), None, "no words.txt"),
-        (ADAPTER.format(name="{n}"), "# none\n\n", "words.txt has no word"),
+        (
+            ADAPTER.format(hosts=HOSTS, name="other"),
+            "w\n",
+            "AGENT_TYPE is named 'other'",
+        ),
+        (ADAPTER.format(hosts=HOSTS, name="{n}"), None, "no words.txt"),
+        (
+            ADAPTER.format(hosts=HOSTS, name="{n}"),
+            "# none\n\n",
+            "words.txt has no word",
+        ),
     ],
 )
 def test_a_package_half_declared_stops_the_registry(

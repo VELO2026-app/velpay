@@ -2,8 +2,9 @@
 
 It finds them by walking the packages right under ``app.agents`` and names
 none of them: an adapter is a package with ``AGENT_TYPE`` (an
-``AgentType`` named as the package) and a ``words.txt``. A package that is not
-of that form stops the start: an adapter half declared is not a guess.
+``AgentType`` named as the package, its ``external_hosts`` DNS names) and a
+``words.txt``. A package that is not of that form stops the start: an adapter
+half declared is not a guess.
 
 There is no adapter yet; the walk finds none and every connection's type is
 unknown (the configuration refuses it).
@@ -11,6 +12,7 @@ unknown (the configuration refuses it).
 
 import importlib
 import pkgutil
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from importlib.resources import files
@@ -19,6 +21,13 @@ from app import agents
 from app.agents.interface import AgentType
 
 DICTIONARY = "words.txt"
+
+HOST = re.compile(
+    r"(?=.{1,253}\Z)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+"
+    r"[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?\Z"
+)
+"""A host of an agent's page: a lower-case DNS name of two labels at least,
+the last not numeric; no scheme, port, path or wildcard."""
 
 
 @dataclass(frozen=True)
@@ -54,6 +63,13 @@ def find(paths: Iterable[str], package: str) -> dict[str, Known]:
         if agent.name != info.name:
             raise RuntimeError(
                 f"{package}.{info.name}: AGENT_TYPE is named {agent.name!r}"
+            )
+        hosts: object = agent.external_hosts
+        if not isinstance(hosts, frozenset) or not all(
+            isinstance(host, str) and HOST.match(host) for host in hosts
+        ):
+            raise RuntimeError(
+                f"{package}.{info.name}: external_hosts are not DNS names"
             )
         dictionary = files(module) / DICTIONARY
         if not dictionary.is_file():

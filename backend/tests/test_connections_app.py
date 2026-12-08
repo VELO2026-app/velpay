@@ -2,7 +2,6 @@
 from the page, ``/health.details.connections`` names its state, ``/ready``
 stays green (TZ 10.12)."""
 
-import asyncio
 import json
 import uuid
 from collections.abc import Iterator
@@ -62,12 +61,18 @@ def connections_of(client: TestClient) -> Connections:
 
 
 def take_down(client: TestClient) -> None:
-    """Three errors in a row of ``c1`` (``failures: 3``)."""
+    """Three errors in a row of ``c1`` (``failures: 3``).
+
+    Changed by DM-259: the calls run in the app's own loop (the client's
+    portal), as a request would -- ``on_change`` now wakes the publisher's
+    task of that loop (app/profile.py)."""
     connections = connections_of(client)
+    portal = client.portal
+    assert portal is not None
     for _ in range(3):
         script("c1").expect("status", raises=RuntimeError("down"))
         with pytest.raises(ConnectionFailedError):
-            asyncio.run(connections.status("c1", PAYMENT))
+            portal.call(connections.status, "c1", PAYMENT)
 
 
 def test_a_healthy_connection_is_named_in_health(client: TestClient) -> None:

@@ -80,6 +80,7 @@ COLUMNS = {
         "status_changed_at",
         "created_at",
     ],
+    "published": ["id", "body_hash"],  # DM-259: the hash of the last profile told
     "status_log": [
         "id",
         "invoice_id",
