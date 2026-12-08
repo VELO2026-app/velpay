@@ -1,0 +1,55 @@
+name: tag
+
+# A pushed tag v* is no release: a release is made by the button of
+# release.yml alone (TZ 12.1, DM-266), and a tag the button makes with the
+# job's token starts no workflow -- this one runs for tags made otherwise:
+# pushed by hand, made by a release in the web interface, moved. The same
+# file in velpay and in velpay-config; the judgement is .github/release.py's
+# (tag-check):
+#
+# * no release of the tag -- tag-not-released;
+# * a release not by github-actions[bot] -- tag-not-by-button;
+# * a release whose body names another commit than the tag's -- tag-moved;
+# * the releases made by hand before the button (KNOWN_MANUAL, closed: v0.1.0
+#   of each repository, DM-255) pass at their own commit only.
+#
+# Red, loud. The ruleset on tags v* (no update, no deletion) keeps a tag
+# from moving; this is the alarm when one comes otherwise.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  tag:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: a pushed tag is the button's release, at its commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          # the commit the pushed tag names: the commit of this run
+          printf '%s\trefs/tags/%s\n' "$GITHUB_SHA" "$TAG" > "$RUNNER_TEMP/remote"
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > "$RUNNER_TEMP/release.json"; then
+            release="$RUNNER_TEMP/release.json"
+          else
+            echo "no release of $TAG"
+            release=-
+          fi
+          python .github/release.py tag-check "$GITHUB_REPOSITORY" "$TAG" "$RUNNER_TEMP/remote" "$release"

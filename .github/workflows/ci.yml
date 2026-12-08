@@ -62,12 +62,12 @@ jobs:
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
       - name: Ruff
         run: |
-          ruff check . ../probes ../ci
-          ruff format --check . ../probes ../ci
+          ruff check . ../probes ../ci ../.github
+          ruff format --check . ../probes ../ci ../.github
       - name: Mypy
         run: |
           mypy .
-          mypy ../probes ../ci
+          mypy ../probes ../ci ../.github/release.py
       - name: Pytest
         run: python -m pytest tests/ --junitxml=/tmp/junit.xml
 
@@ -92,6 +92,7 @@ jobs:
           python ci/check_adapter_imports.py --selftest
           python ci/check_config.py --selftest
           python ci/check_stack.py --selftest
+          python .github/release.py --selftest
       - name: Images pinned by tag and digest
         run: python ci/check_image_pins.py
       - name: No word of a client or a country
@@ -103,22 +104,16 @@ jobs:
       - name: primer.yaml, compose, the environment of CI and Settings agree
         run: python ci/check_config.py
 
-  config:
-    # The matrix of TZ 12.3: this velpay against every profile of the package
-    # velpay-config at its pinned tag -- the command the machine runs from
-    # accepts.velpay-config before a deploy, and its selftest planting each
-    # defect in a copy of that package. The tag moves only by a commit here
-    # (ci/check_config.py: another repository only at a tag vX.Y.Z).
-    name: The package velpay-config, pinned
+  accepts:
+    # The command the machine runs from accepts.velpay-config before a deploy,
+    # and its selftest planting each defect, on the package of the tests --
+    # every form of the package, kept with the code. The package as it is
+    # published is checked by package.yml: an alarm, not a gate of the
+    # release button (TZ 12.3, DM-266).
+    name: The command of accepts on the package of the tests
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          # the owner of this repository: its name is no word of the code (par0 10)
-          repository: ${{ github.repository_owner }}/velpay-config
-          ref: v0.1.0
-          path: velpay-config
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
@@ -128,11 +123,11 @@ jobs:
           python -m venv .venv
           .venv/bin/pip install --require-hashes -r requirements.lock
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
-      - name: Every profile of the package, by the command of accepts
+      - name: The package of the tests, by the command of accepts
         working-directory: backend
         run: |
-          python -m app.validate velpay-config ../velpay-config
-          python -m app.validate --selftest ../velpay-config
+          python -m app.validate velpay-config tests/fixtures/config
+          python -m app.validate --selftest tests/fixtures/config
 
   stack:
     name: The stack on throwaway values

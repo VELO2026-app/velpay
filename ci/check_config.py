@@ -28,8 +28,13 @@ e) the ``app`` service and every ``test.services`` of a stack are services of
    its compose file;
 f) the workflow runs every check of ci/ and its ``--selftest`` (par0 6.6),
    and the command of every ``accepts`` with ``--selftest`` too;
-g) the workflow checks out another repository only at a tag ``vX.Y.Z``
-   (``ref``), never its moving ``main`` or its default branch.
+g) every workflow checks out another repository only at a tag ``vX.Y.Z``
+   (``ref``), never its moving ``main`` or its default branch;
+h) tags are made one way only -- the release button (DM-266): no workflow
+   but ``release.yml`` runs ``git tag``, ``git push``, ``gh release`` or a
+   call of ``git/refs``, nor uses an action of releases or tags; in
+   ``release.yml`` the tag is made by exactly one ``POST git/refs`` and the
+   release by ``gh release create`` with ``--verify-tag`` only.
 
 Exceptions to (a) and (c) are named in ``NOT_IN_COMPOSE`` with the reason,
 and each is checked to be one: a key of ``env`` with ``source: address``
@@ -69,6 +74,22 @@ MAIN_FILE = "backend/app/main.py"
 STACK_FILE = "ci/check_stack.py"
 OVERRIDE = "ci/stack-override.yml"
 WORKFLOW = ".github/workflows/ci.yml"
+WORKFLOWS = ".github/workflows"
+RELEASE = ".github/workflows/release.yml"
+PACKAGE = ".github/workflows/package.yml"
+
+# (h): what makes a tag or a release, outside the button.
+TAGGING = {
+    # ``git tag --list`` reads the tags; any other ``git tag`` makes one
+    "git tag": re.compile(r"\bgit\s+tag\b(?!\s+(?:--list|-l)\b)"),
+    "git push": re.compile(r"\bgit\s+push\b"),
+    "gh release": re.compile(r"\bgh\s+release\b"),
+    "a call of git/refs": re.compile(r"git/refs?\b"),
+    "an action of releases or tags": re.compile(
+        r"^\s*-?\s*uses:\s*\S*(release|tag)\S*", re.MULTILINE | re.IGNORECASE
+    ),
+}
+MAKE_TAG = re.compile(r'gh api -X POST "repos/\$GITHUB_REPOSITORY/git/refs"')
 
 # Keys of env no compose file and no Settings carry -> why.
 NOT_IN_COMPOSE: Mapping[str, str] = {
@@ -327,10 +348,26 @@ def accepted_problems(
     return problems
 
 
+def workflows(root: Path) -> list[str]:
+    """Every workflow of the repository, by its path."""
+    return sorted(f"{WORKFLOWS}/{p.name}" for p in (root / WORKFLOWS).glob("*.yml"))
+
+
 def checkout_problems(root: Path) -> list[str]:
-    """(g): every checkout of another repository names a tag."""
+    """(g): every checkout of another repository, in every workflow, names a
+    tag."""
+    found = workflows(root)
+    if not found:
+        return [f"{WORKFLOWS}: no workflow to check"]
+    problems: list[str] = []
+    for path in found:
+        problems += _checkouts(root, path)
+    return problems
+
+
+def _checkouts(root: Path, path: str) -> list[str]:
     # YAML 1.1 reads the workflow's key `on` as true: only `jobs` is taken.
-    workflow: object = yaml.safe_load((root / WORKFLOW).read_text(encoding="utf-8"))
+    workflow: object = yaml.safe_load((root / path).read_text(encoding="utf-8"))
     jobs = workflow.get("jobs", {}) if isinstance(workflow, dict) else {}
     problems: list[str] = []
     for job_name, raw in _mapping(jobs, "jobs").items():
@@ -348,9 +385,39 @@ def checkout_problems(root: Path) -> list[str]:
             ref = str(options.get("ref", ""))
             if not TAG.fullmatch(ref):
                 problems.append(
-                    f"{WORKFLOW}: jobs.{job_name} checks out {repository}"
+                    f"{path}: jobs.{job_name} checks out {repository}"
                     f" at {ref or 'its default branch'!r}, not a tag vX.Y.Z"
                 )
+    return problems
+
+
+def tagging_problems(root: Path) -> list[str]:
+    """(h): the button makes every tag and release, and only one way."""
+    problems: list[str] = []
+    if not (root / RELEASE).is_file():
+        return [f"{RELEASE}: no release button"]
+    for path in workflows(root):
+        if path == RELEASE:
+            continue
+        text = (root / path).read_text(encoding="utf-8")
+        for what, pattern in TAGGING.items():
+            if pattern.search(text):
+                problems.append(f"{path}: {what} -- a tag is made by {RELEASE} alone")
+    text = (root / RELEASE).read_text(encoding="utf-8")
+    for what in ("git tag", "git push"):
+        if TAGGING[what].search(text):
+            problems.append(f"{RELEASE}: {what} -- the tag is made by POST git/refs")
+    if TAGGING["an action of releases or tags"].search(text):
+        problems.append(f"{RELEASE}: an action of releases or tags")
+    made = len(MAKE_TAG.findall(text))
+    if made != 1:
+        problems.append(f"{RELEASE}: {made} POST git/refs, not one")
+    creates = [line for line in text.splitlines() if "gh release create" in line]
+    if not creates:
+        problems.append(f"{RELEASE}: no gh release create")
+    for line in creates:
+        if "--verify-tag" not in line:
+            problems.append(f"{RELEASE}: gh release create without --verify-tag")
     return problems
 
 
@@ -464,6 +531,9 @@ def collect(
 
     # (g)
     problems += checkout_problems(root)
+
+    # (h)
+    problems += tagging_problems(root)
     return problems
 
 
@@ -490,6 +560,13 @@ def _replace(file: str, old: str, new: str) -> Callable[[Path], None]:
         if text.count(old) != 1:
             raise ValueError(f"{file}: {old!r} is not there exactly once")
         path.write_text(text.replace(old, new), encoding="utf-8")
+
+    return plant
+
+
+def _remove_file(file: str) -> Callable[[Path], None]:
+    def plant(root: Path) -> None:
+        (root / file).unlink()
 
     return plant
 
@@ -695,26 +772,122 @@ NEW_DEFECTS: dict[str, tuple[Callable[[Path], None], Mapping[str, str], str]] = 
         "the exception POSTGRES_PASSWORD is the env of no accepts",
     ),
     "another repository checked out at main": (
-        _replace(WORKFLOW, "ref: v0.1.0", "ref: main"),
+        _replace(PACKAGE, "ref: v0.1.0", "ref: main"),
         ACCEPTED,
-        "at 'main', not a tag vX.Y.Z",
+        "package.yml: jobs.package checks out",
     ),
     "another repository checked out at its default branch": (
-        _replace(WORKFLOW, "          ref: v0.1.0\n", ""),
+        _replace(PACKAGE, "          ref: v0.1.0\n", ""),
         ACCEPTED,
         "at 'its default branch', not a tag vX.Y.Z",
+    ),
+    "another repository checked out at main by ci.yml": (
+        _replace(
+            WORKFLOW,
+            "      - name: Install from the lock\n        working-directory: backend\n",
+            "      - uses: actions/checkout@v7\n"
+            "        with:\n"
+            "          repository: o/velpay-config\n"
+            "          ref: main\n"
+            "      - name: Install from the lock\n        working-directory: backend\n",
+        ),
+        ACCEPTED,
+        "ci.yml: jobs.accepts checks out o/velpay-config at 'main'",
+    ),
+    "git tag in another workflow": (
+        _replace(
+            PACKAGE, "python -m app.validate --selftest", "git tag v9.9.9; python"
+        ),
+        ACCEPTED,
+        "package.yml: git tag",
+    ),
+    "git push in another workflow": (
+        _replace(
+            PACKAGE, "python -m app.validate --selftest", "git push --tags; python"
+        ),
+        ACCEPTED,
+        "package.yml: git push",
+    ),
+    "gh release in another workflow": (
+        _replace(
+            ".github/workflows/tag.yml",
+            "python .github/release.py tag-check",
+            'gh release create "$TAG"; python .github/release.py tag-check',
+        ),
+        ACCEPTED,
+        "tag.yml: gh release",
+    ),
+    "a call of git/refs in another workflow": (
+        _replace(
+            ".github/workflows/tag.yml",
+            "python .github/release.py tag-check",
+            'gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs"; '
+            "python .github/release.py tag-check",
+        ),
+        ACCEPTED,
+        "tag.yml: a call of git/refs",
+    ),
+    "an action of releases in another workflow": (
+        _replace(
+            PACKAGE,
+            "      - uses: actions/setup-python@",
+            "      - uses: softprops/action-gh-release@v2\n"
+            "      - uses: actions/setup-python@",
+        ),
+        ACCEPTED,
+        "package.yml: an action of releases or tags",
+    ),
+    "git tag in the button": (
+        _replace(
+            RELEASE, 'gh api -X POST "repos', 'git tag "$TAG"; gh api -X POST "repos'
+        ),
+        ACCEPTED,
+        "release.yml: git tag",
+    ),
+    "a release without --verify-tag": (
+        _replace(
+            RELEASE, 'gh release create "$TAG" --verify-tag', 'gh release create "$TAG"'
+        ),
+        ACCEPTED,
+        "gh release create without --verify-tag",
+    ),
+    "the tag made twice": (
+        _replace(
+            RELEASE,
+            '          echo "TAG_MADE=1" >> "$GITHUB_ENV"\n',
+            '          echo "TAG_MADE=1" >> "$GITHUB_ENV"\n'
+            '          gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f x=y\n',
+        ),
+        ACCEPTED,
+        "2 POST git/refs, not one",
+    ),
+    "the tag not made by POST git/refs": (
+        _replace(
+            RELEASE,
+            'gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs"',
+            'gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs"',
+        ),
+        ACCEPTED,
+        "0 POST git/refs, not one",
+    ),
+    "no release button": (
+        _remove_file(RELEASE),
+        ACCEPTED,
+        "no release button",
     ),
     "the command of accepts not run": (
         _replace(
             WORKFLOW,
-            "python -m app.validate velpay-config ../velpay-config\n",
+            "python -m app.validate velpay-config tests/fixtures/config\n",
             "",
         ),
         ACCEPTED,
         "'python -m app.validate velpay-config' is not run",
     ),
     "the command of accepts run without its selftest": (
-        _replace(WORKFLOW, "python -m app.validate --selftest ../velpay-config\n", ""),
+        _replace(
+            WORKFLOW, "python -m app.validate --selftest tests/fixtures/config\n", ""
+        ),
         ACCEPTED,
         "python -m app.validate --selftest is not run",
     ),
@@ -725,14 +898,17 @@ COPIED = (
     COMPOSE,
     SETTINGS_FILE,
     MAIN_FILE,
-    WORKFLOW,
     OVERRIDE,
     *(module for module, _ in READ_ELSEWHERE.values()),
 )
 
 
 def _copy(root: Path, copy: Path) -> None:
-    for each in (*COPIED, *(f"ci/{p.name}" for p in (root / "ci").glob("check_*.py"))):
+    for each in (
+        *COPIED,
+        *workflows(root),
+        *(f"ci/{p.name}" for p in (root / "ci").glob("check_*.py")),
+    ):
         (copy / each).parent.mkdir(parents=True, exist_ok=True)
         (copy / each).write_text((root / each).read_text(encoding="utf-8"))
 

@@ -1,0 +1,52 @@
+name: package
+
+# The package velpay-config as it is published, at its pinned tag, by this
+# velpay: the command the machine runs from accepts.velpay-config before a
+# deploy, and its selftest planting each defect in a copy of that package.
+#
+# An alarm, not a gate: the release button reads ci.yml alone (DM-266). Red
+# here says the product must not take this velpay before the package that
+# fits it -- the gate of a pair that does not fit is the product's accepts
+# (TZ 12.3). The order of releases when the form of the package changes:
+# velpay (its own fixtures in ci.yml) -> velpay-config pinning that release
+# with the new data -> its release -> a commit here moving the pin. The tag
+# moves only by a commit here (ci/check_config.py: another repository only at
+# a tag vX.Y.Z).
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: The package velpay-config, pinned
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          # the owner of this repository: its name is no word of the code (par0 10)
+          repository: ${{ github.repository_owner }}/velpay-config
+          ref: v0.1.0
+          path: velpay-config
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install from the lock
+        working-directory: backend
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install --require-hashes -r requirements.lock
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - name: Every profile of the package, by the command of accepts
+        working-directory: backend
+        run: |
+          python -m app.validate velpay-config ../velpay-config
+          python -m app.validate --selftest ../velpay-config

@@ -1,0 +1,158 @@
+name: release
+
+# A release is a tag vX.Y.Z and its GitHub Release, made by this button
+# alone -- Actions, release, Run workflow on main, the version X.Y.Z asked
+# (TZ 12.1, DM-266). The same file in velpay and in velpay-config; the
+# judgements are .github/release.py's.
+#
+# The job choose names the tag and the commit and refuses before anything is
+# made: a run off main, a version not of the form, a tag that exists, a
+# version not after the last tag; the commit is the head of main when the
+# button was pressed, and the newest run of ci.yml (a push) on it must have
+# finished green -- one going on is "wait", never an older commit.
+#
+# The tag is made by POST git/refs, which GitHub refuses when the ref is
+# there -- the check and the make in one; the release is published on it
+# (--verify-tag, no --target: a tag made by someone else in the meantime is
+# never taken). Its body is "<repository> vX.Y.Z at <sha>", the line tag.yml
+# reads back. A release that fails after its tag deletes the tag, only if it
+# is still the one this run made; with the ruleset on tags v* (no deletion)
+# GitHub refuses that, and the step says what the owner does. The job that
+# writes is the only one with contents: write, in the environment release
+# (main only); no checkout keeps the job's token. A tag made with the job's
+# token starts no workflow: tag.yml never sees the button's tags.
+#
+# The pattern is the machine's (inzoddwetrust/primer, release.yml).
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "the version to release, X.Y.Z"
+        required: true
+        type: string
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  choose:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tag: ${{ steps.choose.outputs.tag }}
+      sha: ${{ steps.choose.outputs.sha }}
+    steps:
+      # every tag, for the version after the last
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: the tag and the commit of this release
+        id: choose
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ]; then
+            echo "a release is made by the button alone, not by $GITHUB_EVENT_NAME"
+            exit 1
+          fi
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "the release is run on main, not $GITHUB_REF"
+            exit 1
+          fi
+          git tag --list "v*" > "$RUNNER_TEMP/tags"
+          tag=$(python .github/release.py choose "$VERSION" "$RUNNER_TEMP/tags")
+          sha="$GITHUB_SHA"
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$sha&event=push&per_page=100" \
+            > "$RUNNER_TEMP/runs.json"
+          python .github/release.py ci-green "$RUNNER_TEMP/runs.json"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "release $tag at $sha"
+
+  release:
+    needs: choose
+    runs-on: ubuntu-24.04
+    environment: release  # main only
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ needs.choose.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      # The only step that reads the job's needs; every later step reads TAG
+      # and SHA.
+      - name: the tag and the commit choose named
+        env:
+          CHOSEN_TAG: ${{ needs.choose.outputs.tag }}
+          CHOSEN_SHA: ${{ needs.choose.outputs.sha }}
+        run: |
+          if [[ ! "$CHOSEN_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || [[ ! "$CHOSEN_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "choose named no tag or no commit"
+            exit 1
+          fi
+          if [ "$(git rev-parse HEAD)" != "$CHOSEN_SHA" ]; then
+            echo "the checkout is not $CHOSEN_SHA"
+            exit 1
+          fi
+          echo "TAG=$CHOSEN_TAG" >> "$GITHUB_ENV"
+          echo "SHA=$CHOSEN_SHA" >> "$GITHUB_ENV"
+      - name: the tag, made where it is not
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" \
+            -f "ref=refs/tags/$TAG" -f "sha=$SHA" --jq .ref
+          echo "TAG_MADE=1" >> "$GITHUB_ENV"
+      - name: the release, on the tag this run made
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python .github/release.py notes "$GITHUB_REPOSITORY" "$TAG" "$SHA" > "$RUNNER_TEMP/notes.md"
+          gh release create "$TAG" --verify-tag \
+            --title "${GITHUB_REPOSITORY#*/} $TAG" --notes-file "$RUNNER_TEMP/notes.md"
+      - name: the tag of a failed release goes
+        if: failure() && env.TAG_MADE == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" \
+            --jq '"\(.object.sha)\t\(.ref)"' > "$RUNNER_TEMP/remote"; then
+            echo "the tag on the remote: $(cat "$RUNNER_TEMP/remote")"
+          else
+            echo "no $TAG on the remote"
+            : > "$RUNNER_TEMP/remote"
+          fi
+          state=$(python .github/release.py tag-state "$TAG" "$SHA" "$RUNNER_TEMP/remote")
+          if [ "$state" != same ]; then
+            echo "$TAG is not this run's ($state): it stays"
+            exit 1
+          fi
+          if gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG"; then
+            echo "$TAG deleted: the release failed"
+          else
+            echo "$TAG stays: GitHub refused its deletion (the ruleset on tags v*)."
+            echo "It has no release -- it is not published. The owner, a Repository"
+            echo "admin of the ruleset's bypass list, deletes it on GitHub: Code, Tags,"
+            echo "$TAG, Delete. Until then this version is taken: release the next one."
+          fi
+          exit 1
