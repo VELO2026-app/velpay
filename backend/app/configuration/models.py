@@ -5,9 +5,10 @@ a connection and a profile are data, the files of the package ``velpay-config``
 (contract for products 1.3), checked here:
 
 * ``connections.yaml`` -- ``connections: {<id>: {type, enabled, params,
-  health}}``: a merchant account of an agent; ``params`` is checked by the
-  schema of the agent's type, never here; ``health`` -- when it is unhealthy
-  and tried again; no secret is in it (TZ 3.7);
+  health, attempt}}``: a merchant account of an agent; ``params`` is checked
+  by the schema of the agent's type, never here; ``health`` -- when it is
+  unhealthy and tried again; ``attempt`` -- how long an attempt to pay lives
+  at the agent; no secret is in it (TZ 3.7);
 * ``profiles/<label>.yaml`` -- the money rules of one jurisdiction: its
   ``currency`` and its ``channels``. A channel is a method of payment, not an
   agent (contract 4.7): an opaque ``id``, a ``kind`` of a closed list, its
@@ -71,6 +72,15 @@ class Health(_Closed):
     retry_s: int = Field(ge=1, description="seconds between tries of an unhealthy one")
 
 
+class Attempt(_Closed):
+    """How long an attempt to pay lives at the agent (TZ 13.13, DM-260): the
+    adapter gives the agent this number with the payment, and the core
+    expires a pending attempt the agent does not know after it. A property
+    of the merchant account -- no default."""
+
+    lifetime_s: int = Field(ge=1, description="seconds an attempt lives at the agent")
+
+
 class Connection(_Closed):
     """A merchant account of an agent. Its identifier is its key in
     ``connections``."""
@@ -84,6 +94,7 @@ class Connection(_Closed):
         description="checked by the schema the agent's type declares"
     )
     health: Health
+    attempt: Attempt
 
 
 class Connections(_Closed):

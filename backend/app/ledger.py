@@ -1,6 +1,6 @@
-"""The writing of money: an invoice's creation, a transition with its journal
-row, a fact numbered by the feed (DM-257; the writers of DM-259 and DM-260
-take the same functions).
+"""The writing of money: an invoice's creation, a payment's creation, a
+transition with its journal row, a fact numbered by the feed (DM-257, DM-260;
+the writers of DM-259 and DM-260 take the same functions).
 
 Each function writes within the transaction of the connection it is given and
 never commits: the caller commits, once, everything of one request. The order
@@ -105,6 +105,55 @@ async def create_invoice(
             "entity": "invoice",
             "before": None,
             "after": status,
+            "at": at,
+        },
+    )
+    return ident
+
+
+_INSERT_PAYMENT = text(
+    "INSERT INTO payments (id, invoice_id, channel, connection, charge, fee,"
+    " currency, status, status_changed_at, created_at) VALUES (:id, :invoice_id,"
+    " :channel, :connection, :charge, :fee, :currency, 'created', :at, :at)"
+)
+
+
+async def create_payment(
+    conn: AsyncConnection,
+    *,
+    invoice_id: uuid.UUID,
+    channel: str,
+    connection: str,
+    charge: int,
+    fee: int,
+    currency: str,
+    at: datetime,
+) -> uuid.UUID:
+    """An attempt to pay the invoice the caller holds locked, ``created``,
+    with its journal row (``None -> created``); its id -- the order's
+    reference at the agent (DM-260)."""
+    ident = uuid.uuid4()
+    await conn.execute(
+        _INSERT_PAYMENT,
+        {
+            "id": ident,
+            "invoice_id": invoice_id,
+            "channel": channel,
+            "connection": connection,
+            "charge": charge,
+            "fee": fee,
+            "currency": currency,
+            "at": at,
+        },
+    )
+    await conn.execute(
+        _JOURNAL,
+        {
+            "invoice_id": invoice_id,
+            "payment_id": ident,
+            "entity": "payment",
+            "before": None,
+            "after": "created",
             "at": at,
         },
     )

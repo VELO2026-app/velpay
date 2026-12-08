@@ -64,6 +64,7 @@ from app.agents.interface import (
     PaymentRequest,
     RawReply,
     RawRequest,
+    Unknown,
     Verified,
 )
 from app.agents.interface import Connection as AdapterConnection
@@ -142,6 +143,10 @@ def _verified(verdict: object, payment_id: uuid.UUID | None = None) -> bool:
         and isinstance(verdict.currency, str)
         and is_money(verdict.currency)
     )
+
+
+def _unknown(verdict: object, payment_id: uuid.UUID) -> bool:
+    return isinstance(verdict, Unknown) and verdict.payment_id == payment_id
 
 
 def _parsed(verdict: object) -> bool:
@@ -281,12 +286,14 @@ class Connections:
         self._succeeded(ident)
         return action
 
-    async def status(self, ident: str, payment_id: uuid.UUID) -> Verified:
+    async def status(self, ident: str, payment_id: uuid.UUID) -> Verified | Unknown:
+        """``Unknown`` -- the agent has no such order -- is an answer in form,
+        a success of the connection (DM-260)."""
         verdict = await self._call(
             ident,
             "status",
             lambda a: a.status(payment_id),
-            lambda v: _verified(v, payment_id),
+            lambda v: _verified(v, payment_id) or _unknown(v, payment_id),
         )
         self._succeeded(ident)
         return verdict
@@ -307,9 +314,7 @@ class Connections:
         self._succeeded(ident)
         return verdict
 
-    async def callback_reply(
-        self, ident: str, verdict: Verified | CallbackRefused
-    ) -> RawReply:
+    async def callback_reply(self, ident: str, verdict: Verified) -> RawReply:
         """The adapter's reply, or ``NOT_TAKEN`` when it cannot make one."""
         try:
             reply = await self._call(

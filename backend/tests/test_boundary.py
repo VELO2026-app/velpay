@@ -52,6 +52,7 @@ REQUEST = PaymentRequest(
     method="m-card",
     lang="en",
     callback_url="https://velpay.example/v1/callback/c1",
+    lifetime_s=900,
 )
 ACTION = PageAction(kind="external", url="https://agent.example/pay/1")
 APPROVED = Verified(

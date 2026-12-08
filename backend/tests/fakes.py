@@ -14,6 +14,7 @@ import asyncio
 import time
 import uuid
 from collections import deque
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -29,6 +30,7 @@ from app.agents.interface import (
     PaymentRequest,
     RawReply,
     RawRequest,
+    Unknown,
     Verified,
 )
 from app.agents.registry import Known
@@ -47,6 +49,9 @@ class Expect:
     raises: BaseException | None = None
     hangs: bool = False
     blocks_s: float = 0.0
+    runs: Callable[[], Awaitable[None]] | None = None
+    """Run while the call is in progress, before it answers -- what happens
+    elsewhere while the agent is being called (DM-260)."""
 
 
 @dataclass
@@ -61,6 +66,8 @@ class Script:
     connection: str
     expected: deque[Expect] = field(default_factory=deque)
     violations: list[str] = field(default_factory=list)
+    taken: list[tuple[str, object]] = field(default_factory=list)
+    """Every planned call made, with its input, in order (DM-260)."""
 
     def expect(self, call: str, **how: object) -> "Script":
         self.expected.append(Expect(call, **how))  # type: ignore[arg-type]
@@ -71,6 +78,7 @@ class Script:
             self.violations.append(f"{self.connection}: unplanned {call}({given!r})")
             raise AssertionError(self.violations[-1])
         planned = self.expected.popleft()
+        self.taken.append((call, given))
         if planned.call != call or (
             planned.given is not ANY and planned.given != given
         ):
@@ -79,6 +87,8 @@ class Script:
                 f" {planned.call}({planned.given!r})"
             )
             raise AssertionError(self.violations[-1])
+        if planned.runs is not None:
+            await planned.runs()
         if planned.blocks_s:
             # blocks the loop on purpose: the adapter the KNOWN CEILING names
             time.sleep(planned.blocks_s)  # noqa: ASYNC251
@@ -116,10 +126,10 @@ class FakeAdapter:
     async def parse_callback(self, request: RawRequest) -> Verified | CallbackRefused:
         return await self.script.take("parse_callback", request)  # type: ignore[return-value]
 
-    async def callback_reply(self, verdict: Verified | CallbackRefused) -> RawReply:
+    async def callback_reply(self, verdict: Verified) -> RawReply:
         return await self.script.take("callback_reply", verdict)  # type: ignore[return-value]
 
-    async def status(self, payment_id: uuid.UUID) -> Verified:
+    async def status(self, payment_id: uuid.UUID) -> Verified | Unknown:
         return await self.script.take("status", payment_id)  # type: ignore[return-value]
 
     async def probe(self) -> None:
@@ -159,13 +169,18 @@ MANIFEST = 'schema: 1\ncontract: "1.0"\n'
 
 
 def connection(
-    enabled: bool = True, account: str = "acc-1", failures: int = 3, retry_s: int = 60
+    enabled: bool = True,
+    account: str = "acc-1",
+    failures: int = 3,
+    retry_s: int = 60,
+    lifetime_s: int = 900,
 ) -> dict[str, object]:
     return {
         "type": "fakeagent",
         "enabled": enabled,
         "params": {"account": account},
         "health": {"failures": failures, "retry_s": retry_s},
+        "attempt": {"lifetime_s": lifetime_s},
     }
 
 

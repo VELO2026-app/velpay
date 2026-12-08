@@ -1,9 +1,29 @@
 {
   "$defs": {
+    "Attempt": {
+      "additionalProperties": false,
+      "description": "How long an attempt to pay lives at the agent (TZ 13.13, DM-260): the\nadapter gives the agent this number with the payment, and the core\nexpires a pending attempt the agent does not know after it. A property\nof the merchant account -- no default.",
+      "properties": {
+        "lifetime_s": {
+          "description": "seconds an attempt lives at the agent",
+          "minimum": 1,
+          "title": "Lifetime S",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "lifetime_s"
+      ],
+      "title": "Attempt",
+      "type": "object"
+    },
     "Connection": {
       "additionalProperties": false,
       "description": "A merchant account of an agent. Its identifier is its key in\n``connections``.",
       "properties": {
+        "attempt": {
+          "$ref": "#/$defs/Attempt"
+        },
         "enabled": {
           "description": "false switches the connection off (TZ 10.10): its channels are not offered and its secrets are not needed",
           "title": "Enabled",
@@ -31,7 +51,8 @@
         "type",
         "enabled",
         "params",
-        "health"
+        "health",
+        "attempt"
       ],
       "title": "Connection",
       "type": "object"

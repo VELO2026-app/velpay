@@ -17,6 +17,11 @@ product sees differs from what it was last told); the database may be down
 then -- the publication's task tries again every second, and every change of
 the available channels (the boundary's ``on_change``) makes it due again.
 
+The payment (``app.payments``, ``app.settle``, ``app.reconcile``): the page
+starts an attempt, the agent's callback and the reconciliation bring it to
+its end through one function, and the same task of the lifespan expires
+invoices and attempts by their terms.
+
 The factory reads the configuration package before it returns
 (``app.configuration``): a package of a wrong form, a label it does not
 hold, a missing secret of an enabled connection -- the factory raises, the
@@ -48,7 +53,10 @@ from app.feed import FeedState
 from app.feed import install as install_feed
 from app.page import PageState, now
 from app.page import router as page_router
+from app.payments import PaymentsState
+from app.payments import router as payments_router
 from app.profile import Publisher, body
+from app.reconcile import Reconciler
 from primer_report import Limits, PrimerReport, Seams
 
 SERVICE = "velpay"
@@ -123,6 +131,7 @@ def create_app(
     connections = Connections(
         active.connections, active.adapters, known, client, on_change=publisher.poke
     )
+    reconciler = Reconciler(engine, connections, active, clock)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -138,6 +147,7 @@ def create_app(
         tasks = [
             asyncio.create_task(connections.monitor()),
             asyncio.create_task(publisher.run()),
+            asyncio.create_task(reconciler.run()),
         ]
         yield
         for task in tasks:
@@ -157,6 +167,15 @@ def create_app(
     )
     app.state.clock = clock
     app.include_router(page_router)
+    app.state.payments = PaymentsState(
+        engine=engine,
+        secret=settings.invoice_key.get_secret_value().encode("utf-8"),
+        active=active,
+        connections=connections,
+        public_url=settings.public_url,
+        clock=clock,
+    )
+    app.include_router(payments_router)
     install_feed(
         app,
         FeedState(

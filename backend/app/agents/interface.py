@@ -71,7 +71,10 @@ class Connection:
 @dataclass(frozen=True)
 class PaymentRequest:
     """A payment to create: velpay's id of it is the order's reference at the
-    agent (TZ 5.6); the amount charged in minor units of ``currency``."""
+    agent (TZ 5.6); the amount charged in minor units of ``currency``;
+    ``lifetime_s`` -- how long the attempt lives at the agent, the
+    connection's ``attempt.lifetime_s`` (TZ 13.13): the adapter gives the
+    agent this number and the core expires the attempt by the same one."""
 
     payment_id: uuid.UUID
     charge: int
@@ -79,6 +82,7 @@ class PaymentRequest:
     method: str
     lang: str
     callback_url: str
+    lifetime_s: int
 
 
 @dataclass(frozen=True)
@@ -111,6 +115,14 @@ class Verified:
 
 
 @dataclass(frozen=True)
+class Unknown:
+    """The agent does not know the payment (reconciliation, DM-260): it never
+    got the order. An answer, not an error of the connection."""
+
+    payment_id: uuid.UUID
+
+
+@dataclass(frozen=True)
 class CallbackRefused:
     """A callback the adapter could not take: its signature did not hold, or
     its form is not the agent's."""
@@ -138,12 +150,15 @@ class Adapter(Protocol):
         """A callback checked: its outcome, or why it is not taken."""
         ...
 
-    async def callback_reply(self, verdict: Verified | CallbackRefused) -> RawReply:
-        """The answer the agent expects: taken, or not taken."""
+    async def callback_reply(self, verdict: Verified) -> RawReply:
+        """The answer that tells the agent its callback is taken. The core
+        asks for it only when it takes the callback; a callback it does not
+        take it answers itself, not 2xx (DM-260)."""
         ...
 
-    async def status(self, payment_id: uuid.UUID) -> Verified:
-        """What the payment came to, asked of the agent (reconciliation)."""
+    async def status(self, payment_id: uuid.UUID) -> Verified | Unknown:
+        """What the payment came to, asked of the agent (reconciliation), or
+        ``Unknown`` when the agent has no such order."""
         ...
 
     async def probe(self) -> None:

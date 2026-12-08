@@ -505,7 +505,8 @@ def test_the_fingerprint_is_the_sha256_of_the_canonical_json(tmp_path: Path) -> 
     write_set(tmp_path, {"c1": connection()}, {"p1": profile(channel())})
     active = resolve(read_set(tmp_path, AGENTS), "p1", SECRETS, AGENTS)
     canonical = (
-        '{"connections":{"c1":{"enabled":true,"health":{"failures":3,'
+        '{"connections":{"c1":{"attempt":{"lifetime_s":900},"enabled":true,'
+        '"health":{"failures":3,'
         '"retry_s":60},"params":{"account":"acc-1"},'
         '"type":"fakeagent"}},"label":"p1","profile":{"channels":[{"connection":'
         '"c1","direction":"topup","fee":{"fixed":0,"payer":"person","percent":"0"},'
