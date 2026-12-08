@@ -206,6 +206,14 @@ CASES: dict[str, tuple[Sequence[tuple[str, bytes | None]], bool]] = {
         [*ADAPTER, (f"{ADAPTERS}/interface.py", b"# wordpay\n")],
         True,
     ),
+    "a name in the registry": (
+        [*ADAPTER, (f"{ADAPTERS}/registry.py", b"# finds wordpay\n")],
+        True,
+    ),
+    "a name in the boundary": (
+        [*ADAPTER, (f"{ADAPTERS}/boundary.py", b"# wordpay times out\n")],
+        True,
+    ),
     "an adapter without its dictionary": (
         [(f"{FAKE}/client.py", b"x = 1\n")],
         True,

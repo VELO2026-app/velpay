@@ -9,6 +9,9 @@
           "title": "Enabled",
           "type": "boolean"
         },
+        "health": {
+          "$ref": "#/$defs/Health"
+        },
         "params": {
           "additionalProperties": {
             "$ref": "#/$defs/JsonValue"
@@ -27,9 +30,34 @@
       "required": [
         "type",
         "enabled",
-        "params"
+        "params",
+        "health"
       ],
       "title": "Connection",
+      "type": "object"
+    },
+    "Health": {
+      "additionalProperties": false,
+      "description": "When a connection is unhealthy and when it is tried again (TZ 10.8,\nDM-258): after ``failures`` errors in a row of its calls its channels are\nhidden; every ``retry_s`` seconds after that one call of service tries it\nagain. A property of the merchant account, given for each connection --\nno default.",
+      "properties": {
+        "failures": {
+          "description": "errors in a row that make it unhealthy",
+          "minimum": 1,
+          "title": "Failures",
+          "type": "integer"
+        },
+        "retry_s": {
+          "description": "seconds between tries of an unhealthy one",
+          "minimum": 1,
+          "title": "Retry S",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "failures",
+        "retry_s"
+      ],
+      "title": "Health",
       "type": "object"
     },
     "JsonValue": {}

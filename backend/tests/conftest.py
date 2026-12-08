@@ -26,6 +26,7 @@ from app.config import Settings
 from app.database import ALEMBIC_INI, at_head, make_engine
 from app.main import create_app
 from primer_report import Limits, PrimerReport, Seams
+from tests.fakes import SCRIPTS
 
 BACKEND = Path(__file__).resolve().parent.parent
 
@@ -38,6 +39,17 @@ UNREACHABLE_PORT = 1
 # Protocol 9.5: how long one check may take, written out here and not
 # imported, so a longer timeout in the code fails the bounds of the tests.
 PROTOCOL_CHECK_TIMEOUT_S = 2.0
+
+
+@pytest.fixture(autouse=True)
+def strict_agents() -> Iterator[None]:
+    """Every script of the strict fake agent ends with no violation and no
+    expectation left (par0 6.7); the scripts start empty for every test."""
+    SCRIPTS.clear()
+    yield
+    problems = [problem for each in SCRIPTS.values() for problem in each.problems()]
+    SCRIPTS.clear()
+    assert not problems, problems
 
 
 @pytest.fixture(scope="session")

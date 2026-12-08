@@ -4,9 +4,10 @@ Three layers (TZ 10.2): the type of an agent is code (``app.agents.interface``);
 a connection and a profile are data, the files of the package ``velpay-config``
 (contract for products 1.3), checked here:
 
-* ``connections.yaml`` -- ``connections: {<id>: {type, enabled, params}}``: a
-  merchant account of an agent; ``params`` is checked by the schema of the
-  agent's type, never here; no secret is in it (TZ 3.7);
+* ``connections.yaml`` -- ``connections: {<id>: {type, enabled, params,
+  health}}``: a merchant account of an agent; ``params`` is checked by the
+  schema of the agent's type, never here; ``health`` -- when it is unhealthy
+  and tried again; no secret is in it (TZ 3.7);
 * ``profiles/<label>.yaml`` -- the money rules of one jurisdiction: its
   ``currency`` and its ``channels``. A channel is a method of payment, not an
   agent (contract 4.7): an opaque ``id``, a ``kind`` of a closed list, its
@@ -59,6 +60,17 @@ class _Closed(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
 
+class Health(_Closed):
+    """When a connection is unhealthy and when it is tried again (TZ 10.8,
+    DM-258): after ``failures`` errors in a row of its calls its channels are
+    hidden; every ``retry_s`` seconds after that one call of service tries it
+    again. A property of the merchant account, given for each connection --
+    no default."""
+
+    failures: int = Field(ge=1, description="errors in a row that make it unhealthy")
+    retry_s: int = Field(ge=1, description="seconds between tries of an unhealthy one")
+
+
 class Connection(_Closed):
     """A merchant account of an agent. Its identifier is its key in
     ``connections``."""
@@ -71,6 +83,7 @@ class Connection(_Closed):
     params: dict[str, JsonValue] = Field(
         description="checked by the schema the agent's type declares"
     )
+    health: Health
 
 
 class Connections(_Closed):

@@ -112,6 +112,18 @@ def _add_connection(root: Path) -> None:
         "type": "zz-planted-type",
         "enabled": False,
         "params": {},
+        "health": {"failures": 3, "retry_s": 60},
+    }
+    path.write_text(yaml.safe_dump(document), encoding="utf-8")
+
+
+def _add_connection_without_health(root: Path) -> None:
+    path = root / CONNECTIONS
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    document["connections"]["zz-planted"] = {
+        "type": "zz-planted-type",
+        "enabled": False,
+        "params": {},
     }
     path.write_text(yaml.safe_dump(document), encoding="utf-8")
 
@@ -200,6 +212,10 @@ DEFECTS: dict[str, tuple[Callable[[Path], None], str]] = {
     "a connection of no agent's type": (
         _add_connection,
         "'zz-planted-type' is no agent's type",
+    ),
+    "a connection without its health": (
+        _add_connection_without_health,
+        "connections.zz-planted.health: Field required",
     ),
     "a contract this velpay does not read": (_contract, f"{MANIFEST}: contract"),
     "no manifest": (_remove(MANIFEST), f"{MANIFEST}: no such file"),

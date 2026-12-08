@@ -181,7 +181,32 @@ def test_a_connection_of_no_agent_s_type_is_refused(
 def test_params_are_checked_by_the_agent_s_schema(
     tmp_path: Path, params: dict[str, object], field: str
 ) -> None:
-    bad = {"type": "fakeagent", "enabled": True, "params": params}
+    bad = {**connection(), "params": params}
+    write_set(tmp_path, {"c1": bad})
+    one(refused(tmp_path), f"connections.yaml: connections.c1.{field}")
+
+
+@pytest.mark.parametrize(
+    ("health", "field"),
+    [
+        (None, "health"),
+        ({"failures": 3}, "health.retry_s"),
+        ({"retry_s": 60}, "health.failures"),
+        ({"failures": 0, "retry_s": 60}, "health.failures"),
+        ({"failures": 3, "retry_s": 0}, "health.retry_s"),
+        ({"failures": "3", "retry_s": 60}, "health.failures"),
+        ({"failures": 3, "retry_s": 1.5}, "health.retry_s"),
+        ({"failures": 3, "retry_s": 60, "x": 1}, "health.x"),
+    ],
+)
+def test_a_connection_s_health_is_required_whole_and_at_least_one(
+    tmp_path: Path, health: dict[str, object] | None, field: str
+) -> None:
+    """DM-258: no default -- a property of the merchant, written in the
+    package."""
+    bad = {key: value for key, value in connection().items() if key != "health"}
+    if health is not None:
+        bad["health"] = health
     write_set(tmp_path, {"c1": bad})
     one(refused(tmp_path), f"connections.yaml: connections.c1.{field}")
 
@@ -380,7 +405,7 @@ def test_a_profile_without_its_currency_is_refused(tmp_path: Path) -> None:
 def test_every_problem_is_named_at_once(tmp_path: Path) -> None:
     write_set(
         tmp_path,
-        {"c1": connection(), "c2": {"type": "other", "enabled": True, "params": {}}},
+        {"c1": connection(), "c2": {**connection(), "type": "other", "params": {}}},
         {"p1": profile(channel(connection="c9")), "p2": {"channels": []}},
     )
     (tmp_path / "stray").write_text("", encoding="utf-8")
@@ -480,7 +505,8 @@ def test_the_fingerprint_is_the_sha256_of_the_canonical_json(tmp_path: Path) -> 
     write_set(tmp_path, {"c1": connection()}, {"p1": profile(channel())})
     active = resolve(read_set(tmp_path, AGENTS), "p1", SECRETS, AGENTS)
     canonical = (
-        '{"connections":{"c1":{"enabled":true,"params":{"account":"acc-1"},'
+        '{"connections":{"c1":{"enabled":true,"health":{"failures":3,'
+        '"retry_s":60},"params":{"account":"acc-1"},'
         '"type":"fakeagent"}},"label":"p1","profile":{"channels":[{"connection":'
         '"c1","direction":"topup","fee":{"fixed":0,"payer":"person","percent":"0"},'
         '"id":"card","kind":"card","limits":{"max":null,"min":100},'

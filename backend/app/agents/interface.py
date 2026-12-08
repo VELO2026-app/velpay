@@ -1,38 +1,55 @@
-"""What an adapter declares for the configuration, and what it is given.
+"""What an adapter declares and what it does, in the core's words only.
 
 The configuration has three layers (TZ 10.2): the type of an agent, a
 connection, a profile. The first is code: an adapter declares its type in
 ``AGENT_TYPE`` of its package -- the schema of a connection's ``params``, the
-schema of the connection's secrets and the codes of the agent's methods. The
-other two are data of the configuration package (``app.configuration``).
+schema of the connection's secrets, the codes of the agent's methods, and the
+``factory`` that makes the adapter of one connection (DM-258).
 
 An adapter's dictionary -- the agent's name and the terms of its API -- is the
 ``words.txt`` of its package, the file the guard of the agents' words reads
 (par0 10); the registry reads the same file, so there is one list.
 
-The calls of a payment (create, callback, status) and their timeouts are not
-here yet: the card of the adapters' calls adds them.
+An adapter is an object per connection (``Adapter``): it gets its own
+connection -- identifier, parameters, secrets, never another's -- and the
+core's one HTTP client (``HttpClient``; it imports no library of the network
+itself, ci/check_adapter_imports.py). Every call takes and gives only the
+core's types below: nothing of the agent's form leaves the adapter, and what
+the agent sends that the core does not know is dropped by the adapter, never
+carried (TZ 10.1, 10.7). The core calls an adapter only through the boundary
+(``app.agents.boundary``): a timeout and a trap on every call, the form of
+what comes back checked.
+
+The sockets of a refund and of the capture of a blocked amount (TZ 10.1) are
+the boundary's: it refuses them before any adapter is called.
 """
 
-from dataclasses import dataclass
+import uuid
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from typing import Literal, Protocol
 
-from pydantic import BaseModel
+import httpx
+from pydantic import BaseModel, JsonValue
 
+HttpClient = httpx.AsyncClient
+"""The core's client, the only way an adapter reaches its agent."""
 
-@dataclass(frozen=True)
-class AgentType:
-    """The type of an agent as an adapter declares it.
+Call = Literal["create_payment", "parse_callback", "callback_reply", "status", "probe"]
+"""The calls of an adapter, each under its own timeout."""
 
-    ``name`` is the name of the adapter's package and the ``type`` a
-    connection of the package names; ``params`` checks a connection's
-    ``params`` and ``secrets`` its entry of ``VELPAY_CONNECTION_SECRETS``;
-    ``methods`` are the codes a channel may name as its ``method``.
-    """
+Result = Literal["approved", "declined", "cancelled", "expired", "pending", "failed"]
+"""The closed set of what a payment came to, in the core's words; an adapter
+translates the agent's statuses into it (the table is the adapter's card)."""
 
-    name: str
-    params: type[BaseModel]
-    secrets: type[BaseModel]
-    methods: frozenset[str]
+RESULTS: tuple[Result, ...] = (
+    "approved",
+    "declined",
+    "cancelled",
+    "expired",
+    "pending",
+    "failed",
+)
 
 
 @dataclass(frozen=True)
@@ -49,3 +66,107 @@ class Connection:
         """The secrets' model is the adapter's: its repr is not trusted to
         hide them, so the connection's repr never shows them."""
         return f"Connection(id={self.id!r}, params={self.params!r}, secrets=...)"
+
+
+@dataclass(frozen=True)
+class PaymentRequest:
+    """A payment to create: velpay's id of it is the order's reference at the
+    agent (TZ 5.6); the amount charged in minor units of ``currency``."""
+
+    payment_id: uuid.UUID
+    charge: int
+    currency: str
+    method: str
+    lang: str
+    callback_url: str
+
+
+@dataclass(frozen=True)
+class PageAction:
+    """What the page does to pay (TZ 5.6): the agent's form embedded, with
+    its parameters, or an address opened in an external window."""
+
+    kind: Literal["embedded", "external"]
+    params: Mapping[str, JsonValue] = field(default_factory=dict)
+    url: str | None = None
+
+
+@dataclass(frozen=True)
+class RawRequest:
+    """A callback of the agent as it came; its body is never stored."""
+
+    headers: Mapping[str, str]
+    body: bytes
+
+
+@dataclass(frozen=True)
+class Verified:
+    """What a payment came to, checked by the adapter: signature, reference,
+    status, amount and currency of the agent's own answer."""
+
+    payment_id: uuid.UUID
+    result: Result
+    amount: int
+    currency: str
+
+
+@dataclass(frozen=True)
+class CallbackRefused:
+    """A callback the adapter could not take: its signature did not hold, or
+    its form is not the agent's."""
+
+    reason: Literal["signature", "form"]
+
+
+@dataclass(frozen=True)
+class RawReply:
+    """The answer to the agent's callback, as it goes."""
+
+    status: int
+    headers: Mapping[str, str]
+    body: bytes
+
+
+class Adapter(Protocol):
+    """The calls of an adapter of one connection."""
+
+    async def create_payment(self, request: PaymentRequest) -> PageAction:
+        """The payment at the agent and how the page opens its form."""
+        ...
+
+    async def parse_callback(self, request: RawRequest) -> Verified | CallbackRefused:
+        """A callback checked: its outcome, or why it is not taken."""
+        ...
+
+    async def callback_reply(self, verdict: Verified | CallbackRefused) -> RawReply:
+        """The answer the agent expects: taken, or not taken."""
+        ...
+
+    async def status(self, payment_id: uuid.UUID) -> Verified:
+        """What the payment came to, asked of the agent (reconciliation)."""
+        ...
+
+    async def probe(self) -> None:
+        """A call of service that raises unless the agent answers in form --
+        how an unhealthy connection is tried again."""
+        ...
+
+
+@dataclass(frozen=True)
+class AgentType:
+    """The type of an agent as an adapter declares it.
+
+    ``name`` is the name of the adapter's package and the ``type`` a
+    connection of the package names; ``params`` checks a connection's
+    ``params`` and ``secrets`` its entry of ``VELPAY_CONNECTION_SECRETS``;
+    ``methods`` are the codes a channel may name as its ``method``;
+    ``factory`` makes the adapter of a connection; ``timeouts`` may lower the
+    core's timeout of a call, never raise it.
+    """
+
+    name: str
+    params: type[BaseModel]
+    secrets: type[BaseModel]
+    methods: frozenset[str]
+    factory: Callable[[Connection, HttpClient], Adapter]
+    timeouts: Mapping[Call, float] = field(default_factory=dict)

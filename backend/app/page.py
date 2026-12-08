@@ -23,6 +23,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from app.agents.boundary import Connections
 from app.configuration.loader import ActiveProfile
 from app.invoices import Outcome, RefusalError, accept
 
@@ -36,6 +37,7 @@ class PageState:
     engine: AsyncEngine
     secret: bytes
     active: ActiveProfile
+    connections: Connections
 
 
 def now() -> datetime:
@@ -81,7 +83,7 @@ async def page_invoice(request: Request) -> JSONResponse:
         return _refused("bad_signature")
     if not isinstance(body, dict) or set(body) != {"token"}:
         return _refused("bad_signature")
-    connections = set(state.active.adapters)
+    connections = state.connections.available()
     try:
         async with state.engine.begin() as conn:
             outcome = await accept(

@@ -268,7 +268,10 @@ from app.agents.interface import AgentType
 class P(BaseModel):
     pass
 
-AGENT_TYPE = AgentType(name={name!r}, params=P, secrets=P, methods=frozenset({{"m"}}))
+AGENT_TYPE = AgentType(
+    name={name!r}, params=P, secrets=P, methods=frozenset({{"m"}}),
+    factory=lambda connection, client: None,
+)
 """
 
 

@@ -71,6 +71,9 @@ def test_health_has_the_eleven_fields_of_protocol_9_1(
 
     Changed by DM-255: ``details`` carries ``config`` -- the profile's label
     and the fingerprint of the configuration taken at the start.
+
+    Changed by DM-258: ``details`` carries ``connections`` -- each connection's
+    state; the configuration of these tests has none.
     """
     client: TestClient = request.getfixturevalue(state)
     response = client.get("/health")
@@ -78,7 +81,11 @@ def test_health_has_the_eleven_fields_of_protocol_9_1(
     body = response.json()
     assert set(body) - {DETAILS} == FIELDS_11
     assert isinstance(body[DETAILS], dict)
-    assert body[DETAILS] == {"script_head": script_head(), "config": CONFIG_DETAILS}
+    assert body[DETAILS] == {
+        "script_head": script_head(),
+        "config": CONFIG_DETAILS,
+        "connections": {},
+    }
     Health.model_validate(body)
 
     status, checks, at_head = EXPECTED[state]

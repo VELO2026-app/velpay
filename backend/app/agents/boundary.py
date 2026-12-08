@@ -1,0 +1,359 @@
+"""The boundary of the adapters and the health of each connection (DM-258).
+
+Every call of an adapter goes through ``Connections``: a timeout of its kind,
+a trap around it, the form of what comes back checked. An exception, a
+timeout, an answer not in form, a call that blocked the loop past its timeout
+-- each is an error of the connection, never of the process (TZ 10.8): it is
+counted, written to the log (``connection.error``, ``connection.blocked``:
+the connection, the call, the kind of the error -- never its text, which may
+carry what the agent sent) and raised to the caller as
+``ConnectionFailedError``. ``CancelledError`` and the like are not an
+adapter's error and pass.
+
+After ``health.failures`` errors in a row a connection is unhealthy: it leaves
+``available()`` -- its channels are hidden, the limits recomputed by whoever
+reads that set (``app.pricing``). A success counts it back to zero and
+healthy. Every ``health.retry_s`` seconds an unhealthy connection is tried
+once by ``probe()`` (``probe_due``, run by the app's monitor): success --
+healthy; failure -- another ``retry_s``. Whenever ``available()`` changes,
+``on_change`` is called once -- the one point the fact ``profile.changed``
+takes (DM-259).
+
+The state lives in the memory of the process: there is one (``--workers 1``,
+backend/Dockerfile). A restart starts every connection healthy.
+
+The timeouts are the core's, by kind of call (``TIMEOUTS``): a network call
+10 s -- the page waits for a person, an agent answers in seconds; a local one
+(parsing a callback, its reply) 2 s -- no network in it, the agent waits for
+the reply. An agent's type may lower one, never raise it.
+
+KNOWN CEILING -- an adapter that blocks the loop synchronously.
+1. Mechanics: ``asyncio.wait_for`` cannot interrupt code that never yields;
+   while such a call runs, the whole process stands still. The boundary
+   finds it afterwards (the call took longer than its timeout), throws the
+   result away and counts an error (``connection.blocked``), but the
+   standstill has happened.
+2. Status: acknowledged by design.
+3. Task: none -- no adapter exists yet; the adapter of the first agent
+   (DM-262) is written without blocking calls.
+4. Trigger: an event ``connection.blocked`` in the log of any instance.
+5. Agreed fix: the adapter moves to its own container in velpay's compose
+   behind the same interface (TZ 10.15).
+6. Rejected: a thread per call (an adapter's state is not made for threads,
+   and a stuck thread is not killed either); a watchdog that kills the
+   process (a fault of one agent would stop every payment).
+"""
+
+import asyncio
+import logging
+import time
+import uuid
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
+from typing import Final, Literal, TypeVar
+
+from pydantic import JsonValue
+
+from app.agents.interface import (
+    RESULTS,
+    Adapter,
+    Call,
+    CallbackRefused,
+    HttpClient,
+    PageAction,
+    PaymentRequest,
+    RawReply,
+    RawRequest,
+    Verified,
+)
+from app.agents.interface import Connection as AdapterConnection
+from app.agents.registry import Known
+from app.configuration.models import Connection
+from app.iso4217 import is_money
+
+logger = logging.getLogger(__name__)
+
+TIMEOUTS: Final[Mapping[Call, float]] = {
+    "create_payment": 10.0,
+    "status": 10.0,
+    "probe": 10.0,
+    "parse_callback": 2.0,
+    "callback_reply": 2.0,
+}
+
+NOT_TAKEN: Final = RawReply(status=503, headers={}, body=b"")
+"""The core's own answer to a callback whose reply the adapter could not
+make: not 2xx -- the agent sends it again, the money is not lost (TZ 10.9)."""
+
+T = TypeVar("T")
+State = Literal["healthy", "unhealthy", "disabled"]
+
+
+class ConnectionFailedError(Exception):
+    """A call of a connection failed at the boundary."""
+
+    def __init__(self, connection: str, call: str) -> None:
+        super().__init__(f"{connection}: {call} failed")
+        self.connection = connection
+        self.call = call
+
+
+class NotSupportedError(Exception):
+    """A socket the core does not support yet: refunds, captures."""
+
+
+@dataclass
+class _Health:
+    adapter: Adapter
+    failures_allowed: int
+    retry_s: float
+    timeouts: Mapping[Call, float]
+    failures: int = 0
+    unhealthy_since: float | None = None
+
+
+def _page_action(action: object) -> bool:
+    if not isinstance(action, PageAction):
+        return False
+    if action.kind == "embedded":
+        return (
+            action.url is None
+            and isinstance(action.params, Mapping)
+            and bool(action.params)
+        )
+    if action.kind == "external":
+        return (
+            isinstance(action.url, str)
+            and action.url.startswith("https://")
+            and not action.params
+        )
+    return False
+
+
+def _verified(verdict: object, payment_id: uuid.UUID | None = None) -> bool:
+    if not isinstance(verdict, Verified):
+        return False
+    return (
+        isinstance(verdict.payment_id, uuid.UUID)
+        and (payment_id is None or verdict.payment_id == payment_id)
+        and verdict.result in RESULTS
+        and type(verdict.amount) is int
+        and verdict.amount > 0
+        and isinstance(verdict.currency, str)
+        and is_money(verdict.currency)
+    )
+
+
+def _parsed(verdict: object) -> bool:
+    if isinstance(verdict, CallbackRefused):
+        return verdict.reason in ("signature", "form")
+    return _verified(verdict)
+
+
+def _reply(reply: object) -> bool:
+    return (
+        isinstance(reply, RawReply)
+        and type(reply.status) is int
+        and 100 <= reply.status <= 599
+        and isinstance(reply.headers, Mapping)
+        and all(
+            isinstance(k, str) and isinstance(v, str) for k, v in reply.headers.items()
+        )
+        and isinstance(reply.body, bytes)
+    )
+
+
+class Connections:
+    """The adapters of the instance's profile, behind the boundary."""
+
+    def __init__(
+        self,
+        connections: Mapping[str, Connection],
+        adapters: Mapping[str, AdapterConnection],
+        agents: Mapping[str, Known],
+        client: HttpClient,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        on_change: Callable[[], None] | None = None,
+    ) -> None:
+        """``connections`` -- every connection of the profile; ``adapters``
+        -- what each enabled one's adapter gets (``ActiveProfile``)."""
+        self._clock = clock
+        self._on_change = on_change or _log_change
+        self._configured = dict(connections)
+        self._health: dict[str, _Health] = {}
+        for ident, given in sorted(adapters.items()):
+            config = connections[ident]
+            agent = agents[config.type].agent
+            timeouts = {
+                call: min(limit, agent.timeouts.get(call, limit))
+                for call, limit in TIMEOUTS.items()
+            }
+            self._health[ident] = _Health(
+                adapter=agent.factory(given, client),
+                failures_allowed=config.health.failures,
+                retry_s=float(config.health.retry_s),
+                timeouts=timeouts,
+            )
+
+    # -- the state ------------------------------------------------------------
+
+    def available(self) -> frozenset[str]:
+        """The enabled connections that are healthy now."""
+        return frozenset(
+            ident for ident, h in self._health.items() if h.unhealthy_since is None
+        )
+
+    def details(self) -> dict[str, JsonValue]:
+        """Each connection of the profile for ``/health``: its state and its
+        errors in a row; no secret."""
+        found: dict[str, JsonValue] = {}
+        for ident in sorted(self._configured):
+            health = self._health.get(ident)
+            if health is None:
+                found[ident] = {"state": "disabled", "failures": 0}
+                continue
+            state: State = "healthy" if health.unhealthy_since is None else "unhealthy"
+            found[ident] = {"state": state, "failures": health.failures}
+        return found
+
+    def limits(self, ident: str) -> Mapping[Call, float]:
+        """The timeouts of an enabled connection's calls, in seconds."""
+        return dict(self._health[ident].timeouts)
+
+    def _failed(self, ident: str, call: Call, kind: str, event: str) -> None:
+        health = self._health[ident]
+        health.failures += 1
+        logger.warning(
+            "%s: %s failed (%s)",
+            ident,
+            call,
+            kind,
+            extra={
+                "event": event,
+                "ctx": {"connection": ident, "call": call, "error": kind},
+            },
+        )
+        if health.unhealthy_since is not None:
+            health.unhealthy_since = self._clock()
+        elif health.failures >= health.failures_allowed:
+            health.unhealthy_since = self._clock()
+            self._on_change()
+
+    def _succeeded(self, ident: str) -> None:
+        health = self._health[ident]
+        health.failures = 0
+        if health.unhealthy_since is not None:
+            health.unhealthy_since = None
+            self._on_change()
+
+    # -- the boundary ---------------------------------------------------------
+
+    async def _call(
+        self,
+        ident: str,
+        call: Call,
+        make: Callable[[Adapter], Awaitable[T]],
+        in_form: Callable[[object], bool],
+    ) -> T:
+        health = self._health.get(ident)
+        if health is None:
+            raise ConnectionFailedError(ident, call)
+        limit = health.timeouts[call]
+        started = time.monotonic()
+        try:
+            result = await asyncio.wait_for(make(health.adapter), limit)
+        except Exception as error:  # the trap of the boundary (TZ 10.8)
+            self._failed(ident, call, type(error).__name__, "connection.error")
+            raise ConnectionFailedError(ident, call) from None
+        if time.monotonic() - started > limit:
+            self._failed(ident, call, "blocked", "connection.blocked")
+            raise ConnectionFailedError(ident, call)
+        if not in_form(result):
+            self._failed(ident, call, "form", "connection.error")
+            raise ConnectionFailedError(ident, call)
+        return result
+
+    async def create_payment(self, ident: str, request: PaymentRequest) -> PageAction:
+        action = await self._call(
+            ident, "create_payment", lambda a: a.create_payment(request), _page_action
+        )
+        self._succeeded(ident)
+        return action
+
+    async def status(self, ident: str, payment_id: uuid.UUID) -> Verified:
+        verdict = await self._call(
+            ident,
+            "status",
+            lambda a: a.status(payment_id),
+            lambda v: _verified(v, payment_id),
+        )
+        self._succeeded(ident)
+        return verdict
+
+    async def parse_callback(
+        self, ident: str, request: RawRequest
+    ) -> Verified | CallbackRefused:
+        """A refusal of the signature is not the connection's error -- a
+        forged request must not take a merchant down; a refusal of the form
+        is."""
+        verdict = await self._call(
+            ident, "parse_callback", lambda a: a.parse_callback(request), _parsed
+        )
+        if isinstance(verdict, CallbackRefused):
+            if verdict.reason == "form":
+                self._failed(ident, "parse_callback", "form", "connection.error")
+            return verdict
+        self._succeeded(ident)
+        return verdict
+
+    async def callback_reply(
+        self, ident: str, verdict: Verified | CallbackRefused
+    ) -> RawReply:
+        """The adapter's reply, or ``NOT_TAKEN`` when it cannot make one."""
+        try:
+            reply = await self._call(
+                ident, "callback_reply", lambda a: a.callback_reply(verdict), _reply
+            )
+        except ConnectionFailedError:
+            return NOT_TAKEN
+        self._succeeded(ident)
+        return reply
+
+    async def refund(self, ident: str, payment_id: uuid.UUID) -> None:
+        raise NotSupportedError("refund is a socket: not supported")
+
+    async def capture(self, ident: str, payment_id: uuid.UUID) -> None:
+        raise NotSupportedError("capture is a socket: not supported")
+
+    # -- trying again ---------------------------------------------------------
+
+    async def probe_due(self) -> None:
+        """One ``probe()`` of every unhealthy connection whose ``retry_s``
+        has passed."""
+        now = self._clock()
+        for ident, health in sorted(self._health.items()):
+            since = health.unhealthy_since
+            if since is None or now - since < health.retry_s:
+                continue
+            try:
+                await self._call(ident, "probe", lambda a: a.probe(), _none)
+            except ConnectionFailedError:
+                continue
+            self._succeeded(ident)
+
+    async def monitor(self, every_s: float = 1.0) -> None:
+        """``probe_due`` for ever, every ``every_s``: the app's task."""
+        while True:
+            await self.probe_due()
+            await asyncio.sleep(every_s)
+
+
+def _none(result: object) -> bool:
+    return result is None
+
+
+def _log_change() -> None:
+    logger.info(
+        "the available connections changed", extra={"event": "channels.changed"}
+    )

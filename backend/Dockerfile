@@ -43,6 +43,9 @@ USER velpay
 FROM base AS runtime
 USER velpay
 EXPOSE 8000
+# One process, said, not left to uvicorn's default: --workers would otherwise
+# come from WEB_CONCURRENCY. The state of the agents' connections lives in this
+# process's memory (app/agents/boundary.py); two processes would see two.
 CMD ["uvicorn", "--factory", "app.main:create_app", \
-     "--host", "0.0.0.0", "--port", "8000", \
+     "--host", "0.0.0.0", "--port", "8000", "--workers", "1", \
      "--log-config", "logging.json", "--proxy-headers"]

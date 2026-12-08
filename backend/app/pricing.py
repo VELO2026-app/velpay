@@ -20,8 +20,9 @@ amount is a whole number of minor units; no float, anywhere.
   whose charge is within the channel's limits are found by bisection; the
   profile's are the least and the largest over its channels.
 
-Which connections are available is a parameter: today every enabled one; the
-health of a connection (DM-258) gives a smaller set to the same functions.
+Which connections are available is a parameter: the enabled ones that are
+healthy now (``Connections.available()``, DM-258) -- an unhealthy one's
+channels are left out and the limits recomputed without them.
 """
 
 from collections.abc import Callable, Collection, Sequence

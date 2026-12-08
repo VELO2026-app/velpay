@@ -10,10 +10,16 @@ Adapters are modules of velpay, in the core's process, with a hard border:
   (``app``, ``primer_report``, ``tests``), not the registry, not another
   adapter; the standard library and third-party packages are its own affair;
 * the core imports no concrete adapter: of ``app.agents`` it takes only
-  ``app.agents.interface`` and ``app.agents.registry``;
+  ``app.agents.interface``, ``app.agents.registry`` and
+  ``app.agents.boundary`` (the timeouts and the health of the connections,
+  DM-258);
 * the registry (``app.agents.registry``) is the one module that knows them;
 * the tests of an adapter (``backend/tests/agents/<adapter>/``) take that
-  adapter; every other test is the core's.
+  adapter; every other test is the core's;
+* an adapter reaches the network only through the client the core gives it
+  (``app.agents.interface.HttpClient``, DM-258): it imports no library of
+  the network (``NETWORK``) -- one client, one set of timeouts, no proxy read
+  from the environment.
 
 An adapter is a package right under ``backend/app/agents/``. Read: every
 Python file under ``backend/`` git lists, tracked or new and not ignored --
@@ -42,8 +48,19 @@ BACKEND = "backend"
 AGENTS = "app.agents"
 INTERFACE = "app.agents.interface"
 REGISTRY = "app.agents.registry"
-CORE_MAY_TAKE = frozenset({AGENTS, INTERFACE, REGISTRY})
+BOUNDARY = "app.agents.boundary"
+CORE_MAY_TAKE = frozenset({AGENTS, INTERFACE, REGISTRY, BOUNDARY})
 FIRST_PARTY = ("app", "primer_report", "tests")
+NETWORK = (
+    "httpx",
+    "requests",
+    "aiohttp",
+    "urllib3",
+    "urllib.request",
+    "http.client",
+    "socket",
+)
+"""Libraries of the network an adapter may not import (DM-258)."""
 ADAPTER_TESTS = ("tests", "agents")
 
 Files = Sequence[tuple[str, bytes | None]]
@@ -76,11 +93,12 @@ def _within(name: str, root: str) -> bool:
 
 def adapter_of(name: str) -> str | None:
     """The adapter a dotted name belongs to: ``app.agents.<adapter>...``,
-    neither the interface nor the registry."""
+    neither the interface, the registry nor the boundary."""
     parts = name.split(".")
     if len(parts) < 3 or parts[:2] != ["app", "agents"]:
         return None
-    return None if ".".join(parts[:3]) in (INTERFACE, REGISTRY) else parts[2]
+    core = (INTERFACE, REGISTRY, BOUNDARY)
+    return None if ".".join(parts[:3]) in core else parts[2]
 
 
 def _resolve(module: Module, level: int, name: str | None) -> str:
@@ -141,6 +159,12 @@ def findings_of(module: Module, names: list[str], dynamic: list[str]) -> list[st
     if dynamic and not is_registry:
         found += [f"{module.path}: {d} -- the fence cannot see it" for d in dynamic]
     for name in names:
+        if own is not None and any(_within(name, net) for net in NETWORK):
+            found.append(
+                f"{module.path}: the adapter {own} imports {name}: the network"
+                " only through the client the core gives (HttpClient)"
+            )
+            continue
         if own is not None:
             mine = _within(name, f"{AGENTS}.{own}")
             first_party = any(_within(name, root) for root in FIRST_PARTY)
@@ -242,6 +266,14 @@ CASES: dict[str, tuple[Sequence[tuple[str, bytes | None]], bool]] = {
         ],
         False,
     ),
+    "the core taking the boundary": (
+        [*ADAPTER, _core("from app.agents.boundary import Connections\n")],
+        False,
+    ),
+    "the adapter taking the boundary": (
+        [*ADAPTER, _adapter("from app.agents.boundary import Connections\n")],
+        True,
+    ),
     "the adapter's test taking its adapter": (
         [
             *ADAPTER,
@@ -318,6 +350,22 @@ CASES: dict[str, tuple[Sequence[tuple[str, bytes | None]], bool]] = {
         [*ADAPTER, _adapter("from tests.conftest import TEST_ENV\n")],
         True,
     ),
+    "the adapter importing httpx": ([*ADAPTER, _adapter("import httpx\n")], True),
+    "the adapter importing from httpx": (
+        [*ADAPTER, _adapter("from httpx import AsyncClient\n")],
+        True,
+    ),
+    "the adapter importing urllib.request by from": (
+        [*ADAPTER, _adapter("from urllib import request\n")],
+        True,
+    ),
+    "the adapter importing socket": ([*ADAPTER, _adapter("import socket\n")], True),
+    "the adapter importing requests": ([*ADAPTER, _adapter("import requests\n")], True),
+    "the adapter taking the client from the interface": (
+        [*ADAPTER, _adapter("from app.agents.interface import HttpClient\n")],
+        False,
+    ),
+    "the core importing httpx": ([*ADAPTER, _core("import httpx\n")], False),
     "a module that does not parse": ([*ADAPTER, _core("def (:\n")], True),
     "a module not UTF-8": ([("backend/app/bad.py", b"\xff\xfe")], True),
 }

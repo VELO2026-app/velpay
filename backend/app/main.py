@@ -3,6 +3,13 @@
 The factory returns the app inside the request-id middleware of
 ``primer_report`` (``PrimerReport.install``), not the ``FastAPI`` object.
 
+The factory makes the one HTTP client of the adapters (no proxy read from
+the environment, no redirect followed) and the boundary of the connections
+(``app.agents.boundary``); the app's lifespan runs its monitor, which tries
+unhealthy connections again, and closes the client. ``/health.details`` names
+each connection's state; an unhealthy connection hides its channels from the
+page but never makes ``/ready`` red (TZ 10.12).
+
 The factory reads the configuration package before it returns
 (``app.configuration``): a package of a wrong form, a label it does not
 hold, a missing secret of an enabled connection -- the factory raises, the
@@ -11,10 +18,11 @@ profile's label and the fingerprint of what was taken are in
 ``/health.details.config``.
 """
 
+import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator, Callable, Mapping
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -23,6 +31,8 @@ from fastapi import FastAPI
 from pydantic import JsonValue
 from starlette.types import ASGIApp
 
+from app.agents.boundary import TIMEOUTS, Connections
+from app.agents.interface import HttpClient
 from app.agents.registry import Known, discover
 from app.config import Settings
 from app.configuration.loader import ActiveProfile, ConfigError, load
@@ -84,13 +94,18 @@ def create_app(
     """Build the app; settings and database URL default to the environment,
     the adapters to those of this build, the clock of a request to UTC now."""
     settings = settings or Settings()
-    active = take_profile(settings, discover() if agents is None else agents)
+    known = discover() if agents is None else agents
+    active = take_profile(settings, known)
     config: dict[str, JsonValue] = {
         "profile": active.label,
         "fingerprint": active.fingerprint,
     }
     engine = make_engine(url or database_url())
     head = script_head()
+    client = HttpClient(
+        trust_env=False, follow_redirects=False, timeout=max(TIMEOUTS.values())
+    )
+    connections = Connections(active.connections, active.adapters, known, client)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -102,7 +117,12 @@ def create_app(
                 "ctx": {"script_head": head, "config": config},
             },
         )
+        monitor = asyncio.create_task(connections.monitor())
         yield
+        monitor.cancel()
+        with suppress(asyncio.CancelledError):
+            await monitor
+        await client.aclose()
         await engine.dispose()
 
     app = FastAPI(title=SERVICE, lifespan=lifespan)
@@ -110,6 +130,7 @@ def create_app(
         engine=engine,
         secret=settings.invoice_key.get_secret_value().encode("utf-8"),
         active=active,
+        connections=connections,
     )
     app.state.clock = clock
     app.include_router(page_router)
@@ -125,6 +146,10 @@ def create_app(
         ),
         db=partial(read_revision, engine),
         head_checks={"schema": at_head(head)},
-        details=lambda: {"script_head": head, "config": config},
+        details=lambda: {
+            "script_head": head,
+            "config": config,
+            "connections": connections.details(),
+        },
     )
     return report.install(app)
