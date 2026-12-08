@@ -1,0 +1,163 @@
+"""The writing of money: an invoice's creation, a transition with its journal
+row, a fact numbered by the feed (DM-257; the writers of DM-259 and DM-260
+take the same functions).
+
+Each function writes within the transaction of the connection it is given and
+never commits: the caller commits, once, everything of one request. The order
+of locks is the header of ``app/models.py``: the invoice (its insertion or
+``SELECT ... FOR UPDATE``) -> the payment -> the journal -> the feed, last.
+
+The database holds the rules too (migration 0002): a status without its
+journal row, a fact numbered otherwise than by the feed, a money field
+changed -- each is refused at the latest at COMMIT. The table of transitions
+is ``app.models.TRANSITIONS``: a transition it does not allow is refused here,
+before anything is written.
+"""
+
+import json
+import uuid
+from datetime import datetime
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from app.models import Entity, allowed
+
+
+class TransitionError(Exception):
+    """A transition the table does not allow, or a row not in the status the
+    transition starts from."""
+
+
+_INSERT_INVOICE = text(
+    "INSERT INTO invoices (id, key, v, amount, currency, lang, iat, exp, status,"
+    " status_changed_at, created_at) VALUES (:id, :key, :v, :amount, :currency,"
+    " :lang, :iat, :exp, :status, :at, :at) ON CONFLICT (key) DO NOTHING"
+    " RETURNING id"
+)
+_JOURNAL = text(
+    "INSERT INTO status_log (invoice_id, payment_id, entity, from_status,"
+    " to_status, at) VALUES (:invoice_id, :payment_id, :entity, :before, :after,"
+    " :at)"
+)
+_MOVE = {
+    "invoice": text(
+        "UPDATE invoices SET status = :after, status_changed_at = :at"
+        " WHERE id = :id AND status = :before"
+    ),
+    "payment": text(
+        "UPDATE payments SET status = :after, status_changed_at = :at"
+        " WHERE id = :id AND status = :before"
+    ),
+}
+_NUMBER = text("UPDATE feed SET last_seq = last_seq + 1 RETURNING last_seq")
+_FACT = text(
+    "INSERT INTO facts (id, seq, kind, type, at, key, data) VALUES (:id, :seq,"
+    " :kind, :type, :at, :key, CAST(:data AS jsonb))"
+)
+
+
+async def create_invoice(
+    conn: AsyncConnection,
+    *,
+    key: str,
+    v: int,
+    amount: int,
+    currency: str,
+    lang: str,
+    iat: int,
+    exp: int,
+    status: str,
+    at: datetime,
+) -> uuid.UUID | None:
+    """The invoice with its journal row (``None -> status``); ``None`` when
+    the key is there already -- the insertion waits for a concurrent one of
+    the same key and then yields to it (``ON CONFLICT DO NOTHING``)."""
+    if not allowed("invoice", None, status):
+        raise TransitionError(f"invoice: None -> {status} is no transition")
+    ident = uuid.uuid4()
+    inserted = await conn.execute(
+        _INSERT_INVOICE,
+        {
+            "id": ident,
+            "key": key,
+            "v": v,
+            "amount": amount,
+            "currency": currency,
+            "lang": lang,
+            "iat": iat,
+            "exp": exp,
+            "status": status,
+            "at": at,
+        },
+    )
+    if inserted.scalar_one_or_none() is None:
+        return None
+    await conn.execute(
+        _JOURNAL,
+        {
+            "invoice_id": ident,
+            "payment_id": None,
+            "entity": "invoice",
+            "before": None,
+            "after": status,
+            "at": at,
+        },
+    )
+    return ident
+
+
+async def transition(
+    conn: AsyncConnection,
+    entity: Entity,
+    ident: uuid.UUID,
+    invoice_id: uuid.UUID,
+    before: str,
+    after: str,
+    at: datetime,
+) -> None:
+    """``before -> after`` of an invoice or a payment the caller holds
+    locked, with its journal row at the same moment."""
+    if not allowed(entity, before, after):
+        raise TransitionError(f"{entity}: {before} -> {after} is no transition")
+    moved = await conn.execute(
+        _MOVE[entity], {"after": after, "at": at, "id": ident, "before": before}
+    )
+    if moved.rowcount != 1:
+        raise TransitionError(f"{entity} {ident} is not {before}")
+    await conn.execute(
+        _JOURNAL,
+        {
+            "invoice_id": invoice_id,
+            "payment_id": ident if entity == "payment" else None,
+            "entity": entity,
+            "before": before,
+            "after": after,
+            "at": at,
+        },
+    )
+
+
+async def append_fact(
+    conn: AsyncConnection,
+    type_: str,
+    key: str | None,
+    data: dict[str, object],
+    at: datetime,
+) -> int:
+    """A fact numbered by the feed in this transaction -- the last step of
+    the order of locks; its number."""
+    seq = int((await conn.execute(_NUMBER)).scalar_one())
+    await conn.execute(
+        _FACT,
+        {
+            "id": uuid.uuid4(),
+            "seq": seq,
+            "kind": type_.split(".", 1)[0],
+            "type": type_,
+            "at": at,
+            "key": key,
+            "data": json.dumps(data, separators=(",", ":")),
+        },
+    )
+    return seq

@@ -218,7 +218,7 @@ def test_one_key_is_one_invoice(migrated_db: str) -> None:
         (
             "INSERT INTO invoices (id, key, v, amount, currency, lang, iat, exp,"
             " status, status_changed_at, created_at) VALUES (:id, 'k-1', 1, 50000,"
-            " 'XTS', 'en', :iat, :exp, 'open', :at, :at) ON CONFLICT (key) DO NOTHING",
+            " 'EUR', 'en', :iat, :exp, 'open', :at, :at) ON CONFLICT (key) DO NOTHING",
             {"id": ident(), "iat": IAT, "exp": IAT + 86_400, "at": AT},
         ),
     )
@@ -513,8 +513,8 @@ def test_the_term_runs_from_the_latest_change_of_the_invoice_or_its_payments(
 @pytest.mark.parametrize(
     ("type_", "data"),
     [
-        ("invoice.paid", {"amount": 50000, "currency": "XTS"}),
-        ("invoice.overpaid", {"amount": 50000, "currency": "XTS", "payment": "p-1"}),
+        ("invoice.paid", {"amount": 50000, "currency": "EUR"}),
+        ("invoice.overpaid", {"amount": 50000, "currency": "EUR", "payment": "p-1"}),
         ("invoice.attempt_failed", {"code": "declined"}),
         ("invoice.expired", {}),
         ("invoice.refused", {"code": "no_method"}),
@@ -548,13 +548,13 @@ def test_the_types_of_the_schema_are_those_of_the_model() -> None:
     ("type_", "data"),
     [
         ("invoice.paid", {"amount": 50000}),
-        ("invoice.paid", {"amount": 50000, "currency": "XTS", "email": "a@b.c"}),
-        ("invoice.paid", {"amount": 50000, "currency": "XTS", "fee": 250}),
-        ("invoice.paid", {"amount": "50000", "currency": "XTS"}),
-        ("invoice.paid", {"amount": 0, "currency": "XTS"}),
-        ("invoice.paid", {"amount": 500.5, "currency": "XTS"}),
+        ("invoice.paid", {"amount": 50000, "currency": "EUR", "email": "a@b.c"}),
+        ("invoice.paid", {"amount": 50000, "currency": "EUR", "fee": 250}),
+        ("invoice.paid", {"amount": "50000", "currency": "EUR"}),
+        ("invoice.paid", {"amount": 0, "currency": "EUR"}),
+        ("invoice.paid", {"amount": 500.5, "currency": "EUR"}),
         ("invoice.paid", {"amount": 50000, "currency": "xts"}),
-        ("invoice.overpaid", {"amount": 50000, "currency": "XTS"}),
+        ("invoice.overpaid", {"amount": 50000, "currency": "EUR"}),
         ("invoice.attempt_failed", {}),
         ("invoice.attempt_failed", {"code": "declined", "phone": "+1"}),
         ("invoice.refused", {"code": 1}),

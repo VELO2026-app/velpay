@@ -62,7 +62,7 @@ KINDS: dict[str, Callable[[Path], int]] = {"velpay-config": check_package}
 MINIMAL = {
     MANIFEST: 'schema: 1\ncontract: "1.0"\n',
     CONNECTIONS: "connections: {}\n",
-    f"{PROFILES}/base.yaml": "currency: XTS\nchannels: []\n",
+    f"{PROFILES}/base.yaml": "currency: EUR\nchannels: []\n",
 }
 
 PLANTED = f"{PROFILES}/zz-planted.yaml"
@@ -84,7 +84,7 @@ def _channel(**changed: object) -> dict[str, object]:
     return {key: value for key, value in channel.items() if value is not None}
 
 
-def _profile(*channels: dict[str, object], currency: str | None = "XTS") -> str:
+def _profile(*channels: dict[str, object], currency: str | None = "EUR") -> str:
     document: dict[str, object] = {"channels": list(channels)}
     if currency is not None:
         document["currency"] = currency
@@ -125,7 +125,7 @@ FEE = {"percent": "0", "fixed": 0, "payer": "person"}
 # defect -> (how to plant it, a text its problem must hold)
 DEFECTS: dict[str, tuple[Callable[[Path], None], str]] = {
     "a key twice": (
-        _write(PLANTED, "currency: XTS\ncurrency: XTS\nchannels: []\n"),
+        _write(PLANTED, "currency: EUR\ncurrency: EUR\nchannels: []\n"),
         "a key twice",
     ),
     "a file not of the package": (
@@ -140,6 +140,14 @@ DEFECTS: dict[str, tuple[Callable[[Path], None], str]] = {
     "a currency of another form": (
         _write(PLANTED, _profile(currency="xts")),
         "currency: String should match",
+    ),
+    "a currency that is no money (no minor unit)": (
+        _write(PLANTED, _profile(currency="XTS")),
+        "XTS is no money currency of ISO 4217",
+    ),
+    "a currency off the list of ISO 4217": (
+        _write(PLANTED, _profile(currency="ABC")),
+        "ABC is no money currency of ISO 4217",
     ),
     "min above max": (
         _write(PLANTED, _profile(_channel(limits={"min": 10, "max": 5}))),

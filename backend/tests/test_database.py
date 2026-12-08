@@ -31,13 +31,13 @@ AT_BASE = "alembic_version"
 # payment with their journal rows, a fact numbered by the feed.
 ROWS = (
     "INSERT INTO invoices VALUES ('00000000-0000-4000-8000-000000000001',"
-    " 'k-1', 1, 50000, 'XTS', 'en', 1765000000, 1765086400, 'open',"
+    " 'k-1', 1, 50000, 'EUR', 'en', 1765000000, 1765086400, 'open',"
     " '2026-12-08T10:00:00Z', '2026-12-08T10:00:00Z')",
     "INSERT INTO status_log (invoice_id, entity, from_status, to_status, at)"
     " VALUES ('00000000-0000-4000-8000-000000000001', 'invoice', NULL, 'open',"
     " '2026-12-08T10:00:00Z')",
     "INSERT INTO payments VALUES ('00000000-0000-4000-8000-000000000002',"
-    " '00000000-0000-4000-8000-000000000001', 'card', 'c1', 50000, 0, 'XTS',"
+    " '00000000-0000-4000-8000-000000000001', 'card', 'c1', 50000, 0, 'EUR',"
     " 'created', '2026-12-08T10:01:00Z', '2026-12-08T10:01:00Z')",
     "INSERT INTO status_log (invoice_id, payment_id, entity, from_status,"
     " to_status, at) VALUES ('00000000-0000-4000-8000-000000000001',"

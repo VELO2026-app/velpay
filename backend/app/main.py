@@ -13,8 +13,9 @@ profile's label and the fingerprint of what was taken are in
 
 import json
 import logging
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 
@@ -26,6 +27,8 @@ from app.agents.registry import Known, discover
 from app.config import Settings
 from app.configuration.loader import ActiveProfile, ConfigError, load
 from app.database import at_head, database_url, make_engine, read_revision, script_head
+from app.page import PageState, now
+from app.page import router as page_router
 from primer_report import Limits, PrimerReport, Seams
 
 SERVICE = "velpay"
@@ -76,9 +79,10 @@ def create_app(
     settings: Settings | None = None,
     url: str | None = None,
     agents: Mapping[str, Known] | None = None,
+    clock: Callable[[], datetime] = now,
 ) -> ASGIApp:
     """Build the app; settings and database URL default to the environment,
-    the adapters to those of this build."""
+    the adapters to those of this build, the clock of a request to UTC now."""
     settings = settings or Settings()
     active = take_profile(settings, discover() if agents is None else agents)
     config: dict[str, JsonValue] = {
@@ -102,6 +106,13 @@ def create_app(
         await engine.dispose()
 
     app = FastAPI(title=SERVICE, lifespan=lifespan)
+    app.state.page = PageState(
+        engine=engine,
+        secret=settings.invoice_key.get_secret_value().encode("utf-8"),
+        active=active,
+    )
+    app.state.clock = clock
+    app.include_router(page_router)
     report = PrimerReport(
         service=SERVICE,
         release=settings.release,

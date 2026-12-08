@@ -34,6 +34,8 @@ from pydantic import (
     model_validator,
 )
 
+from app.iso4217 import is_money
+
 IDENT_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,62}$"
 Ident = Annotated[str, StringConstraints(pattern=IDENT_PATTERN)]
 """An identifier of a connection, a channel or a method: opaque and plain."""
@@ -45,8 +47,8 @@ PERCENT_PATTERN = r"^(0|[1-9][0-9]?)(\.[0-9]{1,4})?$"
 """A percent as a decimal string: 0 <= percent < 100, at most 4 decimals."""
 
 CURRENCY_PATTERN = r"^[A-Z]{3}$"
-"""An ISO 4217 code in letters; the table of the codes and their minor units
-comes with the first card that computes amounts."""
+"""An ISO 4217 code in letters; it must be a money currency of the table of
+``app.iso4217`` too (DM-257)."""
 
 PACKAGE_CONTRACT_PATTERN = r"^1\.[0-9]+$"
 """The versions of the package contract this velpay reads: 1.x (contract for
@@ -117,6 +119,13 @@ class Profile(_Closed):
 
     currency: Annotated[str, StringConstraints(pattern=CURRENCY_PATTERN)]
     channels: list[Channel]
+
+    @field_validator("currency")
+    @classmethod
+    def _money(cls, currency: str) -> str:
+        if not is_money(currency):
+            raise ValueError(f"{currency} is no money currency of ISO 4217")
+        return currency
 
     @field_validator("channels")
     @classmethod

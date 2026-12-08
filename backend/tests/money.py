@@ -22,7 +22,7 @@ AT = "2026-12-08T10:00:00Z"
 IAT = 1_765_000_000
 
 PROFILE_DATA = {
-    "currency": "XTS",
+    "currency": "EUR",
     "min": 100,
     "max": None,
     "external_hosts": [],
@@ -94,7 +94,7 @@ def invoice(
     key: str = "k-1",
     *,
     amount: object = 50_000,
-    currency: object = "XTS",
+    currency: object = "EUR",
     lang: object = "en",
     iat: object = IAT,
     exp: object = IAT + 86_400,
@@ -136,7 +136,7 @@ def payment(
     connection: object = "c1",
     charge: object = 50_000,
     fee: object = 0,
-    currency: object = "XTS",
+    currency: object = "EUR",
     status: str = "created",
     at: str | datetime = AT,
     journal: bool = True,

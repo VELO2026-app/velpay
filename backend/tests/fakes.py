@@ -61,7 +61,7 @@ def channel(**changed: object) -> dict[str, object]:
     return {key: value for key, value in found.items() if value is not None}
 
 
-def profile(*channels: dict[str, object], currency: str = "XTS") -> dict[str, object]:
+def profile(*channels: dict[str, object], currency: str = "EUR") -> dict[str, object]:
     return {"currency": currency, "channels": list(channels)}
 
 

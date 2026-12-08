@@ -44,7 +44,7 @@ def test_the_tests_package_is_read_with_its_two_profiles() -> None:
     config = read_set(CONFIG_SET, {})
     assert sorted(config.profiles) == ["ci", "p1"]
     assert config.connections == {}
-    assert config.profiles["p1"].currency == "XTS"
+    assert config.profiles["p1"].currency == "EUR"
 
 
 def test_a_set_with_a_connection_and_a_channel_is_read(tmp_path: Path) -> None:
@@ -116,8 +116,8 @@ def test_a_directory_among_the_profiles_is_refused(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("text", "problem"),
     [
-        ("currency: XTS\ncurrency: XTS\nchannels: []\n", "a key twice"),
-        ("currency: XTS\nchannels: [{id: a, id: b}]\n", "a key twice"),
+        ("currency: EUR\ncurrency: EUR\nchannels: []\n", "a key twice"),
+        ("currency: EUR\nchannels: [{id: a, id: b}]\n", "a key twice"),
         ("- 1\n", "not a mapping"),
         ("", "not a mapping"),
         ("currency: [\n", "not YAML"),
@@ -484,7 +484,7 @@ def test_the_fingerprint_is_the_sha256_of_the_canonical_json(tmp_path: Path) -> 
         '"type":"fakeagent"}},"label":"p1","profile":{"channels":[{"connection":'
         '"c1","direction":"topup","fee":{"fixed":0,"payer":"person","percent":"0"},'
         '"id":"card","kind":"card","limits":{"max":null,"min":100},'
-        '"method":"m-card"}],"currency":"XTS"}}'
+        '"method":"m-card"}],"currency":"EUR"}}'
     )
     expected = "sha256:" + hashlib.sha256(canonical.encode()).hexdigest()
     assert active.fingerprint == expected
@@ -509,7 +509,7 @@ def test_the_fingerprint_keeps_through_comments_order_and_other_profiles(
     )
     path.write_text(reordered, encoding="utf-8")
     (other / "profiles" / "p2.yaml").write_text(
-        yaml.safe_dump(profile(channel(connection="c3"), currency="XXX")),
+        yaml.safe_dump(profile(channel(connection="c3"), currency="USD")),
         encoding="utf-8",
     )
     assert _fingerprint(other) == first

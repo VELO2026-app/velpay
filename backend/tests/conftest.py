@@ -134,12 +134,14 @@ CONFIG_SET = BACKEND / "tests" / "fixtures" / "config"
 
 # What the app reports of CONFIG_SET in /health.details.config: the profile's
 # label and the sha256 of the canonical JSON
-# {"connections":{},"label":"p1","profile":{"channels":[],"currency":"XTS"}},
-# written out, not computed by the code under test.
+# {"connections":{},"label":"p1","profile":{"channels":[],"currency":"EUR"}},
+# written out, not computed by the code under test. Changed by DM-257: the
+# set's currency is EUR -- XTS, the code ISO 4217 keeps for tests, has no minor
+# unit and is no money currency (app/iso4217.py).
 CONFIG_DETAILS = {
     "profile": "p1",
     "fingerprint": (
-        "sha256:13157909feb16bdd4a17581a13c89c685bccbc95b84954d19c6adc45b66938eb"
+        "sha256:fefddccda5d8fc688c8a194b387a2686899aee4840cdf2c658efa8b2d489b4fb"
     ),
 }
 
