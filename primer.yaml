@@ -19,6 +19,7 @@ env:                                  # where each variable comes from; no value
   VELPAY_PRODUCT_ORIGIN:     { source: seam, from: product }  # the origin of the product's frontend
   VELPAY_CONNECTION_SECRETS: { source: asked }                # JSON by connection identifier (TZ 10.4)
   VELPAY_PROFILE:            { source: param }                # the label of the instance's profile (TZ 7.1)
+  VELPAY_SERVER_ROLE:        { source: passport, key: server.role }  # test, prod, preview: the stand's command runs on test alone (DM-263)
 
 # The product's data velpay takes (protocol 4.5, contract for products 1.3):
 # the package of the product's slot velpay-config, mounted whole. The machine

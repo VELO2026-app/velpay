@@ -181,6 +181,7 @@ TEST_ENV = {
     "VELPAY_PRODUCT_ORIGIN": "https://instance.test/",
     "VELPAY_CONNECTION_SECRETS": f'{{"conn-1": {{"secret": "{MARKER}-conn-1"}}}}',
     "VELPAY_PROFILE": "p1",
+    "VELPAY_SERVER_ROLE": "test",
     "VELPAY_CONFIG_DIR": str(CONFIG_SET),
     "VELPAY_PAYMENTS_DIR": str(BRAND_SET),
 }

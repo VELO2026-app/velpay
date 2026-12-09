@@ -19,6 +19,7 @@ services:
       VELPAY_PRODUCT_ORIGIN: ${VELPAY_PRODUCT_ORIGIN:?}
       VELPAY_CONNECTION_SECRETS: ${VELPAY_CONNECTION_SECRETS:?}
       VELPAY_PROFILE: ${VELPAY_PROFILE:?}
+      VELPAY_SERVER_ROLE: ${VELPAY_SERVER_ROLE:?}
     depends_on:
       postgres: { condition: service_healthy }
     healthcheck:

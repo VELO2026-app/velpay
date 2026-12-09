@@ -823,12 +823,12 @@ NEW_DEFECTS: dict[str, tuple[Callable[[Path], None], Mapping[str, str], str]] = 
         "the exception POSTGRES_PASSWORD is the env of no accepts",
     ),
     "another repository checked out at main": (
-        _replace(PACKAGE, "ref: v0.1.0", "ref: main"),
+        _replace(PACKAGE, "ref: v0.2.0", "ref: main"),
         ACCEPTED,
         "package.yml: jobs.package checks out",
     ),
     "another repository checked out at its default branch": (
-        _replace(PACKAGE, "          ref: v0.1.0\n", ""),
+        _replace(PACKAGE, "          ref: v0.2.0\n", ""),
         ACCEPTED,
         "at 'its default branch', not a tag vX.Y.Z",
     ),

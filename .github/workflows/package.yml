@@ -33,7 +33,7 @@ jobs:
         with:
           # the owner of this repository: its name is no word of the code (par0 10)
           repository: ${{ github.repository_owner }}/velpay-config
-          ref: v0.1.0
+          ref: v0.2.0
           path: velpay-config
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0

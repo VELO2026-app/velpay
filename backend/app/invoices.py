@@ -119,15 +119,22 @@ def _text(value: object, form: re.Pattern[str], longest: int) -> str:
     return value
 
 
+def signature(payload: str, secret: bytes) -> bytes:
+    """HMAC-SHA256 of the string ``payload`` by ``secret`` (contract 2.3): the
+    one function velpay checks a token by and the stand's command signs by
+    (``app.stand_invoice``, DM-263)."""
+    return hmac.new(secret, payload.encode("ascii"), hashlib.sha256).digest()
+
+
 def verify(token: object, secret: bytes, now: int) -> Invoice:
     """The signed invoice of ``token``, or ``RefusalError`` with ``bad_signature``
     or ``bad_invoice`` (steps 1 and 2)."""
     if not isinstance(token, str) or token.count(".") != 1:
         raise RefusalError("bad_signature")
-    payload, signature = token.split(".")
-    given = _decode(signature)
+    payload, signed = token.split(".")
+    given = _decode(signed)
     _decode(payload)
-    expected = hmac.new(secret, payload.encode("ascii"), hashlib.sha256).digest()
+    expected = signature(payload, secret)
     if len(given) != SIGNATURE_BYTES or not hmac.compare_digest(given, expected):
         raise RefusalError("bad_signature")
 

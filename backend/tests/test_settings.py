@@ -4,7 +4,11 @@ settings never come from the environment (tests/conftest.py).
 
 Changed by DM-261: ``VELPAY_PAYMENTS_DIR`` -- the variable of
 ``accepts.texts`` the machine gives only with the package -- may be absent;
-given, it is refused by its form like any other."""
+given, it is refused by its form like any other.
+
+Changed by DM-263: ``VELPAY_SERVER_ROLE`` -- ``server.role`` of the passport,
+the role the stand's command runs on -- is one more required variable;
+``VARIABLES``, ``GARBAGE`` and the garbage test name it."""
 
 import pytest
 from pydantic import ValidationError
@@ -23,6 +27,7 @@ VARIABLES = {
     "VELPAY_PRODUCT_ORIGIN",
     "VELPAY_CONNECTION_SECRETS",
     "VELPAY_PROFILE",
+    "VELPAY_SERVER_ROLE",
     "VELPAY_CONFIG_DIR",
     "VELPAY_PAYMENTS_DIR",
 }
@@ -42,6 +47,7 @@ GARBAGE = {
     "VELPAY_PRODUCT_ORIGIN": "garbage",
     "VELPAY_CONNECTION_SECRETS": "[not, json",
     "VELPAY_PROFILE": "GARBAGE!",
+    "VELPAY_SERVER_ROLE": "",
     "VELPAY_CONFIG_DIR": "relative/garbage",
     "VELPAY_PAYMENTS_DIR": "relative/garbage",
 }
@@ -91,6 +97,7 @@ def test_the_tests_settings_ignore_garbage_in_the_environment(
     secrets = TEST_ENV["VELPAY_CONNECTION_SECRETS"]
     assert given.connection_secrets.get_secret_value() == secrets
     assert given.profile == "p1"
+    assert given.server_role == "test"
     assert given.payments_dir == TEST_ENV["VELPAY_PAYMENTS_DIR"]
     with pytest.raises(ValidationError) as caught:
         Settings()

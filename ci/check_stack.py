@@ -51,12 +51,13 @@ WAIT_S = "300"
 
 # Minted by the machine on a box: throwaway values of the same form here.
 MINTED = ("POSTGRES_PASSWORD", "VELPAY_INVOICE_KEY", "VELPAY_API_KEY")
-# The seams from the product, the profile's label: invented, of the form the
-# machine renders.
+# The seams from the product, the profile's label, the server's role: invented,
+# of the form the machine renders.
 PLACES = {
     "VELPAY_PUBLIC_URL": "https://pay.ci.test/",
     "VELPAY_PRODUCT_ORIGIN": "https://ci.test/",
     "VELPAY_PROFILE": "ci",
+    "VELPAY_SERVER_ROLE": "test",
 }
 # Asked in the passport: a JSON object by connection identifier.
 ASKED = ("VELPAY_CONNECTION_SECRETS",)

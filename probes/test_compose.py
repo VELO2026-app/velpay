@@ -13,6 +13,7 @@ STACK_ENV = {
     "VELPAY_PRODUCT_ORIGIN": "https://probe.test/",
     "VELPAY_CONNECTION_SECRETS": "{}",
     "VELPAY_PROFILE": "probe",
+    "VELPAY_SERVER_ROLE": "test",
 }
 
 

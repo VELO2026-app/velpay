@@ -22,6 +22,11 @@ Where each variable comes from is ``env`` of ``primer.yaml``:
   adapter's, so here only the outer one is checked;
 * ``VELPAY_PROFILE`` -- a parameter of the passport: the opaque label of the
   instance's profile (TZ 7.1);
+* ``VELPAY_SERVER_ROLE`` -- the role of the server in the instance's passport
+  (``server.role``: ``test``, ``prod`` or ``preview`` at the machine v0.1.21);
+  taken as any non-empty word, never narrowed here: a new role of the machine
+  must not stop the start. Only the stand's command reads it, and it runs on
+  the literal ``test`` alone (``app.stand_invoice``, DM-263);
 * ``VELPAY_CONFIG_DIR`` -- not a key of ``env``: the machine gives it as the
   path of the product's package ``velpay-config`` mounted in velpay, the
   variable of ``accepts.velpay-config`` (contract for products 1.3); an
@@ -89,6 +94,7 @@ class Settings(BaseSettings):
     product_origin: str = Field(validation_alias="VELPAY_PRODUCT_ORIGIN")
     connection_secrets: SecretStr = Field(validation_alias="VELPAY_CONNECTION_SECRETS")
     profile: str = Field(validation_alias="VELPAY_PROFILE")
+    server_role: str = Field(validation_alias="VELPAY_SERVER_ROLE", min_length=1)
     config_dir: str = Field(validation_alias="VELPAY_CONFIG_DIR")
     payments_dir: str | None = Field(
         default=None, validation_alias="VELPAY_PAYMENTS_DIR"
