@@ -1,0 +1,24 @@
+# The words of the agent and of its API: nowhere outside this directory and
+# its tests (ci/check_agent_words.py, TZ 3.9).
+wayforpay
+merchantAccount
+merchantDomainName
+merchantSecretKey
+merchantSignature
+merchantAuthType
+merchantTransactionType
+merchantTransactionSecureType
+orderReference
+orderLifetime
+transactionStatus
+reasonCode
+authCode
+cardPan
+paymentSystems
+defaultPaymentSystem
+applePay
+googlePay
+qrCode
+CHECK_STATUS
+WaitingAuthComplete
+SimpleSignature

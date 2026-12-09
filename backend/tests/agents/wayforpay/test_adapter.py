@@ -1,0 +1,808 @@
+"""The adapter of WayForPay (DM-262), on the forms of the agent's
+documentation, saved as files on 2026-12-09:
+
+* [P] "Accept payment (Purchase)", wiki.wayforpay.com/en/view/852102;
+* [C] "Codes of responses", wiki.wayforpay.com/en/view/852131;
+* [S] "Checking of payment status (Check Status)",
+  wiki.wayforpay.com/en/view/852117;
+* [T] "Тестові реквізити", wiki.wayforpay.com/view/852472 -- the public test
+  merchant ``test_merch_n1`` and its secret, the one secret a fixture may
+  hold (par0 13).
+
+No call goes to the agent: the core's client gets a ``httpx.MockTransport``.
+Every signature expected is a literal computed apart by
+``openssl dgst -md5 -hmac`` of the string written beside it -- never by the
+adapter's own function.
+"""
+
+import asyncio
+import hashlib
+import hmac
+import json
+import logging
+import uuid
+from collections.abc import Callable
+from decimal import Decimal
+from typing import Final
+from urllib.parse import parse_qs
+
+import httpx
+import pytest
+from pydantic import ValidationError
+
+from app.agents.interface import (
+    CallbackRefused,
+    Connection,
+    PageAction,
+    PaymentRequest,
+    RawRequest,
+    Unknown,
+    Verified,
+)
+from app.agents.registry import discover
+from app.agents.wayforpay import AGENT_TYPE
+from app.agents.wayforpay import adapter as module
+from app.agents.wayforpay.adapter import (
+    CODES,
+    STATUSES,
+    FormError,
+    WayForPay,
+    from_agent,
+    language,
+    sign,
+    to_agent,
+)
+from app.agents.wayforpay.config import Params, Secrets
+
+KEY: Final = "flk3409refn54t54t*FNJRET"  # [T], the public test merchant
+ACCOUNT: Final = "test_merch_n1"  # [T]
+DOMAIN: Final = "www.market.ua"  # [P], the example of Purchase
+PAYMENT: Final = uuid.UUID("00000000-0000-4000-8000-000000000001")
+REF: Final = str(PAYMENT)
+NOW: Final = 1_765_000_000
+PAGE: Final = (
+    "https://secure.wayforpay.com/page?vkh=5f6204b5-8300-4cfb-851b-749822d1dba8"
+)
+PAGES: Final = {
+    "card": "frame",
+    "qr": "frame",
+    "apple_pay": "external",
+    "google_pay": "external",
+}
+
+Handler = Callable[[httpx.Request], httpx.Response]
+
+
+def params(**changed: object) -> dict[str, object]:
+    return {
+        "merchantAccount": ACCOUNT,
+        "merchantDomainName": DOMAIN,
+        "pages": dict(PAGES),
+        **changed,
+    }
+
+
+def make(handler: Handler | None = None) -> tuple[WayForPay, list[httpx.Request]]:
+    """The adapter of the test merchant and the requests it sent."""
+    sent: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        if handler is None:
+            pytest.fail(f"no call to the agent was planned: {request.url}")
+        return handler(request)
+
+    connection = Connection(
+        id="c1",
+        params=Params.model_validate(params()),
+        secrets=Secrets.model_validate({"merchantSecretKey": KEY}),
+    )
+    client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    return WayForPay(connection, client), sent
+
+
+@pytest.fixture(autouse=True)
+def fixed_now(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(module, "now", lambda: NOW)
+
+
+def request(**changed: object) -> PaymentRequest:
+    fields: dict[str, object] = {
+        "payment_id": PAYMENT,
+        "charge": 50_750,
+        "currency": "UAH",
+        "method": "card",
+        "lang": "uk-UA",
+        "item_name": "Balance top-up",
+        "callback_url": "https://pay.instance.test/v1/callback/c1",
+        "lifetime_s": 900,
+        **changed,
+    }
+    return PaymentRequest(**fields)  # type: ignore[arg-type]
+
+
+def offline(url: str = PAGE, status: int = 200) -> Handler:
+    """[P], "To implement payments in the mobile application"."""
+    return lambda _: httpx.Response(status, json={"url": url})
+
+
+def signed_by_hand(*parts: str, key: str = KEY) -> str:
+    """The rule of [P] written apart from the adapter: HMAC_MD5, ``;``, UTF-8."""
+    return hmac.new(key.encode(), ";".join(parts).encode(), hashlib.md5).hexdigest()
+
+
+def callback(**changed: object) -> dict[str, object]:
+    """A callback of [P] ("An example of request on serviceUrl") with the
+    test merchant's values, its signature by the rule of [P]."""
+    body: dict[str, object] = {
+        "merchantAccount": ACCOUNT,
+        "orderReference": REF,
+        "amount": Decimal("507.5"),
+        "currency": "UAH",
+        "authCode": "541963",
+        "email": "client@mail.ua",
+        "phone": "380501234567",
+        "createdDate": 12345678,
+        "processingDate": 12345678,
+        "cardPan": "41****8217",
+        "cardType": "visa",
+        "issuerBankCountry": "980",
+        "issuerBankName": "Privatbank",
+        "recToken": "",
+        "transactionStatus": "Approved",
+        "reason": "ok",
+        "reasonCode": "1100",
+        "fee": 0,
+        "paymentSystem": "card",
+        **changed,
+    }
+    if "merchantSignature" not in changed:
+        body["merchantSignature"] = signed_by_hand(
+            *(
+                str(body[name])
+                for name in (
+                    "merchantAccount",
+                    "orderReference",
+                    "amount",
+                    "currency",
+                    "authCode",
+                    "cardPan",
+                    "transactionStatus",
+                    "reasonCode",
+                )
+            )
+        )
+    return body
+
+
+def raw(body: dict[str, object] | bytes) -> RawRequest:
+    data = body if isinstance(body, bytes) else _dumps(body).encode()
+    return RawRequest(headers={"content-type": "application/json"}, body=data)
+
+
+def _dumps(body: dict[str, object]) -> str:
+    """JSON with each ``Decimal`` written as its own text, as the agent does."""
+    text = json.dumps(
+        {k: (f"@@{v}@@" if isinstance(v, Decimal) else v) for k, v in body.items()}
+    )
+    return text.replace('"@@', "").replace('@@"', "")
+
+
+def run(coroutine: object) -> object:
+    return asyncio.run(coroutine)  # type: ignore[arg-type]
+
+
+# -- the signature ------------------------------------------------------------------
+
+
+def test_the_base_line_of_the_example_of_purchase_and_its_hmac() -> None:
+    """[P], "Requests authentication": the documented base line, HMAC_MD5
+    with the key of its PHP example. The page's own hash of it,
+    ``b95932786cbe243a76b014846b63fe92``, is not its HMAC (KNOWN CEILING of
+    the adapter): this literal is openssl's."""
+    parts = [
+        "test_merchant",
+        "www.market.ua",
+        "DH783023",
+        "1415379863",
+        "1547.36",
+        "UAH",
+        "Процесор Intel Core i5-4670 3.4GHz",
+        "Пам'ять Kingston DDR3-1600 4096MB PC3-12800",
+        "1",
+        "1",
+        "1000",
+        "547.36",
+    ]
+    assert sign("dhkq3vUi94{Z!5frxs(02ML", parts) == "4941ea0c7f5b4833c2bd06b1fefcdc0b"
+
+
+# -- money ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("amount", "currency", "text"),
+    [
+        (50_000, "UAH", "500"),
+        (50_750, "UAH", "507.5"),
+        (50_705, "UAH", "507.05"),
+        (1, "UAH", "0.01"),
+        (154_736, "UAH", "1547.36"),
+        (1000, "JPY", "1000"),
+        (1500, "BHD", "1.5"),
+        (1005, "BHD", "1.005"),
+    ],
+)
+def test_an_amount_both_ways_by_iso_4217(amount: int, currency: str, text: str) -> None:
+    """The one turn of TZ 13.4, every currency of 0, 2 and 3 decimals; UAH is
+    the currency of every profile."""
+    assert to_agent(amount, currency) == text
+    assert from_agent(Decimal(text), currency) == amount
+
+
+@pytest.mark.parametrize(
+    ("value", "currency"),
+    [("507.505", "UAH"), ("1.5", "JPY"), ("-1", "UAH"), ("NaN", "UAH"), ("1", "XTS")],
+)
+def test_an_amount_not_of_its_currency_is_not_of_the_form(
+    value: str, currency: str
+) -> None:
+    with pytest.raises(FormError):
+        from_agent(Decimal(value), currency)
+
+
+# -- create_payment -----------------------------------------------------------------
+
+
+def test_purchase_offline_is_the_documented_request() -> None:
+    """[P]: the fields of Purchase as a form to ``/pay?behavior=offline``;
+    the signature of ``merchantAccount;merchantDomainName;orderReference;
+    orderDate;amount;currency;productName;productCount;productPrice``."""
+    adapter, sent = make(offline())
+    action = run(adapter.create_payment(request()))
+    assert action == PageAction(kind="frame", url=PAGE)
+    (call,) = sent
+    assert call.method == "POST"
+    assert str(call.url) == "https://secure.wayforpay.com/pay?behavior=offline"
+    assert call.headers["content-type"] == "application/x-www-form-urlencoded"
+    assert parse_qs(call.content.decode(), keep_blank_values=True) == {
+        "merchantAccount": ["test_merch_n1"],
+        "merchantAuthType": ["SimpleSignature"],
+        "merchantDomainName": ["www.market.ua"],
+        "merchantTransactionType": ["SALE"],
+        "merchantTransactionSecureType": ["AUTO"],
+        # openssl: test_merch_n1;www.market.ua;00000000-0000-4000-8000-000000000001;
+        # 1765000000;507.5;UAH;Balance top-up;1;507.5
+        "merchantSignature": ["4a68abefb5ef39805fd8ecb6b7e2b7e7"],
+        "apiVersion": ["1"],
+        "language": ["UA"],
+        "serviceUrl": ["https://pay.instance.test/v1/callback/c1"],
+        "orderReference": ["00000000-0000-4000-8000-000000000001"],
+        "orderDate": ["1765000000"],
+        "amount": ["507.5"],
+        "currency": ["UAH"],
+        "orderLifetime": ["900"],
+        "productName[]": ["Balance top-up"],
+        "productPrice[]": ["507.5"],
+        "productCount[]": ["1"],
+        "paymentSystems": ["card"],
+        "defaultPaymentSystem": ["card"],
+    }
+
+
+@pytest.mark.parametrize(
+    ("method", "code", "kind"),
+    [
+        ("card", "card", "frame"),
+        ("apple_pay", "applePay", "external"),
+        ("google_pay", "googlePay", "external"),
+        ("qr", "qrCode", "frame"),
+    ],
+)
+def test_each_method_is_its_code_alone_and_its_page(
+    method: str, code: str, kind: str
+) -> None:
+    """[P], paymentSystems: only the channel's method (TZ 13.5); the page as
+    the connection's ``pages`` say."""
+    adapter, sent = make(offline())
+    action = run(adapter.create_payment(request(method=method)))
+    assert action == PageAction(kind=kind, url=PAGE)  # type: ignore[arg-type]
+    form = parse_qs(sent[0].content.decode())
+    assert form["paymentSystems"] == [code]
+    assert form["defaultPaymentSystem"] == [code]
+
+
+def test_the_methods_are_velpay_s_and_each_has_a_code_of_the_page() -> None:
+    assert AGENT_TYPE.methods == {"card", "apple_pay", "google_pay", "qr"}
+    assert set(CODES) == AGENT_TYPE.methods
+    assert set(CODES.values()) == {"card", "applePay", "googlePay", "qrCode"}
+
+
+@pytest.mark.parametrize(
+    ("tag", "code"),
+    [
+        ("uk", "UA"),
+        ("uk-UA", "UA"),
+        ("en", "EN"),
+        ("en-GB", "EN"),
+        ("ru", "RU"),
+        ("de", "DE"),
+        ("pl", "PL"),
+        ("cs", "CS"),
+        ("pt-BR", "UA"),
+        ("zz", "UA"),
+    ],
+)
+def test_the_language_of_the_page_of_the_agent(tag: str, code: str) -> None:
+    """[P], language; a tag the page has not is its default, UA, said."""
+    assert language(tag) == code
+
+
+def test_no_field_of_the_client_and_no_return_address() -> None:
+    """TZ 13.15: nothing of the payer goes to the agent."""
+    adapter, sent = make(offline())
+    run(adapter.create_payment(request()))
+    form = parse_qs(sent[0].content.decode())
+    assert not [k for k in form if k.startswith(("client", "delivery", "avia"))]
+    assert "returnUrl" not in form
+    assert "holdTimeout" not in form
+
+
+@pytest.mark.parametrize(
+    ("charge", "currency", "amount"),
+    [(50_000, "UAH", "500"), (1, "UAH", "0.01"), (1005, "BHD", "1.005")],
+)
+def test_the_amount_and_the_price_are_one_text(
+    charge: int, currency: str, amount: str
+) -> None:
+    adapter, sent = make(offline())
+    run(adapter.create_payment(request(charge=charge, currency=currency)))
+    form = parse_qs(sent[0].content.decode())
+    assert form["amount"] == form["productPrice[]"] == [amount]
+    assert form["merchantSignature"] == [
+        signed_by_hand(
+            ACCOUNT,
+            DOMAIN,
+            REF,
+            str(NOW),
+            amount,
+            currency,
+            "Balance top-up",
+            "1",
+            amount,
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "handler",
+    [
+        offline(status=500),
+        offline(url="https://evil.example/page?vkh=1"),
+        offline(url="http://secure.wayforpay.com/page?vkh=1"),
+        offline(url="https://secure.wayforpay.com.evil.example/page"),
+        lambda _: httpx.Response(
+            200, json={"reason": "Invalid signature", "reasonCode": 1113}
+        ),
+        lambda _: httpx.Response(200, content=b"<html></html>"),
+        lambda _: httpx.Response(200, json=["https://secure.wayforpay.com/page"]),
+        lambda _: httpx.Response(200, json={"url": 1}),
+    ],
+    ids=[
+        "a 5xx",
+        "another host",
+        "http",
+        "a host that only begins alike",
+        "a refusal",
+        "not JSON",
+        "not an object",
+        "url not a string",
+    ],
+)
+def test_an_answer_of_purchase_not_of_the_form_is_an_error(handler: Handler) -> None:
+    adapter, _ = make(handler)
+    with pytest.raises(FormError):
+        run(adapter.create_payment(request()))
+
+
+# -- the callback -------------------------------------------------------------------
+
+
+def test_a_callback_of_the_documented_form_is_verified() -> None:
+    """[P], the fields and the rule of the signature of serviceUrl; the
+    signature a literal: openssl of
+    ``test_merch_n1;00000000-0000-4000-8000-000000000001;507.5;UAH;541963;
+    41****8217;Approved;1100``."""
+    body = callback(merchantSignature="23bb49a1dde6c9272c3e966e3be92b6f")
+    adapter, _ = make()
+    verdict = run(adapter.parse_callback(raw(body)))
+    assert verdict == Verified(
+        payment_id=PAYMENT, result="approved", amount=50_750, currency="UAH"
+    )
+
+
+@pytest.mark.parametrize(
+    ("status", "result"),
+    [
+        ("inProcessing", "pending"),
+        ("WaitingAuthComplete", "pending"),
+        ("Pending", "pending"),
+        ("Approved", "approved"),
+        ("Declined", "declined"),
+        ("Refunded", "declined"),
+        ("Voided", "declined"),
+        ("RefundInProcessing", "declined"),
+        ("Expired", "expired"),
+    ],
+)
+def test_each_status_of_the_page_is_its_outcome(status: str, result: str) -> None:
+    """[C], "Statuses of transaction" -- the table of the gate, every row;
+    only Approved is a payment, a hold is not."""
+    adapter, _ = make()
+    verdict = run(adapter.parse_callback(raw(callback(transactionStatus=status))))
+    assert isinstance(verdict, Verified)
+    assert verdict.result == result
+
+
+def test_the_table_is_exactly_the_statuses_of_the_page() -> None:
+    assert set(STATUSES) == {
+        "inProcessing",
+        "WaitingAuthComplete",
+        "Approved",
+        "Pending",
+        "Expired",
+        "Refunded",
+        "Voided",
+        "Declined",
+        "RefundInProcessing",
+    }
+    assert [s for s, r in STATUSES.items() if r == "approved"] == ["Approved"]
+
+
+@pytest.mark.parametrize("status", ["InProcessing", "approved", "Settled", ""])
+def test_a_status_not_of_the_page_is_not_taken(status: str) -> None:
+    adapter, _ = make()
+    verdict = run(adapter.parse_callback(raw(callback(transactionStatus=status))))
+    assert verdict == CallbackRefused(reason="form")
+
+
+@pytest.mark.parametrize(
+    ("amount", "minor"),
+    [
+        (Decimal("507.5"), 50_750),
+        (Decimal("507.50"), 50_750),
+        (Decimal("500"), 50_000),
+        (Decimal("1.1"), 110),
+        ("507.5", 50_750),
+    ],
+)
+def test_the_amount_is_the_decimal_of_its_own_text(amount: object, minor: int) -> None:
+    """TZ 13.4: a number of JSON, never a float; signed on its text as it came."""
+    adapter, _ = make()
+    verdict = run(adapter.parse_callback(raw(callback(amount=amount))))
+    assert isinstance(verdict, Verified)
+    assert verdict.amount == minor
+    assert isinstance(verdict.amount, int)
+
+
+def test_an_amount_finer_than_its_currency_is_not_taken() -> None:
+    adapter, _ = make()
+    verdict = run(adapter.parse_callback(raw(callback(amount=Decimal("507.505")))))
+    assert verdict == CallbackRefused(reason="form")
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"merchantSignature": "0" * 32},
+        {"merchantSignature": signed_by_hand("x")},
+    ],
+    ids=["zeros", "of another string"],
+)
+def test_a_signature_that_does_not_hold_is_not_taken(
+    changed: dict[str, object],
+) -> None:
+    adapter, _ = make()
+    assert run(adapter.parse_callback(raw(callback(**changed)))) == CallbackRefused(
+        reason="signature"
+    )
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["amount", "currency", "transactionStatus", "orderReference", "cardPan"],
+)
+def test_a_signed_field_changed_after_signing_breaks_the_signature(field: str) -> None:
+    """The fields money stands on are under the signature: changed, not taken."""
+    body = callback()
+    body[field] = {
+        "amount": Decimal("1"),
+        "currency": "USD",
+        "transactionStatus": "Approved" if body[field] != "Approved" else "Declined",
+        "orderReference": "00000000-0000-4000-8000-000000000002",
+        "cardPan": "42****4242",
+    }[field]
+    adapter, _ = make()
+    assert run(adapter.parse_callback(raw(body))) == CallbackRefused(reason="signature")
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "merchantAccount",
+        "orderReference",
+        "amount",
+        "currency",
+        "authCode",
+        "cardPan",
+        "transactionStatus",
+        "reasonCode",
+        "merchantSignature",
+    ],
+)
+def test_a_callback_without_a_signed_field_is_not_taken(field: str) -> None:
+    body = callback()
+    del body[field]
+    adapter, _ = make()
+    assert run(adapter.parse_callback(raw(body))) == CallbackRefused(reason="form")
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"merchantAccount": "another_merchant"},
+        {"orderReference": "DH783023"},
+        {"orderReference": "ABCDEF00-0000-4000-8000-000000000001"},
+        {"currency": "XTS"},
+    ],
+    ids=[
+        "another account",
+        "not velpay's reference",
+        "a reference in capitals",
+        "no money",
+    ],
+)
+def test_a_signed_callback_not_of_this_connection_or_form_is_not_taken(
+    changed: dict[str, object],
+) -> None:
+    adapter, _ = make()
+    assert run(adapter.parse_callback(raw(callback(**changed)))) == CallbackRefused(
+        reason="form"
+    )
+
+
+@pytest.mark.parametrize("body", [b"", b"not json", b"[]", b'"x"', b"\xff"])
+def test_a_body_not_of_json_of_an_object_is_not_taken(body: bytes) -> None:
+    adapter, _ = make()
+    assert run(adapter.parse_callback(raw(body))) == CallbackRefused(reason="form")
+
+
+def test_the_payer_stays_in_the_signature_alone(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """TZ 13.11: what the callback says of the payer is in no answer of the
+    adapter, in no line of the log, and the adapter keeps nothing of it."""
+    caplog.set_level(logging.DEBUG)
+    adapter, _ = make()
+    before = dict(vars(adapter))
+    verdict = run(adapter.parse_callback(raw(callback())))
+    assert isinstance(verdict, Verified)
+    assert vars(adapter) == before
+    shown = repr(verdict) + caplog.text
+    for value in (
+        "41****8217",
+        "client@mail.ua",
+        "380501234567",
+        "541963",
+        "Privatbank",
+    ):
+        assert value not in shown
+
+
+def test_the_currency_is_the_callback_s_own() -> None:
+    """The core compares it with the payment's (DM-260): the adapter gives
+    the agent's, signed, never one of its own."""
+    adapter, _ = make()
+    verdict = run(adapter.parse_callback(raw(callback(currency="USD"))))
+    assert verdict == Verified(
+        payment_id=PAYMENT, result="approved", amount=50_750, currency="USD"
+    )
+
+
+def test_the_same_callback_twice_is_the_same_verdict() -> None:
+    """Twin REPEAT: the agent sends again for 4 days ([P]); the core takes
+    the second as nothing new (DM-260)."""
+    adapter, _ = make()
+    body = raw(callback())
+    assert run(adapter.parse_callback(body)) == run(adapter.parse_callback(body))
+
+
+def test_extra_fields_are_dropped() -> None:
+    adapter, _ = make()
+    verdict = run(adapter.parse_callback(raw(callback(planted={"a": 1}, repayUrl="x"))))
+    assert isinstance(verdict, Verified)
+
+
+# -- accept -------------------------------------------------------------------------
+
+
+def test_the_accept_is_the_documented_answer() -> None:
+    """[P]: ``{"orderReference", "status": "accept", "time", "signature"}``,
+    the signature a literal: openssl of
+    ``00000000-0000-4000-8000-000000000001;accept;1765000000``."""
+    adapter, _ = make()
+    verdict = Verified(
+        payment_id=PAYMENT, result="approved", amount=50_750, currency="UAH"
+    )
+    reply = run(adapter.callback_reply(verdict))
+    assert reply.status == 200  # type: ignore[attr-defined]
+    assert reply.headers == {"Content-Type": "application/json"}  # type: ignore[attr-defined]
+    assert json.loads(reply.body) == {  # type: ignore[attr-defined]
+        "orderReference": "00000000-0000-4000-8000-000000000001",
+        "status": "accept",
+        "time": 1765000000,
+        "signature": "6a781b6e3f69e1c58a40c0b82dfc813b",
+    }
+
+
+# -- Check Status -------------------------------------------------------------------
+
+
+def found(**changed: object) -> dict[str, object]:
+    """The answer of [S] for a found order, the test merchant's values."""
+    body = callback(**changed)
+    for name in ("email", "phone", "recToken", "paymentSystem"):
+        body.pop(name, None)
+    return body
+
+
+def answering(body: dict[str, object], status: int = 200) -> Handler:
+    return lambda _: httpx.Response(status, content=_dumps(body).encode())
+
+
+def test_check_status_is_the_documented_request() -> None:
+    """[S]: JSON to ``https://api.wayforpay.com/api``, the signature of
+    ``merchantAccount;orderReference`` -- openssl of
+    ``test_merch_n1;00000000-0000-4000-8000-000000000001``."""
+    adapter, sent = make(answering(found()))
+    verdict = run(adapter.status(PAYMENT))
+    assert verdict == Verified(
+        payment_id=PAYMENT, result="approved", amount=50_750, currency="UAH"
+    )
+    (call,) = sent
+    assert str(call.url) == "https://api.wayforpay.com/api"
+    assert json.loads(call.content) == {
+        "transactionType": "CHECK_STATUS",
+        "merchantAccount": "test_merch_n1",
+        "orderReference": "00000000-0000-4000-8000-000000000001",
+        "merchantSignature": "391c5af9fa14ee95e680b376835cf4e4",
+        "apiVersion": 1,
+    }
+
+
+def test_check_status_takes_the_amount_as_a_string_as_the_page_shows() -> None:
+    """[S], the example of the answer: ``"amount": "100"``."""
+    adapter, _ = make(answering(found(amount="507.5")))
+    verdict = run(adapter.status(PAYMENT))
+    assert isinstance(verdict, Verified)
+    assert verdict.amount == 50_750
+
+
+@pytest.mark.parametrize("code", [1127, "1127"])
+def test_an_order_the_agent_has_not_is_unknown(code: object) -> None:
+    """[C] 1127 "Order Not Found" (the form is the stand's: KNOWN CEILING)."""
+    body = {"orderReference": REF, "reason": "Order Not Found", "reasonCode": code}
+    adapter, _ = make(lambda _: httpx.Response(200, json=body))
+    assert run(adapter.status(PAYMENT)) == Unknown(payment_id=PAYMENT)
+
+
+@pytest.mark.parametrize(
+    "handler",
+    [
+        lambda _: httpx.Response(200, json={"orderReference": REF, "reasonCode": 1113}),
+        lambda _: httpx.Response(
+            200,
+            json={
+                "orderReference": "00000000-0000-4000-8000-000000000002",
+                "reasonCode": 1127,
+            },
+        ),
+        answering(found(orderReference="00000000-0000-4000-8000-000000000002")),
+        answering(found(merchantSignature="0" * 32)),
+        answering(found(transactionStatus="Settled")),
+        answering(found(), status=502),
+        lambda _: httpx.Response(200, content=b"not json"),
+    ],
+    ids=[
+        "no status and another code",
+        "not found of another order",
+        "another order found",
+        "a signature that does not hold",
+        "a status not of the page",
+        "a 5xx",
+        "not JSON",
+    ],
+)
+def test_an_answer_of_check_status_not_of_the_form_is_an_error(
+    handler: Handler,
+) -> None:
+    adapter, _ = make(handler)
+    with pytest.raises(FormError):
+        run(adapter.status(PAYMENT))
+
+
+def test_probe_wants_not_found_of_an_order_that_cannot_exist() -> None:
+    def not_found(call: httpx.Request) -> httpx.Response:
+        asked = json.loads(call.content)["orderReference"]
+        assert asked != REF
+        return httpx.Response(200, json={"orderReference": asked, "reasonCode": 1127})
+
+    adapter, sent = make(not_found)
+    assert run(adapter.probe()) is None
+    assert len(sent) == 1
+
+
+def test_probe_fails_when_the_agent_answers_otherwise() -> None:
+    adapter, _ = make(lambda _: httpx.Response(200, json={"reasonCode": 1117}))
+    with pytest.raises(FormError):
+        run(adapter.probe())
+
+
+# -- the configuration --------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "pages",
+    [
+        {"card": "frame", "qr": "frame", "apple_pay": "external"},
+        {**PAGES, "privat24": "frame"},
+        {},
+    ],
+    ids=["one method missing", "one method more", "empty"],
+)
+def test_pages_names_exactly_every_method(pages: dict[str, str]) -> None:
+    with pytest.raises(ValidationError, match="pages names exactly the methods"):
+        Params.model_validate(params(pages=pages))
+
+
+@pytest.mark.parametrize("page", ["embedded", "Frame", "", None])
+def test_a_page_is_frame_or_external(page: object) -> None:
+    with pytest.raises(ValidationError):
+        Params.model_validate(params(pages={**PAGES, "card": page}))
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"merchantAccount": ""},
+        {"merchantDomainName": "https://www.market.ua"},
+        {"merchantDomainName": "WWW.MARKET.UA"},
+        {"merchantPassword": "x"},
+    ],
+)
+def test_params_of_a_wrong_form_are_refused(changed: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        Params.model_validate(params(**changed))
+
+
+def test_the_secret_is_never_shown() -> None:
+    secrets = Secrets.model_validate({"merchantSecretKey": KEY})
+    connection = Connection(
+        id="c1", params=Params.model_validate(params()), secrets=secrets
+    )
+    assert KEY not in repr(secrets)
+    assert KEY not in repr(connection)
+    with pytest.raises(ValidationError):
+        Secrets.model_validate({"merchantSecretKey": KEY, "merchantPassword": "x"})
+
+
+def test_the_registry_finds_the_type() -> None:
+    known = discover()["wayforpay"]
+    assert known.agent is AGENT_TYPE
+    assert AGENT_TYPE.external_hosts == {"secure.wayforpay.com"}
+    assert {
+        "wayforpay",
+        "merchantsignature",
+        "transactionstatus",
+        "cardpan",
+    } <= known.words

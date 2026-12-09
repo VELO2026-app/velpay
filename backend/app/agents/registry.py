@@ -6,8 +6,8 @@ none of them: an adapter is a package with ``AGENT_TYPE`` (an
 ``words.txt``. A package that is not of that form stops the start: an adapter
 half declared is not a guess.
 
-There is no adapter yet; the walk finds none and every connection's type is
-unknown (the configuration refuses it).
+The first adapter came with DM-262; a connection of a type no adapter
+declares is refused by the configuration.
 """
 
 import importlib

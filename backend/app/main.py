@@ -216,6 +216,7 @@ def create_app(
         connections=connections,
         public_url=settings.public_url,
         clock=clock,
+        brand=brand,
     )
     app.include_router(payments_router)
     app.state.page_view = PageView(

@@ -20,6 +20,9 @@ carried (TZ 10.1, 10.7). The core calls an adapter only through the boundary
 (``app.agents.boundary``): a timeout and a trap on every call, the form of
 what comes back checked.
 
+The decimals of a currency by ISO 4217 are ``minor_units``, given here for
+the adapters (DM-262).
+
 The sockets of a refund and of the capture of a blocked amount (TZ 10.1) are
 the boundary's: it refuses them before any adapter is called.
 """
@@ -32,8 +35,15 @@ from typing import Literal, Protocol
 import httpx
 from pydantic import BaseModel, JsonValue
 
+from app.iso4217 import minor_units as minor_units
+
 HttpClient = httpx.AsyncClient
 """The core's client, the only way an adapter reaches its agent."""
+
+# ``minor_units(currency)`` -- the decimals of a currency by ISO 4217, from
+# the core's table (``app.iso4217``), or ``None`` for no money currency: an
+# adapter turns the core's whole minor units into its agent's decimals and
+# back by it (TZ 13.4, DM-262), the fence letting it import this module alone.
 
 Call = Literal["create_payment", "parse_callback", "callback_reply", "status", "probe"]
 """The calls of an adapter, each under its own timeout."""
@@ -74,13 +84,17 @@ class PaymentRequest:
     agent (TZ 5.6); the amount charged in minor units of ``currency``;
     ``lifetime_s`` -- how long the attempt lives at the agent, the
     connection's ``attempt.lifetime_s`` (TZ 13.13): the adapter gives the
-    agent this number and the core expires the attempt by the same one."""
+    agent this number and the core expires the attempt by the same one;
+    ``item_name`` -- the name of the one item at the agent, the Brand's text
+    ``item_name`` in the invoice's language (TZ 13.12, DM-262): the payer sees
+    it on the agent's form, and no adapter holds a text of its own."""
 
     payment_id: uuid.UUID
     charge: int
     currency: str
     method: str
     lang: str
+    item_name: str
     callback_url: str
     lifetime_s: int
 

@@ -256,9 +256,14 @@ def test_the_selftest_of_the_command_refuses_each_defect(base: Path | None) -> N
 # -- the registry ----------------------------------------------------------------
 
 
-def test_this_build_has_no_adapter() -> None:
-    """No adapter yet: every connection's type is unknown on a box."""
-    assert dict(discover()) == {}
+def test_this_build_has_one_adapter() -> None:
+    """Changed by DM-262: the build had no adapter; it has the first one
+    now, of the registry's form -- named as its package, its words read."""
+    found = discover()
+    assert len(found) == 1
+    ((name, known),) = found.items()
+    assert known.agent.name == name
+    assert known.words
 
 
 ADAPTER = """

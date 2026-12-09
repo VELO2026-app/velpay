@@ -20,7 +20,8 @@ Two transactions and the agent's call between them, never under a lock:
    quotes; the payment is written ``created`` with the amount charged, the
    fee and the currency of now -- committed, so a callback that comes at
    once finds it;
-2. ``create_payment`` through the boundary;
+2. ``create_payment`` through the boundary -- the item's name is the
+   Brand's ``item_name`` in the invoice's language (TZ 13.12, DM-262);
 3. the invoice, then the payment, held: still ``created`` -- ``pending``,
    or ``failed`` with ``invoice.attempt_failed agent_unavailable`` when the
    call failed; no longer ``created`` (the agent's callback came first) --
@@ -64,6 +65,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.agents.boundary import NOT_TAKEN, ConnectionFailedError, Connections
 from app.agents.interface import CallbackRefused, PaymentRequest, RawReply, RawRequest
+from app.brand import Brand
 from app.configuration.loader import ActiveProfile
 from app.invoices import RefusalError, accept
 from app.ledger import append_fact, create_payment, transition
@@ -88,6 +90,7 @@ class PaymentsState:
     connections: Connections
     public_url: str
     clock: Callable[[], datetime]
+    brand: Brand
 
     def lifetime_s(self, connection: str) -> int:
         return self.active.connections[connection].attempt.lifetime_s
@@ -157,6 +160,7 @@ async def page_payment(request: Request) -> JSONResponse:
         currency=state.active.profile.currency,
         method=quote.channel.method,
         lang=outcome.invoice.lang,
+        item_name=state.brand.choose(outcome.invoice.lang)[1]["item_name"],
         callback_url=f"{state.public_url}v1/callback/{ident}",
         lifetime_s=state.lifetime_s(ident),
     )

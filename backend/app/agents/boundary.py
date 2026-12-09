@@ -41,8 +41,9 @@ KNOWN CEILING -- an adapter that blocks the loop synchronously.
    result away and counts an error (``connection.blocked``), but the
    standstill has happened.
 2. Status: acknowledged by design.
-3. Task: none -- no adapter exists yet; the adapter of the first agent
-   (DM-262) is written without blocking calls.
+3. Task: none -- the adapter of the first agent (DM-262) makes no blocking
+   call: its network is the core's async client, its signatures are
+   in-memory hashes.
 4. Trigger: an event ``connection.blocked`` in the log of any instance.
 5. Agreed fix: the adapter moves to its own container in velpay's compose
    behind the same interface (TZ 10.15).

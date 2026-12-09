@@ -1,9 +1,9 @@
 """A type of agent for the tests only, and packages of configuration.
 
-No adapter is in this build (the registry finds none), so every connection's
-type is unknown to the code that runs on a box. The paths that go through an
-adapter's declaration -- a connection's params, a channel's method, the words
-of an agent, the secrets each adapter gets -- are tested with ``AGENTS``,
+The core's paths that go through an adapter's declaration -- a connection's
+params, a channel's method, the words of an agent, the secrets each adapter
+gets -- are tested with ``AGENTS``, not with the build's adapters (DM-262 brought
+the first; its own tests are under tests/agents/),
 given to the loader and to ``create_app`` in place of the registry. It lives
 here, never in ``app/`` nor in the runtime image (DM-255, the answer to the
 gate, 10). Its adapter is a strict fake driven by a ``Script`` per connection
