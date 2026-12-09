@@ -60,14 +60,13 @@ from app.configuration.loader import ActiveProfile, ConfigError, load
 from app.database import at_head, database_url, make_engine, read_revision, script_head
 from app.feed import FeedState
 from app.feed import install as install_feed
-from app.page import PageState, now
 from app.page import router as page_router
 from app.page_view import PageHeaders, PageView, read_page
 from app.page_view import router as page_view_router
-from app.payments import PaymentsState
 from app.payments import router as payments_router
 from app.profile import Publisher, body
 from app.reconcile import Reconciler
+from app.state import PageState, now
 from primer_report import Limits, PrimerReport, Seams
 
 SERVICE = "velpay"
@@ -206,18 +205,11 @@ def create_app(
         secret=settings.invoice_key.get_secret_value().encode("utf-8"),
         active=active,
         connections=connections,
-    )
-    app.state.clock = clock
-    app.include_router(page_router)
-    app.state.payments = PaymentsState(
-        engine=engine,
-        secret=settings.invoice_key.get_secret_value().encode("utf-8"),
-        active=active,
-        connections=connections,
         public_url=settings.public_url,
         clock=clock,
         brand=brand,
     )
+    app.include_router(page_router)
     app.include_router(payments_router)
     app.state.page_view = PageView(
         brand=brand,

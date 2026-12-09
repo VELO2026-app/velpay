@@ -11,6 +11,7 @@ import {
   next,
   readInvoice,
   readPayment,
+  readTexts,
   refusalText,
   targetOrigin,
   tokenFrom,
@@ -166,11 +167,40 @@ async function start() {
   }
 }
 
-async function main() {
+// Never a blank page (DM-277): with the texts, their failure in the
+// notice; without them, the neutral text index.html holds, at once.
+function fail() {
+  show("choose", false);
+  show("wait", false);
+  if (texts !== null) {
+    say(texts.failure, "failure");
+    return;
+  }
+  const fallback = element("fallback");
+  fallback.hidden = false;
+  fallback.classList.add("now");
+}
+
+async function loadTexts() {
   const query = new URLSearchParams({ lang: lang ?? "" });
   const response = await fetch(`/v1/page/texts?${query}`, { credentials: "omit", cache: "no-store" });
-  const found = await response.json();
+  let body = null;
+  try {
+    body = await response.json();
+  } catch {
+    body = null; // a body not JSON: not the page's form
+  }
+  return readTexts(response.status, body);
+}
+
+async function run() {
+  const found = await loadTexts();
+  if (found === null) {
+    fail();
+    return;
+  }
   texts = found.texts;
+  element("fallback").hidden = true;
   document.documentElement.lang = found.lang;
   document.title = texts.title;
   element("title").textContent = texts.title;
@@ -183,6 +213,14 @@ async function main() {
     signal(closeSignal(state.invoice.key));
   });
   await start();
+}
+
+async function main() {
+  try {
+    await run();
+  } catch {
+    fail(); // the network, or any step of the page
+  }
 }
 
 main();

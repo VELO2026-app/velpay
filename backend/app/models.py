@@ -69,6 +69,10 @@ bound of an invoice's ``exp`` after its ``iat`` (contract 2.2) and the term of
 keeping (TZ 15.2); the migration writes the same number in its CHECK and its
 triggers."""
 
+BIGINT_MAX: Final = 2**63 - 1
+"""The largest number a ``bigint`` column holds: the bound of an amount
+(``app.pricing``, ``app.invoices``) and of a number of the feed (``app.feed``)."""
+
 INVOICE_STATUSES: Final = ("open", "paid", "expired", "refused")
 PAYMENT_STATUSES: Final = (
     "created",

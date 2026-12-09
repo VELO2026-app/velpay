@@ -46,6 +46,10 @@ EXPOSE 8000
 # One process, said, not left to uvicorn's default: --workers would otherwise
 # come from WEB_CONCURRENCY. The state of the agents' connections lives in this
 # process's memory (app/agents/boundary.py); two processes would see two.
+# No headers of a proxy, said too: uvicorn's default is on, trusting the
+# addresses of FORWARDED_ALLOW_IPS. velpay reads no client address and no
+# scheme of a request; the wall of the feed reads X-Real-IP and
+# X-Forwarded-For raw, itself (app/feed.py, DM-270; DM-277).
 CMD ["uvicorn", "--factory", "app.main:create_app", \
      "--host", "0.0.0.0", "--port", "8000", "--workers", "1", \
-     "--log-config", "logging.json", "--proxy-headers"]
+     "--log-config", "logging.json", "--no-proxy-headers"]

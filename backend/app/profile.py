@@ -42,9 +42,9 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.agents.registry import Known
 from app.configuration.loader import ActiveProfile
-from app.feed import woken_within
 from app.ledger import append_fact
 from app.pricing import channel_limits, profile_limits
+from app.waiting import woken_within
 
 logger = logging.getLogger(__name__)
 

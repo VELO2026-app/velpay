@@ -19,43 +19,20 @@ signed came.
 """
 
 import json
-from dataclasses import dataclass
-from datetime import UTC, datetime
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
-from sqlalchemy.ext.asyncio import AsyncEngine
 
-from app.agents.boundary import Connections
-from app.configuration.loader import ActiveProfile
 from app.invoices import Outcome, RefusalError, accept
 from app.iso4217 import minor_units
+from app.state import PageState, refused
 
 router = APIRouter()
 
 
-@dataclass(frozen=True)
-class PageState:
-    """What the endpoint reads, set on ``app.state.page`` by ``create_app``."""
-
-    engine: AsyncEngine
-    secret: bytes
-    active: ActiveProfile
-    connections: Connections
-
-
-def now() -> datetime:
-    """The moment of a request, UTC."""
-    return datetime.now(UTC)
-
-
-def _refused(code: str) -> JSONResponse:
-    return JSONResponse({"code": code}, status_code=422)
-
-
 def _answer(outcome: Outcome) -> JSONResponse:
     if outcome.code is not None:
-        return _refused(outcome.code)
+        return refused(outcome.code)
     invoice = outcome.invoice
     unit = minor_units(invoice.currency)
     if unit is None:
@@ -88,9 +65,9 @@ async def page_invoice(request: Request) -> JSONResponse:
     try:
         body: object = json.loads(await request.body())
     except ValueError:
-        return _refused("bad_signature")
+        return refused("bad_signature")
     if not isinstance(body, dict) or set(body) != {"token"}:
-        return _refused("bad_signature")
+        return refused("bad_signature")
     connections = state.connections.available()
     try:
         async with state.engine.begin() as conn:
@@ -100,8 +77,8 @@ async def page_invoice(request: Request) -> JSONResponse:
                 state.secret,
                 state.active.profile,
                 connections,
-                request.app.state.clock(),
+                state.clock(),
             )
     except RefusalError as refusal:
-        return _refused(refusal.code)
+        return refused(refusal.code)
     return _answer(outcome)

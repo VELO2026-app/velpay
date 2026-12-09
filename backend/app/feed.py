@@ -46,7 +46,6 @@ logged nor answered.
 
 import asyncio
 import hmac
-import json
 import logging
 import re
 from collections.abc import Awaitable, Callable, Mapping
@@ -62,7 +61,10 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from app import strict_json
 from app.database import read_revision
+from app.models import BIGINT_MAX
+from app.waiting import woken_within
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +73,6 @@ CHANNEL = "velpay_facts"
 
 LIMIT = (1, 100)
 WAIT = (0, 30)
-BIGINT_MAX = 2**63 - 1
 WHOLE = re.compile(r"(?:0|[1-9][0-9]*)\Z")
 
 _FEED = text("SELECT acked_up_to, issued_up_to FROM feed FOR UPDATE")
@@ -168,16 +169,6 @@ class _Listening(Protocol):
     async def remove_listener(
         self, channel: str, callback: Callable[[object, int, str, str], None]
     ) -> None: ...
-
-
-async def woken_within(event: asyncio.Event, seconds: float) -> bool:
-    """Whether ``event`` is set within ``seconds``: waiting out the time is
-    an answer, not an error."""
-    waiter = asyncio.ensure_future(event.wait())
-    done, _ = await asyncio.wait({waiter}, timeout=seconds)
-    if not done:
-        waiter.cancel()
-    return bool(done)
 
 
 def _state(request: Request) -> FeedState:
@@ -296,19 +287,10 @@ async def read_facts(request: Request, state: Guarded) -> JSONResponse:
     return JSONResponse(found)
 
 
-def _no_twice(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    found: dict[str, object] = {}
-    for key, value in pairs:
-        if key in found:
-            raise ValueError(f"{key} twice")
-        found[key] = value
-    return found
-
-
 def _up_to(raw: bytes) -> int:
     try:
-        document: object = json.loads(raw, object_pairs_hook=_no_twice)
-    except ValueError:  # not JSON, not UTF-8, or a key twice
+        document: object = strict_json.loads(raw)
+    except ValueError:  # not JSON, not UTF-8, a key twice, a constant
         raise bad_request() from None
     if not isinstance(document, dict) or set(document) != {"up_to"}:
         raise bad_request()

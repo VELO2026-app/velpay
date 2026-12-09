@@ -10,7 +10,11 @@ as a whole.
   and two ``meta`` the page reads instead of an inline script: the origin of
   the product's frontend (``VELPAY_PRODUCT_ORIGIN``, the only one it signals
   to) and the hosts of the agents of the available connections (the only
-  ones an action may lead to);
+  ones an action may lead to); and the neutral text of a failure
+  (``NEUTRAL["failure"]`` of ``app.brand``, set in at the start), shown when
+  the texts never came or ``page.js`` never ran -- by ``page.css`` after a
+  delay, by ``page.js`` at once on a failure; ``page.js`` hides it when the
+  texts came (DM-277: the page is never blank);
 * ``GET /page.css``, ``/logic.js``, ``/page.js`` -- the files;
 * ``GET /v1/page/texts?lang=<tag>`` -- ``{"lang", "texts", "logo"}``: the
   texts of the language the server chose (``app.brand``, contract 8.2) and
@@ -46,7 +50,7 @@ from fastapi.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.agents.boundary import Connections
-from app.brand import Brand
+from app.brand import NEUTRAL, Brand
 
 STATIC: Final = Path(__file__).parent / "page_static"
 
@@ -73,6 +77,7 @@ language, as a tag the Brand does not have."""
 
 ORIGIN_MARK: Final = "__VELPAY_PRODUCT_ORIGIN__"
 HOSTS_MARK: Final = "__VELPAY_AGENT_HOSTS__"
+FAILURE_MARK: Final = "__VELPAY_FAILURE__"
 
 router = APIRouter()
 
@@ -89,12 +94,15 @@ class PageView:
 
 
 def read_page() -> tuple[str, dict[str, bytes]]:
-    """``index.html`` with its two marks and the page's files, read once at
-    the start: a file missing stops the start, not a request."""
+    """``index.html`` with its two marks of a request and the page's files,
+    read once at the start: a file missing stops the start, not a request.
+    The mark of the failure's text is set in here, once: the neutral text is
+    the same for every request."""
     index = (STATIC / "index.html").read_text(encoding="utf-8")
-    for mark in (ORIGIN_MARK, HOSTS_MARK):
+    for mark in (ORIGIN_MARK, HOSTS_MARK, FAILURE_MARK):
         if index.count(mark) != 1:
             raise RuntimeError(f"index.html holds {mark} not once")
+    index = index.replace(FAILURE_MARK, html.escape(NEUTRAL["failure"], quote=True))
     files = {path: (STATIC / name).read_bytes() for path, (name, _) in FILES.items()}
     return index, files
 

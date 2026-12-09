@@ -99,6 +99,29 @@ function isCount(value) {
   return Number.isSafeInteger(value) && value >= 0;
 }
 
+// The texts page.js writes whatever the screen: each must be there, a
+// string not empty. The texts of a kind and of a code are checked where
+// they are used (readInvoice, refusalText).
+const TEXTS = ["title", "choose", "total", "fee", "pay", "wait", "close", "failure"];
+
+// The answer of GET /v1/page/texts: {lang, texts, logo}, or null when it
+// is not of that form -- a status not 200, a body not JSON or not the
+// page's. Null means no text of the Brand: the page shows the neutral
+// text of a failure index.html holds (DM-277).
+export function readTexts(status, body) {
+  if (status !== 200 || body === null || typeof body !== "object") {
+    return null;
+  }
+  const texts = body.texts;
+  const sound =
+    isText(body.lang) &&
+    typeof body.logo === "boolean" &&
+    texts !== null &&
+    typeof texts === "object" &&
+    TEXTS.every((name) => isText(texts[name]));
+  return sound ? { lang: body.lang, texts, logo: body.logo } : null;
+}
+
 function refusal(body) {
   if (body !== null && typeof body === "object" && typeof body.code === "string" && CODE.test(body.code)) {
     return { screen: "refused", code: body.code };

@@ -36,7 +36,6 @@ import base64
 import binascii
 import hashlib
 import hmac
-import json
 import re
 from collections.abc import Collection
 from dataclasses import dataclass
@@ -45,11 +44,12 @@ from datetime import datetime
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from app import strict_json
 from app.configuration.models import Profile
 from app.iso4217 import is_money
 from app.ledger import append_fact, create_invoice, transition
-from app.models import THREE_YEARS_S
-from app.pricing import BIGINT_MAX, Quote, quotes
+from app.models import BIGINT_MAX, THREE_YEARS_S
+from app.pricing import Quote, quotes
 
 IAT_SKEW_S = 60
 """How far in the future ``iat`` may be: the clocks of the instance and of
@@ -93,19 +93,6 @@ def _decode(part: str) -> bytes:
         raise RefusalError("bad_signature") from None
 
 
-def _no_twice(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    found: dict[str, object] = {}
-    for key, value in pairs:
-        if key in found:
-            raise RefusalError("bad_invoice")
-        found[key] = value
-    return found
-
-
-def _no_constant(name: str) -> object:
-    raise RefusalError("bad_invoice")
-
-
 def _whole(value: object, low: int, high: int) -> int:
     """A JSON integer within ``[low, high]`` -- not a bool, not a float."""
     if type(value) is not int or not low <= value <= high:
@@ -139,11 +126,7 @@ def verify(token: object, secret: bytes, now: int) -> Invoice:
         raise RefusalError("bad_signature")
 
     try:
-        document: object = json.loads(
-            _decode(payload).decode("utf-8"),
-            object_pairs_hook=_no_twice,
-            parse_constant=_no_constant,
-        )
+        document: object = strict_json.loads(_decode(payload).decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         raise RefusalError("bad_invoice") from None
     if not isinstance(document, dict) or set(document) != set(FIELDS):

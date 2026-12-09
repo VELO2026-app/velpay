@@ -32,9 +32,7 @@ from fractions import Fraction
 
 from app.configuration.models import Channel, Fee, Profile
 from app.iso4217 import is_money
-
-BIGINT_MAX = 2**63 - 1
-"""The largest amount the database holds (``bigint``)."""
+from app.models import BIGINT_MAX
 
 
 class ConversionError(Exception):

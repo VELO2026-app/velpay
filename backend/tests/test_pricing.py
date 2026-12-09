@@ -8,8 +8,8 @@ the functions under test (par0 9).
 import pytest
 
 from app.configuration.models import Channel, Fee, Limits, Profile
+from app.models import BIGINT_MAX
 from app.pricing import (
-    BIGINT_MAX,
     ConversionError,
     channel_limits,
     charge,

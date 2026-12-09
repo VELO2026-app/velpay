@@ -39,7 +39,6 @@ anything is copied (``data-missing``, pridem/steps/services.py), and git
 keeps no empty directory: what comes is a directory with files in it.
 """
 
-import json
 import re
 import unicodedata
 import xml.parsers.expat
@@ -48,6 +47,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final, get_args
 
+from app import strict_json
 from app.configuration.models import Kind
 
 SKIN: Final = "skin.json"
@@ -206,15 +206,6 @@ PAIRS: Final = (
 # -- the parts ---------------------------------------------------------------
 
 
-def _no_twice(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    found: dict[str, object] = {}
-    for key, value in pairs:
-        if key in found:
-            raise ValueError(f"the key {key!r} twice")
-        found[key] = value
-    return found
-
-
 def _json(path: Path, where: str, problems: list[str]) -> object:
     try:
         raw = path.read_bytes().decode("utf-8")
@@ -222,7 +213,7 @@ def _json(path: Path, where: str, problems: list[str]) -> object:
         problems.append(f"{where}: not UTF-8")
         return None
     try:
-        return json.loads(raw, object_pairs_hook=_no_twice)
+        return strict_json.loads(raw)
     except ValueError as error:
         problems.append(f"{where}: not JSON of one object: {error}")
         return None

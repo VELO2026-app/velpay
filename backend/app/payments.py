@@ -22,7 +22,8 @@ Two transactions and the agent's call between them, never under a lock:
    once finds it;
 2. ``create_payment`` through the boundary -- the item's name is the
    Brand's ``item_name`` in the invoice's language (TZ 13.12, DM-262);
-3. the invoice, then the payment, held: still ``created`` -- ``pending``,
+3. at the moment the boundary answered (or failed), the invoice, then the
+   payment, held: still ``created`` -- ``pending``,
    or ``failed`` with ``invoice.attempt_failed agent_unavailable`` when the
    call failed; no longer ``created`` (the agent's callback came first) --
    nothing.
@@ -52,24 +53,20 @@ itself, and whatever of the payer it carries, is never stored nor logged.
 import hashlib
 import json
 import logging
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
-from datetime import datetime
+from collections.abc import Mapping
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import JsonValue
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import AsyncEngine
 
-from app.agents.boundary import NOT_TAKEN, ConnectionFailedError, Connections
+from app.agents.boundary import NOT_TAKEN, ConnectionFailedError
 from app.agents.interface import CallbackRefused, PaymentRequest, RawReply, RawRequest
-from app.brand import Brand
-from app.configuration.loader import ActiveProfile
 from app.invoices import RefusalError, accept
 from app.ledger import append_fact, create_payment, transition
 from app.settle import settle
+from app.state import PageState, refused
 
 logger = logging.getLogger(__name__)
 
@@ -78,26 +75,6 @@ router = APIRouter()
 _INVOICE_ID = text("SELECT id FROM invoices WHERE key = :key")
 _HOLD_INVOICE = text("SELECT key FROM invoices WHERE id = :id FOR UPDATE")
 _HOLD_PAYMENT = text("SELECT status FROM payments WHERE id = :id FOR UPDATE")
-
-
-@dataclass(frozen=True)
-class PaymentsState:
-    """What the endpoints read, set on ``app.state.payments``."""
-
-    engine: AsyncEngine
-    secret: bytes
-    active: ActiveProfile
-    connections: Connections
-    public_url: str
-    clock: Callable[[], datetime]
-    brand: Brand
-
-    def lifetime_s(self, connection: str) -> int:
-        return self.active.connections[connection].attempt.lifetime_s
-
-
-def _refused(code: str) -> JSONResponse:
-    return JSONResponse({"code": code}, status_code=422)
 
 
 def _action(
@@ -113,17 +90,17 @@ def _action(
 
 @router.post("/v1/page/payment")
 async def page_payment(request: Request) -> JSONResponse:
-    state: PaymentsState = request.app.state.payments
+    state: PageState = request.app.state.page
     try:
         body: object = json.loads(await request.body())
     except ValueError:
-        return _refused("bad_signature")
+        return refused("bad_signature")
     if (
         not isinstance(body, dict)
         or set(body) != {"token", "channel"}
         or not isinstance(body["channel"], str)
     ):
-        return _refused("bad_signature")
+        return refused("bad_signature")
     at = state.clock()
     available = state.connections.available()
     try:
@@ -132,10 +109,10 @@ async def page_payment(request: Request) -> JSONResponse:
                 conn, body["token"], state.secret, state.active.profile, available, at
             )
             if outcome.code is not None:
-                return _refused(outcome.code)
+                return refused(outcome.code)
             chosen = [q for q in outcome.channels if q.channel.id == body["channel"]]
             if not chosen:
-                return _refused("no_method")
+                return refused("no_method")
             quote = chosen[0]
             invoice_id = (
                 await conn.execute(_INVOICE_ID, {"key": outcome.invoice.key})
@@ -151,7 +128,7 @@ async def page_payment(request: Request) -> JSONResponse:
                 at=at,
             )
     except RefusalError as refusal:
-        return _refused(refusal.code)
+        return refused(refusal.code)
 
     ident = quote.channel.connection
     payment_request = PaymentRequest(
@@ -168,6 +145,10 @@ async def page_payment(request: Request) -> JSONResponse:
         action = await state.connections.create_payment(ident, payment_request)
     except ConnectionFailedError:
         action = None
+    # The moment of the agent's answer, or of its failure -- the call may take
+    # up to its timeout: the transition and its fact happened now, not at
+    # ``at`` before the call (DM-277).
+    done = state.clock()
 
     async with state.engine.begin() as conn:
         key = (await conn.execute(_HOLD_INVOICE, {"id": invoice_id})).scalar_one()
@@ -175,7 +156,7 @@ async def page_payment(request: Request) -> JSONResponse:
         if status == "created":
             after = "pending" if action is not None else "failed"
             await transition(
-                conn, "payment", payment_id, invoice_id, "created", after, at
+                conn, "payment", payment_id, invoice_id, "created", after, done
             )
             if action is None:
                 await append_fact(
@@ -183,10 +164,10 @@ async def page_payment(request: Request) -> JSONResponse:
                     "invoice.attempt_failed",
                     key,
                     {"code": "agent_unavailable"},
-                    at,
+                    done,
                 )
     if action is None:
-        return _refused("agent_unavailable")
+        return refused("agent_unavailable")
     return _action(str(payment_id), action.kind, action.params, action.url)
 
 
@@ -223,7 +204,7 @@ def _reply(reply: RawReply) -> Response:
 
 @router.post("/v1/callback/{connection}")
 async def callback(connection: str, request: Request) -> Response:
-    state: PaymentsState = request.app.state.payments
+    state: PageState = request.app.state.page
     body = await request.body()
     raw = RawRequest(headers=_headers(request), body=body)
     try:

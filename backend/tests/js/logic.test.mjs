@@ -17,6 +17,7 @@ import {
   openExternalSignal,
   readInvoice,
   readPayment,
+  readTexts,
   refusalText,
   targetOrigin,
   tokenFrom,
@@ -341,4 +342,52 @@ describe("the signals of the window", () => {
       url: "https://pay.fake-agent.example/p",
     });
   });
+});
+
+// -- the texts (DM-277) --------------------------------------------------------
+
+describe("readTexts", () => {
+  const texts = {
+    title: "Payment",
+    choose: "Choose",
+    total: "Total",
+    fee: "Fee",
+    pay: "Pay",
+    wait: "Waiting",
+    close: "Close",
+    failure: "Something went wrong.",
+  };
+
+  test("the answer of the page's form is taken as it is", () => {
+    assert.deepEqual(readTexts(200, { lang: "uk", texts, logo: true }), {
+      lang: "uk",
+      texts,
+      logo: true,
+    });
+  });
+
+  const wrong = {
+    "a status not 200": [503, { lang: "en", texts, logo: false }],
+    "a status of 2xx other than 200": [204, { lang: "en", texts, logo: false }],
+    "no body (not JSON)": [200, null],
+    "a body not an object": [200, "texts"],
+    "no lang": [200, { texts, logo: false }],
+    "an empty lang": [200, { lang: "", texts, logo: false }],
+    "a logo not a boolean": [200, { lang: "en", texts, logo: "no" }],
+    "no texts": [200, { lang: "en", logo: false }],
+    "texts not an object": [200, { lang: "en", texts: "x", logo: false }],
+  };
+  for (const [name, [status, body]] of Object.entries(wrong)) {
+    test(`${name} is null`, () => {
+      assert.equal(readTexts(status, body), null);
+    });
+  }
+
+  for (const name of Object.keys(texts)) {
+    test(`a text "${name}" missing or empty is null`, () => {
+      const { [name]: _, ...lacking } = texts;
+      assert.equal(readTexts(200, { lang: "en", texts: lacking, logo: false }), null);
+      assert.equal(readTexts(200, { lang: "en", texts: { ...texts, [name]: "" }, logo: false }), null);
+    });
+  }
 });
