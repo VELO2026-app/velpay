@@ -192,7 +192,15 @@ def create_app(
         await client.aclose()
         await engine.dispose()
 
-    app = FastAPI(title=SERVICE, lifespan=lifespan)
+    # No /openapi.json, /docs, /redoc: the route of pay leads into velpay
+    # whole, and the schema would name the feed it keeps inside (DM-270).
+    app = FastAPI(
+        title=SERVICE,
+        lifespan=lifespan,
+        openapi_url=None,
+        docs_url=None,
+        redoc_url=None,
+    )
     app.state.page = PageState(
         engine=engine,
         secret=settings.invoice_key.get_secret_value().encode("utf-8"),

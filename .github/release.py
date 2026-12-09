@@ -7,7 +7,9 @@ files and answers, so every judgement is tested without a network.
 
     python .github/release.py choose <version> <tags-file>
         the tag vX.Y.Z of a version X.Y.Z: of its form, not a tag yet, after
-        the last tag vX.Y.Z of the repository (the tags one per line)
+        the last tag vX.Y.Z of the repository (the tags one per line); and
+        every pyproject.toml git tracks carries the version 0.0.0 -- the
+        release is the tag, nothing else names one (DM-270)
     python .github/release.py ci-green <runs.json>
         the newest run (by run_number) of ci.yml on the commit -- the answer
         of GET actions/workflows/ci.yml/runs?head_sha=<sha>&event=push --
@@ -28,6 +30,14 @@ files and answers, so every judgement is tested without a network.
     python .github/release.py --selftest
         every planted case answers as it must
 
+The version of a package is never a release's: velpay is no published
+package, its release is the tag and /health has it from PRIMER_RELEASE. So a
+``[project]`` of a ``pyproject.toml`` carries ``version = "0.0.0"`` and no
+other, and ``choose`` refuses a repository where one does not -- the class
+"a version that disagrees with the tag" closed by having none to disagree
+(DM-270). The files are the ones ``git ls-files`` names; a repository with
+none (velpay-config) has nothing to refuse.
+
 A tag made by the button with the job's token starts no workflow (GitHub:
 events made with GITHUB_TOKEN create no workflow run but workflow_dispatch
 and repository_dispatch): tag.yml sees only tags made otherwise.
@@ -35,7 +45,10 @@ and repository_dispatch): tag.yml sees only tags made otherwise.
 
 import json
 import re
+import shutil
+import subprocess
 import sys
+import tomllib
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Final
@@ -44,6 +57,8 @@ VERSION: Final = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 TAG: Final = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
 SHA: Final = re.compile(r"[0-9a-f]{40}")
 BOT: Final = "github-actions[bot]"
+UNRELEASED: Final = "0.0.0"
+"""The one version a ``pyproject.toml`` carries: no release's (DM-270)."""
 
 KNOWN_MANUAL: Final[Mapping[str, Mapping[str, str]]] = {
     "velpay": {"v0.1.0": "8c7d68c5fcb37829f615895108064708da266c26"},
@@ -77,6 +92,43 @@ def choose(version: str, tags: list[str]) -> str:
         if _parts(tag) <= _parts(last):
             raise RefusalError(f"{tag} is not after {last}")
     return tag
+
+
+def package_versions(found: Mapping[str, str]) -> None:
+    """Every ``pyproject.toml`` (its path -> its text) with a ``[project]``
+    carries the version ``UNRELEASED``; ``RefusalError`` names each that
+    does not -- another version, a dynamic one, none, or not TOML."""
+    wrong: list[str] = []
+    for path, text in sorted(found.items()):
+        try:
+            project = tomllib.loads(text).get("project")
+        except tomllib.TOMLDecodeError as error:
+            wrong.append(f"{path} is not TOML ({error})")
+            continue
+        if project is None:
+            continue
+        version = project.get("version") if isinstance(project, dict) else None
+        if version != UNRELEASED:
+            wrong.append(f"{path} carries the version {version!r}, not {UNRELEASED}")
+    if wrong:
+        raise RefusalError(
+            "the release is the tag, a package names no version: " + "; ".join(wrong)
+        )
+
+
+def tracked_pyprojects() -> dict[str, str]:
+    """Every ``pyproject.toml`` git tracks in the repository here, by path."""
+    git = shutil.which("git")
+    if git is None:
+        raise RefusalError("no git to name the files of the repository")
+    listed = subprocess.run(  # noqa: S603 -- git found by which, fixed arguments
+        [git, "ls-files", "-z", "--", ":(glob)**/pyproject.toml"],
+        capture_output=True,
+        check=True,
+        text=True,
+    ).stdout
+    names = [name for name in listed.split("\0") if name]
+    return {name: Path(name).read_text(encoding="utf-8") for name in names}
 
 
 def ci_green(answer: object) -> str:
@@ -205,6 +257,29 @@ _CHOOSE: Final[list[tuple[str, str, list[str], str | None]]] = [
         ["v0.4.0", "v0.2.0"],
         None,
     ),
+]
+
+_PROJECT = '[project]\nname = "p"\nversion = "{}"\n'
+_VERSIONS: Final[list[tuple[str, dict[str, str], bool]]] = [
+    ("the version 0.0.0", {"backend/pyproject.toml": _PROJECT.format("0.0.0")}, True),
+    ("no pyproject.toml", {}, True),
+    ("a pyproject.toml of tools alone", {"pyproject.toml": "[tool.x]\na = 1\n"}, True),
+    ("a version of a release", {"pyproject.toml": _PROJECT.format("0.3.0")}, False),
+    (
+        "one of two not 0.0.0",
+        {
+            "a/pyproject.toml": _PROJECT.format("0.0.0"),
+            "b/pyproject.toml": _PROJECT.format("1.0.0"),
+        },
+        False,
+    ),
+    (
+        "a dynamic version",
+        {"pyproject.toml": '[project]\nname = "p"\ndynamic = ["version"]\n'},
+        False,
+    ),
+    ("no version", {"pyproject.toml": '[project]\nname = "p"\n'}, False),
+    ("not TOML", {"pyproject.toml": "[project\n"}, False),
 ]
 
 _CI: Final[list[tuple[str, object, bool]]] = [
@@ -340,6 +415,11 @@ def selftest() -> int:
         if (said if ok else None) != expected:
             wrong.append(f"choose: {name}: {said}")
         print(f"selftest: choose: {name!r} -> {said}")
+    for name, found, passes in _VERSIONS:
+        ok, said = _answers(lambda f=found: package_versions(f))
+        if ok != passes:
+            wrong.append(f"choose: versions: {name}: {said}")
+        print(f"selftest: choose: versions: {name!r} -> {said if not ok else 'passes'}")
     for name, answer, green in _CI:
         ok, said = _answers(lambda a=answer: ci_green(a))
         if ok != green:
@@ -370,6 +450,7 @@ def main(argv: list[str]) -> int:
     try:
         match argv:
             case ["choose", version, tags]:
+                package_versions(tracked_pyprojects())
                 print(choose(version, Path(tags).read_text(encoding="utf-8").split()))
             case ["ci-green", runs]:
                 print(ci_green(_read_json(runs)))

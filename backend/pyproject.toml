@@ -8,7 +8,10 @@
 
 [project]
 name = "velpay-backend"
-version = "0.1.0"
+# Not a release's version: velpay is no published package -- its release is
+# the tag vX.Y.Z of the button, and /health has it from PRIMER_RELEASE. The
+# button's choose refuses any other value here (.github/release.py, DM-270).
+version = "0.0.0"
 description = "velpay -- the backend of the top-up service"
 requires-python = "==3.12.*"
 

@@ -15,7 +15,25 @@
   feed's row is taken ``FOR UPDATE``: two at once are one after the other.
 * ``GET /v1/profile`` -- ``app.profile.body``.
 
-Every request is checked by one dependency, in this order (contract 4.6):
+Inside only (contract 4.1, DM-270). The route of the domain ``pay`` leads
+into velpay whole, so velpay keeps the feed and the profile from outside
+itself: a request to ``/v1/facts``, ``/v1/profile`` or below either that
+came through the machine's proxy is answered as a path that does not exist
+-- ``404 {"detail": "Not Found"}``, the router's own answer -- before the
+router (no ``405`` with ``Allow``, no ``307`` to the path without ``/``),
+before the key (not read) and before readiness; logged as ``feed.outside``
+with the method and the path alone. Through the proxy means a header
+``X-Real-IP`` or ``X-Forwarded-For``, of any value, empty too: nginx of the
+machine sets both to ``$remote_addr`` on every location it proxies
+(primer v0.1.21, ``pridem/stacks/routes.py``, ``_proxied``) and is the
+outermost proxy, so a client can neither drop them nor send its own; the
+product asks ``VELPAY_URL`` -- ``http://<entry>-app:8000`` on the network
+``pridem`` (``pridem/stacks/env.py``, ``address``) -- past nginx, and sends
+neither (contract 4.1). The address of the peer tells nothing: nginx and
+the product are both on that network.
+
+Every request inside is checked by one dependency, in this order (contract
+4.6):
 the key -- exactly one ``Authorization: Bearer <VELPAY_API_KEY>``, compared
 in constant time; anything else ``401`` with ``WWW-Authenticate: Bearer`` and
 no body, nothing read; then readiness -- the database's revision is the head
@@ -34,7 +52,7 @@ import re
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Annotated, Protocol, cast
+from typing import Annotated, Final, Protocol, cast
 
 from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.responses import JSONResponse, Response
@@ -42,6 +60,7 @@ from pydantic import JsonValue
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.database import read_revision
 
@@ -62,6 +81,49 @@ _FACTS = text(
 )
 _ISSUE = text("UPDATE feed SET issued_up_to = :seq WHERE issued_up_to < :seq")
 _ACK = text("UPDATE feed SET acked_up_to = :seq")
+
+FEED_PATHS: Final = ("/v1/facts", "/v1/profile")
+"""The paths kept inside, each with everything below it."""
+
+PROXY_HEADERS: Final = frozenset({b"x-real-ip", b"x-forwarded-for"})
+"""What the machine's proxy sets on every request it passes (lowercase, as
+ASGI gives header names)."""
+
+
+def feed_path(path: str) -> bool:
+    """``path`` is the feed's or the profile's, or below one of them."""
+    return any(path == each or path.startswith(f"{each}/") for each in FEED_PATHS)
+
+
+def through_proxy(headers: list[tuple[bytes, bytes]]) -> bool:
+    """A header of the machine's proxy is there, whatever its value."""
+    return any(name in PROXY_HEADERS for name, _ in headers)
+
+
+class Inside:
+    """The feed and the profile answer inside only: from outside, a path
+    that does not exist -- before the router, the key and readiness."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if (
+            scope["type"] == "http"
+            and feed_path(scope["path"])
+            and through_proxy(scope["headers"])
+        ):
+            logger.warning(
+                "a request to the feed came from outside",
+                extra={
+                    "event": "feed.outside",
+                    "ctx": {"method": scope["method"], "path": scope["path"]},
+                },
+            )
+            not_found = JSONResponse({"detail": "Not Found"}, status_code=404)
+            await not_found(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
 
 
 @dataclass(frozen=True)
@@ -290,7 +352,9 @@ async def _refused(_: Request, refusal: Exception) -> Response:
 
 
 def install(app: FastAPI, state: FeedState) -> None:
-    """Mount ``/v1`` of the feed and the profile on ``app``."""
+    """Mount ``/v1`` of the feed and the profile on ``app``, kept inside
+    (``Inside``)."""
     app.state.feed = state
     app.add_exception_handler(RefusalError, _refused)
     app.include_router(router)
+    app.add_middleware(Inside)
