@@ -31,8 +31,10 @@ from tests.test_reconcile_fair import World, payments, status_of, verdict
 @pytest.fixture
 def world(tmp_path: Path, migrated_db: str) -> Iterator[World]:
     """One reconciler over ``c1`` (``health.failures`` 3), as in the fair
-    walk's tests."""
-    made = World(tmp_path / "set", migrated_db)
+    walk's tests. Changed by DM-282: the orders live two hours at the agent
+    -- every test here is within their term, where an odd order is left as
+    it is (``tests/test_odd_expiry.py`` is past it)."""
+    made = World(tmp_path / "set", migrated_db, lifetime_s=7200)
     yield made
     asyncio.run(made.client.aclose())
     asyncio.run(made.engine.dispose())

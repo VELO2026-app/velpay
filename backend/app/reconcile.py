@@ -25,9 +25,12 @@ does not hold the first places for ever. A step that finds fewer than
 An answer of one order not of the agent's form (``OrderOdd``, DM-281) is
 not an error of the connection: the step collects them, asks the
 connection's ``probe`` once for all of them (``odd_is_the_order``) and, if
-the agent answers as itself, logs each order (``reconcile.order_odd``, at
-most once in ``ODD_LOG_S``) and leaves it as it is; if not, the format
-changed, and the boundary counted it.
+the agent answers as itself, settles each as ``OrderOdd`` -- an order past
+its term at the agent ends as an ``Unknown`` one does
+(``reconcile.order_odd_expired``, DM-282), one still within it is left and
+logged (``reconcile.order_odd``, at most once in ``ODD_LOG_S``); if not, the
+format changed, and the boundary counted it. An ended order is no longer
+asked: it is neither ``created`` nor ``pending``.
 
 A failure is one item's (DM-278): of one payment or one invoice, it is
 logged (``reconcile.failed``, the kind of the error and the item) and the
@@ -177,10 +180,13 @@ class Reconciler:
 
     async def _odd(self, connection: str, orders: list[uuid.UUID]) -> None:
         """The odd answers of one connection in this step: one ``probe``
-        (``odd_is_the_order``). The agent answers as itself -- each order is
-        logged (``reconcile.order_odd``), at most once in ``ODD_LOG_S``, and
-        left as it is; it does not -- the boundary counted it, nothing of the
-        orders is logged here."""
+        (``odd_is_the_order``). The agent answers as itself -- the odd answers
+        are of their orders: each goes to ``settle`` as ``OrderOdd`` (DM-282);
+        past its term at the agent it ends (``reconcile.order_odd_expired``),
+        before it is left as it is and logged (``reconcile.order_odd``) at most
+        once in ``ODD_LOG_S``. The probe is not in form -- the agent changed
+        its format, the boundary counted it; nothing of the orders is touched
+        or logged here: an odd answer then says nothing of its order."""
         try:
             if not await self._connections.odd_is_the_order(connection):
                 return
@@ -188,7 +194,30 @@ class Reconciler:
             _failed(error)
             return
         now = time.monotonic()
+        lifetime = self._active.connections[connection].attempt.lifetime_s
         for payment_id in orders:
+            try:
+                async with self._engine.begin() as conn:
+                    outcome = await settle(
+                        conn,
+                        payment_id,
+                        OrderOdd(payment_id=payment_id),
+                        connection,
+                        lifetime,
+                        self._clock(),
+                    )
+            except Exception as error:  # one payment's failure: the next goes on
+                _failed(error, "payment", payment_id)
+                continue
+            ctx = {"connection": connection, "payment": str(payment_id)}
+            if outcome == "applied":
+                self._odd_logged.pop(payment_id, None)
+                logger.warning(
+                    "payment %s, odd at the agent, expired with its term",
+                    payment_id,
+                    extra={"event": "reconcile.order_odd_expired", "ctx": ctx},
+                )
+                continue
             last = self._odd_logged.get(payment_id)
             if last is not None and now - last < ODD_LOG_S:
                 continue
@@ -196,10 +225,7 @@ class Reconciler:
             logger.warning(
                 "the agent's status of payment %s is not of its form",
                 payment_id,
-                extra={
-                    "event": "reconcile.order_odd",
-                    "ctx": {"connection": connection, "payment": str(payment_id)},
-                },
+                extra={"event": "reconcile.order_odd", "ctx": ctx},
             )
 
     async def _ask(self, payment_id: uuid.UUID, connection: str) -> int | None:

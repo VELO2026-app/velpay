@@ -44,12 +44,19 @@ LATE = AT + timedelta(hours=1)
 
 
 class World:
-    """One reconciler over ``c1`` (healthy) and the disabled ``c2``."""
+    """One reconciler over ``c1`` (healthy) and the disabled ``c2``; its
+    clock is ``at`` (``LATE`` unless a test moves it). Changed by DM-282:
+    ``lifetime_s`` of the connections and ``at`` are a test's to set -- the
+    term of an order is what an odd answer is ended by."""
 
-    def __init__(self, root: Path, url: str) -> None:
+    def __init__(self, root: Path, url: str, lifetime_s: int = 900) -> None:
+        self.at = LATE
         write_set(
             root,
-            {"c1": connection(), "c2": connection(enabled=False)},
+            {
+                "c1": connection(lifetime_s=lifetime_s),
+                "c2": connection(enabled=False, lifetime_s=lifetime_s),
+            },
             {"p1": profile(channel(), channel(id="qr", kind="qr", connection="c2"))},
         )
         secrets = {"c1": {"key": f"{MARKER}-c1"}}
@@ -63,7 +70,7 @@ class World:
             on_change=lambda: None,
         )
         self.engine: AsyncEngine = make_engine(url)
-        self.reconciler = Reconciler(self.engine, connections, active, lambda: LATE)
+        self.reconciler = Reconciler(self.engine, connections, active, lambda: self.at)
 
     def step(self) -> None:
         asyncio.run(self.reconciler.step())

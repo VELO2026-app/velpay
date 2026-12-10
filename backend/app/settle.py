@@ -4,7 +4,8 @@ The agent's callback, the reconciliation and the expiry of an attempt all
 call ``settle``; nothing else moves a payment to its end or an invoice to
 ``paid``. It writes within the caller's transaction and never commits, in the
 order of locks of app/models.py: the invoice (through the payment's
-``invoice_id``) -> the payment -> the journal -> the feed.
+``invoice_id``) -> the payment -> (its action, read only) -> the journal ->
+the feed.
 
 Under the locks it decides by the outcome, the payment's status and the
 invoice's (the grid of the gate of DM-260):
@@ -17,9 +18,14 @@ invoice's (the grid of the gate of DM-260):
 * ``declined``, ``cancelled``, ``expired``, ``failed`` -- the payment to it
   with ``invoice.attempt_failed`` and its code (``CODES``).
 * ``pending`` -- a payment still ``created`` to ``pending``; else nothing.
-* ``Unknown`` (the agent has no such order) -- nothing before the attempt's
-  lifetime has passed; after it a ``pending`` payment is ``expired``
-  (``attempt_expired``), one still ``created`` ``failed`` (``agent_unavailable``).
+* ``Unknown`` (the agent has no such order) and ``OrderOdd`` (the agent's
+  answer of the order is not of its form, and its ``probe`` is: DM-281) --
+  no answer in form: nothing before the order's term at the agent has
+  passed; after it a ``pending`` payment is ``expired`` (``attempt_expired``),
+  one still ``created`` ``failed`` (``agent_unavailable``). The term is the
+  one given to the agent (DM-282): the action's ``expires_at``, or with no
+  action, ``created_at`` and the connection's ``attempt.lifetime_s`` of now
+  -- one term for one notion, as the page's live attempt (DM-281).
 
 A payment still ``created`` -- the agent answered before the page moved it
 to ``pending`` -- goes ``created -> pending -> <end>``, two journal rows in
@@ -41,7 +47,7 @@ from typing import Final, Literal
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from app.agents.interface import Unknown, Verified
+from app.agents.interface import OrderOdd, Unknown, Verified
 from app.ledger import append_fact, transition
 from app.models import allowed
 
@@ -71,12 +77,13 @@ _PAYMENT = text(
     "SELECT connection, charge, currency, status, created_at FROM payments"
     " WHERE id = :id FOR UPDATE"
 )
+_EXPIRES = text("SELECT expires_at FROM payment_actions WHERE payment_id = :id")
 
 
 async def settle(
     conn: AsyncConnection,
     payment_id: uuid.UUID,
-    outcome: Verified | Unknown,
+    outcome: Verified | Unknown | OrderOdd,
     connection: str,
     lifetime_s: int,
     at: datetime,
@@ -98,8 +105,12 @@ async def settle(
         await transition(conn, "payment", payment_id, invoice_id, status, after, at)
         status = after
 
-    if isinstance(outcome, Unknown):
-        if payment.created_at + timedelta(seconds=lifetime_s) > at:
+    if isinstance(outcome, (Unknown, OrderOdd)):
+        found = await conn.execute(_EXPIRES, {"id": payment_id})
+        expires = found.scalar_one_or_none()
+        if expires is None:
+            expires = payment.created_at + timedelta(seconds=lifetime_s)
+        if expires > at:
             return "kept"
         if status == "pending":
             await move("expired")
