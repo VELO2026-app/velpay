@@ -13,7 +13,7 @@ import hashlib
 import json
 import logging
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -351,9 +351,15 @@ def app_on(
     root: Path,
     channels: list[dict[str, object]],
     connections: dict[str, object],
+    without: Collection[str] = (),
 ) -> TestClient:
+    """``without`` -- the connections whose secrets are not given (DM-285)."""
     write_set(root, connections, {"p1": profile(*channels)})
-    secrets = {ident: {"key": f"{MARKER}-{ident}"} for ident in connections}
+    secrets = {
+        ident: {"key": f"{MARKER}-{ident}"}
+        for ident in connections
+        if ident not in without
+    }
     settings = make_settings(
         {
             **TEST_ENV,

@@ -23,8 +23,13 @@ with no network and no environment of the instance but the path):
 ``resolve`` -- the instance's part, at the start: the profile of
 ``VELPAY_PROFILE`` is in the set, and every enabled connection a channel of
 it names has its entry in ``VELPAY_CONNECTION_SECRETS`` passing its agent's
-schema of secrets. Entries of other connections are allowed and not read. Its
-fingerprint is the sha256 of the canonical JSON of the profile with the
+schema of secrets. Such a connection is offered: new payments go to it.
+Every other connection of the package whose entry is there -- switched off,
+or no longer named by the profile (TZ 10.10) -- gets an adapter too, its
+entry checked the same way: it is finishing (DM-285), it takes no new
+payment, but the callbacks and the reconciliation of the payments started on
+it go on until they end. Entries of connections not in the package are not
+read. Its fingerprint is the sha256 of the canonical JSON of the profile with the
 connections it names, the label with it: comments, the order of keys and the
 other profiles do not change it.
 
@@ -76,8 +81,21 @@ class ActiveProfile:
     connections: Mapping[str, Connection]
     """Every connection a channel of the profile names, enabled or not."""
     adapters: Mapping[str, AdapterConnection]
-    """What each enabled connection's adapter gets: its own secrets only."""
+    """What each connection's adapter gets: its own secrets only. An offered
+    connection's, and a finishing one's (DM-285)."""
+    finishing: Mapping[str, Connection]
+    """The connections of the package with an adapter that are not offered:
+    switched off, or not named by the profile (TZ 10.10, DM-285). Their
+    started payments are finished; no new one goes to them."""
+    package: frozenset[str]
+    """The identifiers of every connection of the package: what is not here
+    is gone from it."""
     fingerprint: str
+
+    def connection(self, ident: str) -> Connection:
+        """The settings of a connection of the profile or a finishing one."""
+        found = self.connections.get(ident)
+        return found if found is not None else self.finishing[ident]
 
 
 def _twice(node: object) -> list[str]:
@@ -307,12 +325,13 @@ def resolve(
     connections = {ident: config.connections[ident] for ident in sorted(named)}
     problems: list[str] = []
     adapters: dict[str, AdapterConnection] = {}
-    for ident, connection in connections.items():
-        if not connection.enabled:
-            continue
+    finishing: dict[str, Connection] = {}
+    for ident, connection in sorted(config.connections.items()):
+        offered = ident in connections and connection.enabled
         where = f"VELPAY_CONNECTION_SECRETS: {ident}"
         if ident not in secrets:
-            problems.append(f"{where}: no entry for an enabled connection")
+            if offered:
+                problems.append(f"{where}: no entry for an enabled connection")
             continue
         known = agents[connection.type]
         try:
@@ -327,6 +346,8 @@ def resolve(
             params=known.agent.params.model_validate(connection.params),
             secrets=given,
         )
+        if not offered:
+            finishing[ident] = connection
     if problems:
         raise ConfigError(problems)
     return ActiveProfile(
@@ -334,6 +355,8 @@ def resolve(
         profile=profile,
         connections=connections,
         adapters=adapters,
+        finishing=finishing,
+        package=frozenset(config.connections),
         fingerprint=fingerprint(label, profile, connections),
     )
 

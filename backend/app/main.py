@@ -162,7 +162,13 @@ def create_app(
         lambda: clock(),
     )
     connections = Connections(
-        active.connections, active.adapters, known, client, on_change=publisher.poke
+        active.connections,
+        active.adapters,
+        known,
+        client,
+        finishing=active.finishing,
+        package=active.package,
+        on_change=publisher.poke,
     )
     reconciler = Reconciler(engine, connections, active, clock)
 

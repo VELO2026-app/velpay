@@ -451,17 +451,24 @@ def test_a_label_the_package_does_not_hold_is_refused(tmp_path: Path) -> None:
 
 def test_each_adapter_gets_its_own_connection_and_secrets_only(tmp_path: Path) -> None:
     """TZ 10.4: an adapter sees the secrets of its connection, never another's
-    and never the settings; entries of other profiles' connections are not
-    read."""
+    and never the settings; entries of connections not in the package are not
+    read.
+
+    Changed by DM-285: ``c3``, a connection of the package the profile does
+    not name, with its entry, now gets an adapter -- finishing, for the
+    payments started on it (TZ 10.10); before, it was not read. ``zz``, not
+    in the package, is still not read."""
     secrets = {**SECRETS, "c3": {"key": f"{MARKER}-c3"}, "zz": {"any": 1}}
     active = resolve(read_set(_two(tmp_path), AGENTS), "p1", secrets, AGENTS)
     assert sorted(active.connections) == ["c1", "c2"]
-    assert sorted(active.adapters) == ["c1", "c2"]
+    assert sorted(active.adapters) == ["c1", "c2", "c3"]
+    assert sorted(active.finishing) == ["c3"]
     first = active.adapters["c1"]
     assert first.id == "c1"
     assert first.params.model_dump() == {"account": "acc-1"}
     assert first.secrets.model_dump() == {"key": f"{MARKER}-c1"}
     assert active.adapters["c2"].secrets.model_dump() == {"key": f"{MARKER}-c2"}
+    assert active.adapters["c3"].secrets.model_dump() == {"key": f"{MARKER}-c3"}
     assert MARKER not in repr(first)
 
 

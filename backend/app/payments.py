@@ -65,11 +65,13 @@ own call (TZ 5.7).
 domain of the page (``VELPAY_PUBLIC_URL``; the agent is outside). The
 connection's adapter checks it through the boundary; a verified one goes to
 ``app.settle.settle`` and is committed before the agent is told it is taken
-(``callback_reply``). Anything velpay does not take -- the connection off or
-unknown, a refusal (``unconfirmed`` -- no signature that holds, whatever
-the body; ``form`` -- confirmed, not of the agent's form: DM-278), a verdict
-whose amount, currency or connection is not the payment's
-(``callback.mismatch``, an error), a failure of the database or no
+(``callback_reply``). A finishing connection's callback (switched off, its
+secrets still given: DM-285) goes the same way: the switch stops new
+payments, not the end of the started ones. Anything velpay does not take --
+a connection with no adapter or unknown, a refusal (``unconfirmed`` -- no
+signature that holds, whatever the body; ``form`` -- confirmed, not of the
+agent's form: DM-278), a verdict whose amount, currency or connection is
+not the payment's (``callback.mismatch``, an error), a failure of the database or no
 connection left in the pool -- velpay answers itself ``503`` with no
 body: not taken, the agent sends it again (TZ 10.9). A verified callback of
 no payment of velpay is taken (``callback.unknown_payment``): a payment

@@ -155,10 +155,24 @@ def test_an_embedded_action_comes_back(boundary: Boundary) -> None:
     assert run(boundary.connections.create_payment("c1", REQUEST)) == embedded
 
 
-def test_a_disabled_connection_has_no_adapter(boundary: Boundary) -> None:
+def test_a_disabled_connection_has_no_adapter(tmp_path: Path) -> None:
+    """Changed by DM-285: a disabled connection with its secrets is
+    finishing and has an adapter (``tests/test_finishing.py``); the one with
+    no adapter is now the disabled connection without its secrets -- the
+    fixture gives ``c2`` its secrets, so this test builds its own."""
+    write_set(
+        tmp_path,
+        {"c1": connection(), "c2": connection(enabled=False)},
+        {"p1": profile(channel(), QR_ON_C2)},
+    )
+    given = {"c1": SECRETS["c1"]}
+    active = resolve(read_set(tmp_path, AGENTS), "p1", given, AGENTS)
+    client = httpx.AsyncClient()
+    connections = Connections(active.connections, active.adapters, AGENTS, client)
     with pytest.raises(ConnectionFailedError):
-        run(boundary.connections.status("c2", PAYMENT))
-    assert "c2" not in boundary.connections.available()
+        run(connections.status("c2", PAYMENT))
+    assert "c2" not in connections.available()
+    run(client.aclose())
 
 
 # -- the timeouts ---------------------------------------------------------------

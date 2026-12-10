@@ -10,9 +10,18 @@ every ``STEP_S``.
   answer goes to ``app.settle.settle``, as a callback would. A lost callback
   does not lose the outcome (TZ 5.9). The agent's ``Unknown`` expires the
   attempt only after the connection's ``attempt.lifetime_s``; its
-  ``pending`` keeps the payment in the reconciliation. A connection not
-  available now (off, unhealthy) is not asked: its payments wait until it is
-  back (TZ 10.9).
+  ``pending`` keeps the payment in the reconciliation. An offered connection
+  not available now (unhealthy) is not asked: its payments wait until it is
+  back (TZ 10.9). A finishing one (DM-285) -- switched off, or no longer
+  named by the profile, its secrets still given (TZ 10.10) -- is asked as an
+  available one is, its odd orders too: the switch stops new payments, the
+  started ones are finished.
+* Payments ``created`` or ``pending`` of a connection with no adapter --
+  switched off or gone from the package with its secrets taken away -- nobody
+  can finish: they are counted by connection every step, the count goes to
+  ``/health`` (``Connections.finished_by_nobody``) and to the log
+  (``reconcile.stranded``, an error) on the first step and at most once in
+  ``STRANDED_LOG_S`` for each connection.
 
 The walk is fair (DM-278): the connections available are a condition of the
 query, never a filter after its ``LIMIT`` -- payments of a connection that
@@ -80,6 +89,14 @@ _START: Final = (datetime.min.replace(tzinfo=UTC), uuid.UUID(int=0))
 ODD_LOG_S: Final = 3600
 """An odd order is logged at most once in this many seconds (DM-281): the
 walk asks it again every round, and the log is for a person, not a counter."""
+_STRANDED = text(
+    "SELECT connection, count(*) AS n FROM payments"
+    " WHERE status IN ('created', 'pending') AND NOT (connection = ANY(:adapters))"
+    " GROUP BY connection ORDER BY connection"
+)
+STRANDED_LOG_S: Final = 3600
+"""Payments nobody can finish are logged at most once in this many seconds for
+each connection (DM-285): every step counts them, the log is for a person."""
 
 
 def _failed(error: Exception, item: str | None = None, ident: object = None) -> None:
@@ -111,6 +128,7 @@ class Reconciler:
         self._clock = clock
         self._cursor: tuple[datetime, uuid.UUID] = _START
         self._odd_logged: dict[uuid.UUID, float] = {}
+        self._stranded_logged: dict[str, float] = {}
 
     async def expire_invoices(self) -> int:
         """Every due invoice, one transaction each; how many expired."""
@@ -143,10 +161,13 @@ class Reconciler:
         return 1
 
     async def reconcile(self) -> int:
-        """The next ``BATCH`` due payments of the available connections after
-        the cursor, each asked once; how many outcomes were written."""
+        """The next ``BATCH`` due payments of the available and the finishing
+        connections after the cursor, each asked once; how many outcomes were
+        written."""
         now = self._clock()
-        available = sorted(self._connections.available())
+        available = sorted(
+            self._connections.available() | self._connections.finishing()
+        )
         after_at, after_id = self._cursor
         async with self._engine.connect() as conn:
             due = (
@@ -194,7 +215,7 @@ class Reconciler:
             _failed(error)
             return
         now = time.monotonic()
-        lifetime = self._active.connections[connection].attempt.lifetime_s
+        lifetime = self._active.connection(connection).attempt.lifetime_s
         for payment_id in orders:
             try:
                 async with self._engine.begin() as conn:
@@ -238,7 +259,7 @@ class Reconciler:
             return 0  # the boundary counted and logged it; asked again later
         if isinstance(answer, OrderOdd):
             return None
-        lifetime = self._active.connections[connection].attempt.lifetime_s
+        lifetime = self._active.connection(connection).attempt.lifetime_s
         async with self._engine.begin() as conn:
             outcome = await settle(
                 conn, payment_id, answer, connection, lifetime, self._clock()
@@ -254,11 +275,42 @@ class Reconciler:
             )
         return 1 if outcome == "applied" else 0
 
+    async def stranded(self) -> dict[str, int]:
+        """The payments started on connections with no adapter, by connection:
+        to ``/health``, and to the log on the first step and at most once in
+        ``STRANDED_LOG_S`` for each connection."""
+        adapters = sorted(self._active.adapters)
+        async with self._engine.connect() as conn:
+            rows = (await conn.execute(_STRANDED, {"adapters": adapters})).all()
+        found = {connection: int(n) for connection, n in rows}
+        self._connections.finished_by_nobody(found)
+        now = time.monotonic()
+        for connection in [*self._stranded_logged]:
+            if connection not in found:
+                del self._stranded_logged[connection]
+        for connection, n in found.items():
+            last = self._stranded_logged.get(connection)
+            if last is not None and now - last < STRANDED_LOG_S:
+                continue
+            self._stranded_logged[connection] = now
+            logger.error(
+                "%d payments started on %s cannot be finished: no adapter",
+                n,
+                connection,
+                extra={
+                    "event": "reconcile.stranded",
+                    "ctx": {"connection": connection, "payments": n},
+                },
+            )
+        return found
+
     async def step(self) -> None:
-        """One step: the terms of invoices, then the payments."""
+        """One step: the terms of invoices, the payments, then the payments
+        nobody can finish."""
         try:
             await self.expire_invoices()
             await self.reconcile()
+            await self.stranded()
         except Exception as error:  # logged; the next step tries again
             _failed(error)
 

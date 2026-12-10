@@ -223,11 +223,16 @@ def test_a_callback_of_no_connection_asks_no_adapter(
 def test_a_disabled_connection_takes_no_callback(
     tmp_path: Path, migrated_db: str
 ) -> None:
+    """Changed by DM-285: a disabled connection with its secrets is
+    finishing and takes its callbacks (``tests/test_finishing.py``); the one
+    that takes none is now the disabled connection without its secrets, with
+    no adapter -- before, ``app_on`` gave ``c2`` its secrets."""
     with app_on(
         migrated_db,
         tmp_path / "set",
         [CARD, {**CARD, "id": "card2", "connection": "c2"}],
         {"c1": connection(), "c2": connection(enabled=False)},
+        without=["c2"],
     ) as client:
         assert call(client, "c2") == (503, b"")
 

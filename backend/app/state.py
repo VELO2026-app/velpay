@@ -40,7 +40,9 @@ class PageState:
     brand: Brand
 
     def lifetime_s(self, connection: str) -> int:
-        return self.active.connections[connection].attempt.lifetime_s
+        """The lifetime of an attempt of a connection of the profile or a
+        finishing one (DM-285)."""
+        return self.active.connection(connection).attempt.lifetime_s
 
 
 def refused(code: str) -> JSONResponse:

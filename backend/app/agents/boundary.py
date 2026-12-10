@@ -26,6 +26,17 @@ healthy; failure -- another ``retry_s``. Whenever ``available()`` changes,
 ``on_change`` is called once -- the one point the fact ``profile.changed``
 takes (DM-259).
 
+A finishing connection (DM-285) -- switched off, or no longer named by the
+profile, with its secrets still given (TZ 10.10) -- has its adapter behind
+the same boundary, for the payments started on it: callbacks, ``status``,
+``probe``. It is never available, its hosts are no page's, and no health is
+kept of it: its errors are logged as any, never counted, never tried by
+``probe_due``, never a call of ``on_change`` -- a connection switched off
+does not change what is offered when its agent fails. ``details`` tells it
+``disabled``; and for a connection with no adapter, the payments started on
+it that nobody can finish (``stranded``, counted by the reconciliation):
+``disabled`` if the package still has it, ``absent`` if not.
+
 The state lives in the memory of the process: there is one (``--workers 1``,
 backend/Dockerfile). A restart starts every connection healthy.
 
@@ -97,7 +108,7 @@ NOT_TAKEN: Final = RawReply(status=503, headers={}, body=b"")
 make: not 2xx -- the agent sends it again, the money is not lost (TZ 10.9)."""
 
 T = TypeVar("T")
-State = Literal["healthy", "unhealthy", "disabled"]
+State = Literal["healthy", "unhealthy", "disabled", "absent"]
 
 
 class ConnectionFailedError(Exception):
@@ -207,23 +218,39 @@ class Connections:
         agents: Mapping[str, Known],
         client: HttpClient,
         *,
+        finishing: Mapping[str, Connection] | None = None,
+        package: Collection[str] | None = None,
         clock: Callable[[], float] = time.monotonic,
         on_change: Callable[[], None] | None = None,
     ) -> None:
         """``connections`` -- every connection of the profile; ``adapters``
-        -- what each enabled one's adapter gets (``ActiveProfile``)."""
+        -- what each one's adapter gets; ``finishing`` -- the finishing
+        connections, read for those the profile does not name; ``package`` --
+        the identifiers of every connection of the package
+        (``ActiveProfile``). Offered is what the boundary sees itself: an
+        adapter of an enabled connection of the profile. Every other adapter
+        is finishing, whatever the caller passed (DM-285)."""
         self._clock = clock
         self._on_change = on_change or _log_change
         self._configured = dict(connections)
+        elsewhere = dict(finishing or {})
+        self._package = frozenset(
+            package if package is not None else [*connections, *elsewhere]
+        )
         self._health: dict[str, _Health] = {}
+        self._finishing: dict[str, _Health] = {}
+        self._stranded: dict[str, int] = {}
         for ident, given in sorted(adapters.items()):
-            config = connections[ident]
+            named = connections.get(ident)
+            config = named if named is not None else elsewhere[ident]
+            offered = named is not None and named.enabled
             agent = agents[config.type].agent
             timeouts = {
                 call: min(limit, agent.timeouts.get(call, limit))
                 for call, limit in TIMEOUTS.items()
             }
-            self._health[ident] = _Health(
+            kept = self._health if offered else self._finishing
+            kept[ident] = _Health(
                 adapter=agent.factory(given, client),
                 failures_allowed=config.health.failures,
                 retry_s=float(config.health.retry_s),
@@ -239,6 +266,16 @@ class Connections:
             ident for ident, h in self._health.items() if h.unhealthy_since is None
         )
 
+    def finishing(self) -> frozenset[str]:
+        """The finishing connections (DM-285): asked for the payments started
+        on them, never offered."""
+        return frozenset(self._finishing)
+
+    def finished_by_nobody(self, stranded: Mapping[str, int]) -> None:
+        """The payments started on connections with no adapter, by connection,
+        as the last step of the reconciliation counted them (DM-285)."""
+        self._stranded = {ident: n for ident, n in stranded.items() if n > 0}
+
     def hosts(self) -> frozenset[str]:
         """The ``external_hosts`` of the agents of the available connections:
         the hosts an action of the page may lead to now (DM-261)."""
@@ -250,25 +287,40 @@ class Connections:
         )
 
     def details(self) -> dict[str, JsonValue]:
-        """Each connection of the profile for ``/health``: its state and its
-        errors in a row; no secret."""
+        """Each connection of the profile, each finishing one and each with
+        payments ``stranded`` for ``/health``: its state and its errors in a
+        row; no secret. ``stranded`` -- the payments started on it that no
+        adapter can finish (DM-285), only when there are any."""
         found: dict[str, JsonValue] = {}
-        for ident in sorted(self._configured):
+        named = {*self._configured, *self._finishing, *self._stranded}
+        for ident in sorted(named):
             health = self._health.get(ident)
+            entry: dict[str, JsonValue]
             if health is None:
-                found[ident] = {"state": "disabled", "failures": 0}
-                continue
-            state: State = "healthy" if health.unhealthy_since is None else "unhealthy"
-            found[ident] = {"state": state, "failures": health.failures}
+                gone: State = "disabled" if ident in self._package else "absent"
+                entry = {"state": gone, "failures": 0}
+            else:
+                state: State = (
+                    "healthy" if health.unhealthy_since is None else "unhealthy"
+                )
+                entry = {"state": state, "failures": health.failures}
+            stranded = self._stranded.get(ident)
+            if stranded is not None:
+                entry["stranded"] = stranded
+            found[ident] = entry
         return found
 
     def limits(self, ident: str) -> Mapping[Call, float]:
-        """The timeouts of an enabled connection's calls, in seconds."""
+        """The timeouts of an offered connection's calls, in seconds."""
         return dict(self._health[ident].timeouts)
 
+    def _adapter(self, ident: str) -> _Health | None:
+        """The entry of a connection with an adapter, offered or finishing."""
+        health = self._health.get(ident)
+        return health if health is not None else self._finishing.get(ident)
+
     def _failed(self, ident: str, call: Call, kind: str, event: str) -> None:
-        health = self._health[ident]
-        health.failures += 1
+        """Logged for every connection; counted only for an offered one."""
         logger.warning(
             "%s: %s failed (%s)",
             ident,
@@ -279,6 +331,10 @@ class Connections:
                 "ctx": {"connection": ident, "call": call, "error": kind},
             },
         )
+        health = self._health.get(ident)
+        if health is None:
+            return
+        health.failures += 1
         if health.unhealthy_since is not None:
             health.unhealthy_since = self._clock()
         elif health.failures >= health.failures_allowed:
@@ -286,7 +342,9 @@ class Connections:
             self._on_change()
 
     def _succeeded(self, ident: str) -> None:
-        health = self._health[ident]
+        health = self._health.get(ident)
+        if health is None:
+            return
         health.failures = 0
         if health.unhealthy_since is not None:
             health.unhealthy_since = None
@@ -301,7 +359,7 @@ class Connections:
         make: Callable[[Adapter], Awaitable[T]],
         in_form: Callable[[object], bool],
     ) -> T:
-        health = self._health.get(ident)
+        health = self._adapter(ident)
         if health is None:
             raise ConnectionFailedError(ident, call)
         limit = health.timeouts[call]
@@ -321,9 +379,13 @@ class Connections:
 
     async def create_payment(self, ident: str, request: PaymentRequest) -> PageAction:
         """An address of ``external`` or ``frame`` off the agent's own
-        ``external_hosts`` is not in form: an error of the connection."""
+        ``external_hosts`` is not in form: an error of the connection. Only
+        an offered connection takes a new payment: a finishing one's adapter
+        is never asked to create one (DM-285)."""
         health = self._health.get(ident)
-        hosts = health.hosts if health is not None else frozenset[str]()
+        if health is None:
+            raise ConnectionFailedError(ident, "create_payment")
+        hosts = health.hosts
         action = await self._call(
             ident,
             "create_payment",
