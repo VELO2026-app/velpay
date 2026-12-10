@@ -191,18 +191,27 @@ function noParams(params) {
   );
 }
 
+// The refusals of a choice after which the same channels stay on, with the
+// text of the code above them: the way to pay is down (agent_unavailable),
+// the invoice has as many live attempts as velpay allows
+// (too_many_attempts), the attempt of this way is being opened
+// (attempt_open). To try again is the person's press of a channel -- the
+// server checks everything anew on it (DM-284); the page never asks by
+// itself.
+const AGAIN = ["agent_unavailable", "too_many_attempts", "attempt_open"];
+
 // The answer of POST /v1/page/payment as the next step: open the agent's
 // page outside (external) or here (frame); ask for the invoice again
 // (no_method: the channels changed); the channels again with a text
-// (agent_unavailable); a refusal; a failure. An embedded widget is the first
-// agent's card (DM-262): not opened here.
+// (AGAIN); a refusal; a failure. An embedded widget is the first agent's
+// card (DM-262): not opened here.
 export function readPayment(status, body, hosts) {
   if (status === 422) {
     const found = refusal(body);
     if (found.screen === "refused" && found.code === "no_method") {
       return { screen: "reload" };
     }
-    if (found.screen === "refused" && found.code === "agent_unavailable") {
+    if (found.screen === "refused" && AGAIN.includes(found.code)) {
       return { screen: "again", code: found.code };
     }
     return found;
