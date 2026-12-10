@@ -84,7 +84,11 @@ function render() {
   if (state.screen === "loading") {
     say("", "");
   } else if (state.screen === "channels") {
-    say(state.notice ? refusalText(texts, state.notice) : "", state.notice ? "refused" : "");
+    if (state.failed) {
+      say(texts.failure, "failure");
+    } else {
+      say(state.notice ? refusalText(texts, state.notice) : "", state.notice ? "refused" : "");
+    }
     element("choose-title").textContent = texts.choose;
     element("channels").replaceChildren(
       ...state.channels.map((channel) => {
@@ -142,7 +146,7 @@ async function choose(channel) {
     const [status, body] = await post("/v1/page/payment", { token, channel: channel.id });
     result = readPayment(status, body, hosts);
   } catch {
-    result = { screen: "failure" }; // the network: the text of a failure
+    result = { screen: "failure" }; // the network: the channels again, its text
   }
   state = next(state, { type: "payment", result });
   render();

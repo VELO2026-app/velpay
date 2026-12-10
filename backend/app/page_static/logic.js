@@ -249,6 +249,15 @@ export function initial() {
 // The next state of the page. A choice while a choice is on its way changes
 // nothing: the channels are off until the server answers (no second
 // request); the caller sends a request only when ``busy`` turned on.
+//
+// A choice that failed -- the network, an answer not 200 nor 422, an answer
+// not of the page's form, a 422 with no code of its form -- keeps the
+// channels on with the text of a failure above them (``failed``): the page
+// does not know what happened, the server does, and the person's press of
+// the same channel asks it again -- the live attempt answers with its own
+// action or attempt_open, never a second order but for the ceiling named at
+// page_payment (DM-286). A failure before the channels are shown stays a
+// failure: there are no channels to show.
 export function next(state, event) {
   switch (event.type) {
     case "invoice":
@@ -259,6 +268,7 @@ export function next(state, event) {
           invoice: event.result.invoice,
           channels: event.result.channels,
           notice: null,
+          failed: false,
         };
       }
       return { screen: event.result.screen, busy: false, code: event.result.code };
@@ -282,7 +292,10 @@ export function next(state, event) {
         return { screen: "loading", busy: false, reload: true };
       }
       if (result.screen === "again") {
-        return { ...state, busy: false, notice: result.code };
+        return { ...state, busy: false, notice: result.code, failed: false };
+      }
+      if (result.screen === "failure") {
+        return { ...state, busy: false, notice: null, failed: true };
       }
       return { screen: result.screen, busy: false, code: result.code };
     }

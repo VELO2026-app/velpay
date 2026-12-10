@@ -156,6 +156,35 @@ def _action(
 
 @router.post("/v1/page/payment")
 async def page_payment(request: Request) -> JSONResponse:
+    """An attempt of the channel the human chose (the module's docstring).
+
+    The page asks again on any failure of this request -- the network, an
+    error, an answer not of its form -- by the person's press of the same
+    channel (DM-286): a live attempt with its action answers with it, one
+    without, younger than the timeout of ``create_payment``, is
+    ``attempt_open`` (``_opening``).
+
+    KNOWN CEILING -- a second order after the database failed between the
+    agent's call and the write of its action.
+    1. Mechanics: step 2 created the order at the agent, step 3 failed on the
+       database (or the process ended between them): the page gets an error,
+       the payment stays ``created`` with no action. The window of
+       ``attempt_open`` (``_opening``) holds the channel for the timeout of
+       ``create_payment``; a press after it is a new attempt and a second
+       order at the agent. No money is taken twice: the first order's address
+       never reached the person, no field of the client went to the agent,
+       and the reconciliation ends the orphan with its term (DM-282).
+    2. Status: acknowledged by design.
+    3. Task: none -- the path needs a failure of velpay's own database
+       between the call and the write; nothing outside can make it (owner,
+       gate of DM-286).
+    4. Trigger: ``reconcile.order_odd_expired``, or an ``attempt_expired``
+       of an attempt with no action, on the stand or in production.
+    5. Agreed fix: none agreed yet -- the trigger brings it to the owner.
+    6. Rejected (DM-281): an attempt with no action holding its channel until
+       its term -- a request broken before the agent's call would lock the
+       channel for the whole lifetime of an attempt.
+    """
     state: PageState = request.app.state.page
     try:
         body: object = strict_json.loads(await request.body())
