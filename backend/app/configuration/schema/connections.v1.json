@@ -25,7 +25,7 @@
           "$ref": "#/$defs/Attempt"
         },
         "enabled": {
-          "description": "false switches the connection off (TZ 10.10): its channels are not offered and its secrets are not needed",
+          "description": "false switches the connection off (TZ 10.10): its channels are not offered to new payments; its secrets are still needed while payments started on it are not finished",
           "title": "Enabled",
           "type": "boolean"
         },

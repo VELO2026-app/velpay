@@ -88,7 +88,8 @@ class Connection(_Closed):
     type: Ident = Field(description="the type of the agent: an adapter's name")
     enabled: bool = Field(
         description="false switches the connection off (TZ 10.10): its channels"
-        " are not offered and its secrets are not needed"
+        " are not offered to new payments; its secrets are still needed while"
+        " payments started on it are not finished"
     )
     params: dict[str, JsonValue] = Field(
         description="checked by the schema the agent's type declares"

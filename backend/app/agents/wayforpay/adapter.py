@@ -4,7 +4,8 @@ Every form below is the agent's documentation, saved as files by the owner
 on 2026-12-09 (the source of the tests too):
 
 * [P] "Accept payment (Purchase)", wiki.wayforpay.com/en/view/852102;
-* [C] "Codes of responses", wiki.wayforpay.com/en/view/852131;
+* [C] "Codes of responses", wiki.wayforpay.com/en/view/852131 (saved again
+  on 2026-12-10 for the codes of a reason, DM-283);
 * [S] "Checking of payment status (Check Status)",
   wiki.wayforpay.com/en/view/852117;
 * [T] "Тестові реквізити", wiki.wayforpay.com/view/852472.
@@ -62,6 +63,22 @@ the table of the gate of DM-262:
 
 A status not in it is not of the agent's form: an error of the connection,
 never a guess.
+
+A ``Declined`` says why in its ``reasonCode`` ([C], "Codes of responses");
+two codes are not a refusal of the bank but the person's own end, and the
+core has an outcome for each (DM-283, ``REASONS``):
+
+    Declined + 1125 "Cardholder canceled the request"     -> cancelled
+    Declined + 1124 "Cardholder session expired"          -> expired
+
+Every other code of a ``Declined`` -- of the bank, the merchant, the agent,
+one not on the page, an empty one -- is ``declined``: the status is known,
+the code only says what kind of unpaid end it is. With any other status the
+code is not read: ``Approved`` is a payment whatever its code, and nothing
+of ``REASONS`` is ``approved``. A code is compared by its text, a number of
+JSON or a string alike. The codes the page leaves in doubt -- 1132
+"Transaction Is Delayed", 1108 "Three Ds Fail", 1151 "Invoice Is Awaiting
+For Payment" -- are ``declined`` until the stand says otherwise (DM-263).
 
 KNOWN CEILING -- the form of an amount in a string of a signature.
 1. Mechanics: [P] shows "1547.36" and a price "1000" and nothing between --
@@ -174,6 +191,14 @@ STATUSES: Final[dict[str, Result]] = {
     "RefundInProcessing": "declined",
     "Expired": "expired",
 }
+
+REASONS: Final[dict[tuple[str, str], Result]] = {
+    ("Declined", "1125"): "cancelled",
+    ("Declined", "1124"): "expired",
+}
+"""(``transactionStatus``, ``reasonCode``) -> the core's outcome, before
+``STATUSES`` ([C], "Codes of responses"; DM-283): the person cancelled, the
+person's session ran out. Never ``approved``."""
 
 SIGNED: Final = (
     "merchantAccount",
@@ -439,7 +464,7 @@ class WayForPay:
         """What the signature confirms, checked: the account, the reference,
         the status, the amount and the currency; ``FormError`` if any is not
         of the agent's form. Nothing else of it is kept."""
-        account, reference, _, currency, _, _, status, _ = parts
+        account, reference, _, currency, _, _, status, reason = parts
         if account != self._params.merchant_account:
             raise FormError("another merchant's account")
         try:
@@ -448,7 +473,7 @@ class WayForPay:
             raise FormError("orderReference is no payment of velpay") from None
         if str(payment_id) != reference:
             raise FormError("orderReference is not in velpay's form")
-        result = STATUSES.get(status)
+        result = REASONS.get((status, reason)) or STATUSES.get(status)
         if result is None:
             raise FormError(f"transactionStatus {status!r} is not of the agent")
         amount = from_agent(_amount(found.get("amount")), currency)
