@@ -6,6 +6,10 @@ Every planted defect of the format is the selftest's (``PAYMENTS_DEFECTS``
 of app/validate.py, run here and in CI); these tests hold what the selftest
 does not: the neutral set itself, the choice of the language, the numbers of
 the contrast, the forms that pass.
+
+Changed by DM-278: ``SECTION_6`` is the section of the contract v0.14 --
+``too_many_attempts`` after ``already_paid``; the fixtures of the Brand have
+its text.
 """
 
 import json
@@ -37,6 +41,7 @@ SECTION_6 = [
     "bad_signature",
     "expired",
     "already_paid",
+    "too_many_attempts",
     "bad_invoice",
     "key_conflict",
     "bad_currency",

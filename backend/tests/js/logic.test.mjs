@@ -72,6 +72,17 @@ describe("the language of the texts", () => {
     assert.equal(langFrom(tokenOf({ key: "ключ", lang: "uk" })), "uk");
   });
 
+  // DM-278: the form of the invoice's lang (app/invoices.py LANG, LANG_MAX)
+  for (const lang of ["uk-a-bcd", "uk-UA-x-a-b-c", "uk-U", "uk-" + "a".repeat(8) + "-b".repeat(12)]) {
+    test(`the tag ${lang} of the invoice's form is read`, () => {
+      assert.equal(langFrom(tokenOf({ lang })), lang);
+    });
+  }
+
+  test("a tag longer than 35 is not read", () => {
+    assert.equal(langFrom(tokenOf({ lang: "uk-" + "a".repeat(8) + "-b".repeat(13) })), null);
+  });
+
   for (const [name, token] of [
     ["no token", null],
     ["no lang", tokenOf({ v: 1 })],

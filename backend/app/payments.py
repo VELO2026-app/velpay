@@ -9,17 +9,27 @@ page (DM-261), not the contract's for products:
   ``action`` says;
 * 422 -- ``{"code": "<code>"}``: the codes of ``POST /v1/page/invoice``
   (DM-257: ``bad_signature``, ``bad_invoice``, ``expired``, ``already_paid``,
-  ``bad_currency``, ``no_method``, ``key_conflict``), ``no_method`` for a
+  ``bad_currency``, ``no_method``, ``key_conflict``), ``too_many_attempts``
+  when the invoice has ``MAX_ACTIVE_ATTEMPTS`` attempts ``created`` or
+  ``pending`` already (contract 6, v0.14; DM-278), ``no_method`` for a
   channel not offered for the amount now, and ``agent_unavailable`` when the
   agent could not be reached.
 
+The body is read strictly (``app.strict_json``): not JSON, a key twice,
+nesting too deep -- ``bad_signature``, as any body not of the form; the token
+is checked before a transaction is opened (``app.invoices.check``).
+
 Two transactions and the agent's call between them, never under a lock:
 
-1. the token is taken as by the page (``app.invoices.accept``, the invoice
-   held); an invoice not ``open`` is its code; the channel must be among the
-   quotes; the payment is written ``created`` with the amount charged, the
-   fee and the currency of now -- committed, so a callback that comes at
-   once finds it;
+1. the token is taken as by the page (``app.invoices.check``, then
+   ``app.invoices.accept``, the invoice held); an invoice not ``open`` is its
+   code; under the invoice's lock, its attempts still ``created`` or
+   ``pending`` are counted -- ``MAX_ACTIVE_ATTEMPTS`` of them already is
+   ``too_many_attempts``, nothing written: an attempt is a call to the
+   merchant's agent, and the page is open to anyone holding the token; the
+   channel must be among the quotes; the payment is written ``created`` with
+   the amount charged, the fee and the currency of now -- committed, so a
+   callback that comes at once finds it;
 2. ``create_payment`` through the boundary -- the item's name is the
    Brand's ``item_name`` in the invoice's language (TZ 13.12, DM-262);
 3. at the moment the boundary answered (or failed), the invoice, then the
@@ -37,9 +47,11 @@ domain of the page (``VELPAY_PUBLIC_URL``; the agent is outside). The
 connection's adapter checks it through the boundary; a verified one goes to
 ``app.settle.settle`` and is committed before the agent is told it is taken
 (``callback_reply``). Anything velpay does not take -- the connection off or
-unknown, a refusal of the signature or the form, a verdict whose amount,
-currency or connection is not the payment's (``callback.mismatch``, an
-error), a failure of the database -- velpay answers itself ``503`` with no
+unknown, a refusal (``unconfirmed`` -- no signature that holds, whatever
+the body; ``form`` -- confirmed, not of the agent's form: DM-278), a verdict
+whose amount, currency or connection is not the payment's
+(``callback.mismatch``, an error), a failure of the database or no
+connection left in the pool -- velpay answers itself ``503`` with no
 body: not taken, the agent sends it again (TZ 10.9). A verified callback of
 no payment of velpay is taken (``callback.unknown_payment``): a payment
 deleted after its term or an order of another site of the merchant -- the
@@ -51,19 +63,21 @@ itself, and whatever of the payer it carries, is never stored nor logged.
 """
 
 import hashlib
-import json
 import logging
 from collections.abc import Mapping
+from typing import Final
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import JsonValue
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
+from app import strict_json
 from app.agents.boundary import NOT_TAKEN, ConnectionFailedError
 from app.agents.interface import CallbackRefused, PaymentRequest, RawReply, RawRequest
-from app.invoices import RefusalError, accept
+from app.invoices import RefusalError, accept, check
 from app.ledger import append_fact, create_payment, transition
 from app.settle import settle
 from app.state import PageState, refused
@@ -72,7 +86,16 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
+MAX_ACTIVE_ATTEMPTS: Final = 3
+"""The attempts of one invoice still ``created`` or ``pending`` at most
+(contract 6, v0.14): not a rule of money -- a bound on calls to the
+merchant's agent from a page anyone holding the token may open."""
+
 _INVOICE_ID = text("SELECT id FROM invoices WHERE key = :key")
+_ACTIVE_ATTEMPTS = text(
+    "SELECT count(*) FROM payments"
+    " WHERE invoice_id = :id AND status IN ('created', 'pending')"
+)
 _HOLD_INVOICE = text("SELECT key FROM invoices WHERE id = :id FOR UPDATE")
 _HOLD_PAYMENT = text("SELECT status FROM payments WHERE id = :id FOR UPDATE")
 
@@ -92,8 +115,8 @@ def _action(
 async def page_payment(request: Request) -> JSONResponse:
     state: PageState = request.app.state.page
     try:
-        body: object = json.loads(await request.body())
-    except ValueError:
+        body: object = strict_json.loads(await request.body())
+    except ValueError:  # not JSON, a key twice, nested too deep
         return refused("bad_signature")
     if (
         not isinstance(body, dict)
@@ -102,21 +125,28 @@ async def page_payment(request: Request) -> JSONResponse:
     ):
         return refused("bad_signature")
     at = state.clock()
+    try:
+        invoice = check(body["token"], state.secret, at)
+    except RefusalError as refusal:
+        return refused(refusal.code)  # before any connection (DM-278)
     available = state.connections.available()
     try:
         async with state.engine.begin() as conn:
-            outcome = await accept(
-                conn, body["token"], state.secret, state.active.profile, available, at
-            )
+            outcome = await accept(conn, invoice, state.active.profile, available, at)
             if outcome.code is not None:
                 return refused(outcome.code)
+            invoice_id = (
+                await conn.execute(_INVOICE_ID, {"key": outcome.invoice.key})
+            ).scalar_one()
+            active = (
+                await conn.execute(_ACTIVE_ATTEMPTS, {"id": invoice_id})
+            ).scalar_one()
+            if active >= MAX_ACTIVE_ATTEMPTS:
+                return refused("too_many_attempts")
             chosen = [q for q in outcome.channels if q.channel.id == body["channel"]]
             if not chosen:
                 return refused("no_method")
             quote = chosen[0]
-            invoice_id = (
-                await conn.execute(_INVOICE_ID, {"key": outcome.invoice.key})
-            ).scalar_one()
             payment_id = await create_payment(
                 conn,
                 invoice_id=invoice_id,
@@ -225,7 +255,7 @@ async def callback(connection: str, request: Request) -> Response:
                 state.lifetime_s(connection),
                 state.clock(),
             )
-    except (DBAPIError, OSError) as error:
+    except (DBAPIError, OSError, PoolTimeoutError) as error:
         _log(connection, body, verdict.result, f"db:{type(error).__name__}")
         return _reply(NOT_TAKEN)
     _log(connection, body, verdict.result, outcome)

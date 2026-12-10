@@ -15,15 +15,17 @@ not the contract's for products (the answer to the gate of DM-257).
   the text of the instance's Brand for it.
 
 A body that is not ``{"token": <string>}`` is ``bad_signature``: nothing
-signed came.
+signed came. The body is read strictly (``app.strict_json``): a key twice or
+nesting too deep is not of the form either (DM-278). The token is checked
+before a transaction is opened (``app.invoices.check``): a token not signed
+costs no connection to the database.
 """
-
-import json
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from app.invoices import Outcome, RefusalError, accept
+from app import strict_json
+from app.invoices import Outcome, RefusalError, accept, check
 from app.iso4217 import minor_units
 from app.state import PageState, refused
 
@@ -63,22 +65,20 @@ def _answer(outcome: Outcome) -> JSONResponse:
 async def page_invoice(request: Request) -> JSONResponse:
     state: PageState = request.app.state.page
     try:
-        body: object = json.loads(await request.body())
-    except ValueError:
+        body: object = strict_json.loads(await request.body())
+    except ValueError:  # not JSON, a key twice, nested too deep
         return refused("bad_signature")
     if not isinstance(body, dict) or set(body) != {"token"}:
         return refused("bad_signature")
+    at = state.clock()
+    try:
+        invoice = check(body["token"], state.secret, at)
+    except RefusalError as refusal:
+        return refused(refusal.code)  # before any connection (DM-278)
     connections = state.connections.available()
     try:
         async with state.engine.begin() as conn:
-            outcome = await accept(
-                conn,
-                body["token"],
-                state.secret,
-                state.active.profile,
-                connections,
-                state.clock(),
-            )
+            outcome = await accept(conn, invoice, state.active.profile, connections, at)
     except RefusalError as refusal:
         return refused(refusal.code)
     return _answer(outcome)

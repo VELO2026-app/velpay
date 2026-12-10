@@ -5,24 +5,36 @@ every ``STEP_S``.
   ``invoice.expired`` (the invoice held, its status and ``exp`` checked again
   under the lock).
 * Payments ``created`` or ``pending`` whose status has not changed for
-  ``AFTER_S`` -- at most ``BATCH`` a step, the oldest first -- are asked of
-  the agent, one ``status()`` each, through the boundary; the answer goes to
-  ``app.settle.settle``, as a callback would. A lost callback does not lose
-  the outcome (TZ 5.9). The agent's ``Unknown`` expires the attempt only
-  after the connection's ``attempt.lifetime_s``; its ``pending`` keeps the
-  payment in the reconciliation. A connection not available now (off,
-  unhealthy) is not asked: its payments wait until it is back (TZ 10.9).
+  ``AFTER_S``, of a connection available now -- at most ``BATCH`` a step --
+  are asked of the agent, one ``status()`` each, through the boundary; the
+  answer goes to ``app.settle.settle``, as a callback would. A lost callback
+  does not lose the outcome (TZ 5.9). The agent's ``Unknown`` expires the
+  attempt only after the connection's ``attempt.lifetime_s``; its
+  ``pending`` keeps the payment in the reconciliation. A connection not
+  available now (off, unhealthy) is not asked: its payments wait until it is
+  back (TZ 10.9).
+
+The walk is fair (DM-278): the connections available are a condition of the
+query, never a filter after its ``LIMIT`` -- payments of a connection that
+is down do not take the places of the others'; and a cursor on
+``(status_changed_at, id)``, kept by the task (one process, DM-258), moves
+on from the last payment asked, so a payment the agent keeps ``pending``
+does not hold the first places for ever. A step that finds fewer than
+``BATCH`` starts the next from the beginning.
+
+A failure is one item's (DM-278): of one payment or one invoice, it is
+logged (``reconcile.failed``, the kind of the error and the item) and the
+step goes on with the next; a failure of the step itself is logged the same
+way and the next step tries again.
 
 None of these numbers is a rule of money: they say how often velpay looks.
-A failure of a step is logged (``reconcile.failed``, the kind of the error)
-and the next step tries again.
 """
 
 import asyncio
 import logging
 import uuid
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Final
 
 from sqlalchemy import text
@@ -45,9 +57,27 @@ _DUE_INVOICES = text(
 )
 _HOLD_INVOICE = text("SELECT key, status, exp FROM invoices WHERE id = :id FOR UPDATE")
 _DUE_PAYMENTS = text(
-    "SELECT id, connection FROM payments WHERE status IN ('created', 'pending')"
-    " AND status_changed_at <= :before ORDER BY status_changed_at LIMIT :n"
+    "SELECT id, connection, status_changed_at FROM payments"
+    " WHERE status IN ('created', 'pending') AND status_changed_at <= :before"
+    " AND connection = ANY(:available)"
+    " AND (status_changed_at, id) > (:after_at, :after_id)"
+    " ORDER BY status_changed_at, id LIMIT :n"
 )
+_START: Final = (datetime.min.replace(tzinfo=UTC), uuid.UUID(int=0))
+"""The cursor before every payment."""
+
+
+def _failed(error: Exception, item: str | None = None, ident: object = None) -> None:
+    """``reconcile.failed``: the kind of the error, and the item it was of."""
+    kind = type(error).__name__
+    ctx: dict[str, str] = {"error": kind}
+    if item is not None:
+        ctx[item] = str(ident)
+    logger.warning(
+        "a step of the reconciliation failed (%s)",
+        kind,
+        extra={"event": "reconcile.failed", "ctx": ctx},
+    )
 
 
 class Reconciler:
@@ -64,6 +94,7 @@ class Reconciler:
         self._connections = connections
         self._active = active
         self._clock = clock
+        self._cursor: tuple[datetime, uuid.UUID] = _START
 
     async def expire_invoices(self) -> int:
         """Every due invoice, one transaction each; how many expired."""
@@ -80,32 +111,47 @@ class Reconciler:
             )
         expired = 0
         for ident in due:
-            async with self._engine.begin() as conn:
-                row = (await conn.execute(_HOLD_INVOICE, {"id": ident})).one()
-                if row.status != "open" or row.exp > int(now.timestamp()):
-                    continue
-                await transition(conn, "invoice", ident, ident, "open", "expired", now)
-                await append_fact(conn, "invoice.expired", row.key, {}, now)
-                expired += 1
+            try:
+                expired += await self._expire(ident, now)
+            except Exception as error:  # one invoice's failure: the next goes on
+                _failed(error, "invoice", ident)
         return expired
 
+    async def _expire(self, ident: uuid.UUID, now: datetime) -> int:
+        async with self._engine.begin() as conn:
+            row = (await conn.execute(_HOLD_INVOICE, {"id": ident})).one()
+            if row.status != "open" or row.exp > int(now.timestamp()):
+                return 0
+            await transition(conn, "invoice", ident, ident, "open", "expired", now)
+            await append_fact(conn, "invoice.expired", row.key, {}, now)
+        return 1
+
     async def reconcile(self) -> int:
-        """Every due payment of an available connection asked once; how many
-        outcomes were written."""
+        """The next ``BATCH`` due payments of the available connections after
+        the cursor, each asked once; how many outcomes were written."""
         now = self._clock()
+        available = sorted(self._connections.available())
+        after_at, after_id = self._cursor
         async with self._engine.connect() as conn:
             due = (
                 await conn.execute(
                     _DUE_PAYMENTS,
-                    {"before": now - timedelta(seconds=AFTER_S), "n": BATCH},
+                    {
+                        "before": now - timedelta(seconds=AFTER_S),
+                        "available": available,
+                        "after_at": after_at,
+                        "after_id": after_id,
+                        "n": BATCH,
+                    },
                 )
             ).all()
-        available = self._connections.available()
+        self._cursor = (due[-1][2], due[-1][0]) if len(due) == BATCH else _START
         written = 0
-        for payment_id, connection in due:
-            if connection not in available:
-                continue
-            written += await self._ask(payment_id, connection)
+        for payment_id, connection, _ in due:
+            try:
+                written += await self._ask(payment_id, connection)
+            except Exception as error:  # one payment's failure: the next goes on
+                _failed(error, "payment", payment_id)
         return written
 
     async def _ask(self, payment_id: uuid.UUID, connection: str) -> int:
@@ -135,12 +181,7 @@ class Reconciler:
             await self.expire_invoices()
             await self.reconcile()
         except Exception as error:  # logged; the next step tries again
-            kind = type(error).__name__
-            logger.warning(
-                "a step of the reconciliation failed (%s)",
-                kind,
-                extra={"event": "reconcile.failed", "ctx": {"error": kind}},
-            )
+            _failed(error)
 
     async def run(self) -> None:
         """For ever, a step every ``STEP_S``."""

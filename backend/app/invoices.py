@@ -29,7 +29,9 @@ The codes ``bad_signature``, ``bad_invoice``, ``expired`` and
 The page never makes an invoice ``paid`` or ``expired``: those are the
 server's paths (DM-260).
 
-``accept`` writes within the connection it is given and never commits.
+``check`` (steps 1-3) needs no database and runs before any transaction;
+``accept`` (step 4) writes within the connection it is given and never
+commits (DM-278).
 """
 
 import base64
@@ -40,6 +42,7 @@ import re
 from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Final
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -59,7 +62,12 @@ FIELDS = ("v", "key", "amount", "currency", "lang", "iat", "exp")
 _PART = re.compile(r"[A-Za-z0-9_-]+")
 _KEY = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _CURRENCY = re.compile(r"[A-Z]{3}")
-_LANG = re.compile(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*")
+LANG: Final = re.compile(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*")
+LANG_MAX: Final = 35
+"""The form of a language tag (contract 2.2: BCP 47) and its longest length:
+the one place of it (DM-278). The invoice's ``lang`` must be of it; the texts
+of the page take it (``app.page_view``); ``app/page_static/logic.js`` holds
+the same pattern and length, written out -- a test compares the text."""
 SIGNATURE_BYTES = 32
 
 
@@ -137,7 +145,7 @@ def verify(token: object, secret: bytes, now: int) -> Invoice:
     currency = _text(document["currency"], _CURRENCY, 3)
     if not is_money(currency):
         raise RefusalError("bad_invoice")
-    lang = _text(document["lang"], _LANG, 35)
+    lang = _text(document["lang"], LANG, LANG_MAX)
     iat = _whole(document["iat"], 0, now + IAT_SKEW_S)
     exp = _whole(document["exp"], iat + 1, iat + THREE_YEARS_S)
     return Invoice(v, key, amount, currency, lang, iat, exp)
@@ -178,20 +186,29 @@ _CONFLICTED = text(
 )
 
 
-async def accept(
-    conn: AsyncConnection,
-    token: object,
-    secret: bytes,
-    profile: Profile,
-    connections: Collection[str],
-    at: datetime,
-) -> Outcome:
-    """Steps 1-4 for ``token`` at the moment ``at``; ``RefusalError`` for a code
-    of the page alone, before any write."""
+def check(token: object, secret: bytes, at: datetime) -> Invoice:
+    """Steps 1-3 for ``token`` at the moment ``at``, with no database: the
+    signed invoice, or ``RefusalError`` with ``bad_signature``,
+    ``bad_invoice`` or ``expired``. The page's endpoints call it before they
+    open a transaction: a token not signed costs no connection, and is its
+    code even when the database is down (DM-278)."""
     now = int(at.timestamp())
     invoice = verify(token, secret, now)
     if invoice.exp <= now:
         raise RefusalError("expired")
+    return invoice
+
+
+async def accept(
+    conn: AsyncConnection,
+    invoice: Invoice,
+    profile: Profile,
+    connections: Collection[str],
+    at: datetime,
+) -> Outcome:
+    """Step 4 for ``invoice`` -- signed and in form, ``check`` has passed it --
+    at the moment ``at``; ``RefusalError`` for a code of the page alone,
+    before any write."""
     code, channels = _decide(invoice, profile, connections)
     status = "open" if code is None else "refused"
     created = await create_invoice(

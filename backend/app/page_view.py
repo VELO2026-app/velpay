@@ -39,7 +39,6 @@ contract 3.4: framing elsewhere is the browser's refusal); no form, no
 """
 
 import html
-import re
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -51,6 +50,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.agents.boundary import Connections
 from app.brand import NEUTRAL, Brand
+from app.invoices import LANG, LANG_MAX
 
 STATIC: Final = Path(__file__).parent / "page_static"
 
@@ -70,10 +70,6 @@ HEADERS: Final = (
 )
 
 LOGO_POLICY: Final = "default-src 'none'; style-src 'unsafe-inline'"
-
-LANG: Final = re.compile(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,4}")
-"""The form of ``lang`` the texts take; anything else is the neutral
-language, as a tag the Brand does not have."""
 
 ORIGIN_MARK: Final = "__VELPAY_PRODUCT_ORIGIN__"
 HOSTS_MARK: Final = "__VELPAY_AGENT_HOSTS__"
@@ -170,7 +166,8 @@ async def page_texts(request: Request) -> JSONResponse:
     view: PageView = request.app.state.page_view
     asked = request.query_params.get("lang", "")
     # a lang of another form is no tag of the Brand: the neutral language
-    lang, texts = view.brand.choose(asked if LANG.fullmatch(asked) else "")
+    tag = asked if len(asked) <= LANG_MAX and LANG.fullmatch(asked) else ""
+    lang, texts = view.brand.choose(tag)
     return JSONResponse(
         {"lang": lang, "texts": dict(texts), "logo": view.brand.logo is not None}
     )

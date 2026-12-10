@@ -23,7 +23,7 @@ from starlette.types import ASGIApp
 
 from app.configuration.models import Profile
 from app.database import make_engine
-from app.invoices import accept
+from app.invoices import accept, check
 from app.ledger import append_fact, transition
 from app.main import create_app
 from tests.conftest import MARKER, TEST_ENV, client_for, make_settings, query_scalar
@@ -550,9 +550,11 @@ def test_two_equal_requests_at_once_make_one_invoice(migrated_db: str) -> None:
         try:
             await b.execute(text("SET lock_timeout = '10s'"))
             prof = _profile_of(CHANNELS)
-            first = await accept(a, token(), SECRET, prof, {"c1"}, NOW)
+            first = await accept(a, check(token(), SECRET, NOW), prof, {"c1"}, NOW)
             assert first.status == "open"
-            second = asyncio.create_task(accept(b, token(), SECRET, prof, {"c1"}, NOW))
+            second = asyncio.create_task(
+                accept(b, check(token(), SECRET, NOW), prof, {"c1"}, NOW)
+            )
             await asyncio.sleep(0.5)
             assert not second.done()  # B waits for A on the key
             await a.commit()
@@ -584,7 +586,11 @@ def test_the_acceptance_and_the_fact_of_the_profile_do_not_deadlock(
         try:
             await b.execute(text("SET lock_timeout = '10s'"))
             outcome = await accept(
-                a, token(amount=10), SECRET, _profile_of(CHANNELS), {"c1"}, NOW
+                a,
+                check(token(amount=10), SECRET, NOW),
+                _profile_of(CHANNELS),
+                {"c1"},
+                NOW,
             )
             assert outcome.code == "no_method"  # the fact holds the feed
             profile_fact = asyncio.create_task(

@@ -152,10 +152,11 @@ def test_a_callback_of_no_payment_is_taken_and_writes_nothing(
 # -- not taken -----------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("reason", ["signature", "form"])
+@pytest.mark.parametrize("reason", ["unconfirmed", "form"])
 def test_a_refused_callback_is_not_taken(
     client: TestClient, migrated_db: str, reason: str
 ) -> None:
+    """Changed by DM-278: the reason ``signature`` is ``unconfirmed`` now."""
     attempt(client)
     script("c1").expect("parse_callback", returns=CallbackRefused(reason=reason))  # type: ignore[arg-type]
     assert call(client) == (503, b"")

@@ -35,7 +35,12 @@ amount;currency;authCode;cardPan;transactionStatus;reasonCode``; the fields
 money stands on are checked (TZ 10.7); the payer's fields -- ``cardPan``
 among them -- live only in the string of the signature, in memory, never
 kept nor logged (TZ 13.11); every other field is dropped. The amount is a
-``Decimal`` of the number's own text (TZ 13.4), never a float.
+``Decimal`` of the number's own text (TZ 13.4), never a float. A body not
+JSON of an object (nested too deep too), a signed field missing or of no
+string or number, no ``merchantSignature``, a signature that does not hold:
+``unconfirmed`` -- nothing of it comes from the agent. Only after the
+signature holds is the rest checked, and a refusal there is ``form``
+(DM-278).
 
 ``callback_reply`` -- ``{"orderReference", "status": "accept", "time",
 "signature"}``, the signature of ``orderReference;status;time`` ([P]).
@@ -241,7 +246,7 @@ def _text(value: object, name: str) -> str:
         return value
     if isinstance(value, Decimal):
         return str(value)
-    raise FormError(f"{name} is not a string or a number")
+    raise _UnconfirmedError(f"{name} is not a string or a number")
 
 
 def _amount(value: object) -> Decimal:
@@ -259,8 +264,8 @@ def _json(body: bytes) -> dict[str, object]:
     """JSON of one object, every number a ``Decimal`` of its own text."""
     try:
         found = json.loads(body, parse_float=Decimal, parse_int=Decimal)
-    except (ValueError, UnicodeDecodeError):
-        raise FormError("not JSON") from None
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        raise FormError("not JSON") from None  # nested too deep is not JSON here
     if not isinstance(found, dict):
         raise FormError("not a JSON object")
     return found
@@ -333,14 +338,22 @@ class WayForPay:
     # -- the callback ------------------------------------------------------------------
 
     async def parse_callback(self, request: RawRequest) -> Verified | CallbackRefused:
+        """Two steps (DM-278). Confirmed or not: JSON of an object, every
+        signed field and the signature -- anything wrong is ``unconfirmed``,
+        whoever sent it. Then the form of what the signature confirms --
+        anything wrong is ``form``: the agent changed its format."""
         try:
             found = _json(request.body)
-            verdict = self._verified(found)
+        except FormError:
+            return CallbackRefused(reason="unconfirmed")
+        try:
+            parts = self._confirmed(found)
+        except _UnconfirmedError:
+            return CallbackRefused(reason="unconfirmed")
+        try:
+            return self._checked(found, parts)
         except FormError:
             return CallbackRefused(reason="form")
-        except _SignatureError:
-            return CallbackRefused(reason="signature")
-        return verdict
 
     async def callback_reply(self, verdict: Verified) -> RawReply:
         reference = str(verdict.payment_id)
@@ -378,9 +391,10 @@ class WayForPay:
         if "transactionStatus" not in found:
             return self._unknown(found, payment_id)
         try:
-            verdict = self._verified(found)
-        except _SignatureError:
-            raise FormError("the signature of Check Status does not hold") from None
+            parts = self._confirmed(found)
+        except _UnconfirmedError:
+            raise FormError("Check Status is not confirmed by its signature") from None
+        verdict = self._checked(found, parts)
         if verdict.payment_id != payment_id:
             raise FormError("Check Status answered of another order")
         return verdict
@@ -402,16 +416,23 @@ class WayForPay:
 
     # -- what money stands on ----------------------------------------------------------
 
-    def _verified(self, found: dict[str, object]) -> Verified:
-        """A callback or a Check Status answer, checked: every signed field
-        there, the signature, the account, the reference, the status, the
-        amount and the currency. Nothing else of it is kept."""
+    def _confirmed(self, found: dict[str, object]) -> list[str]:
+        """The texts of the signed fields of a callback or a Check Status
+        answer whose signature holds; ``_UnconfirmedError`` if a signed field or
+        the signature is missing or not of its type, or the signature does
+        not hold -- nothing of the request is confirmed yet."""
         parts = [_text(found.get(name), name) for name in SIGNED]
         given = found.get("merchantSignature")
         if not isinstance(given, str):
-            raise FormError("no merchantSignature")
+            raise _UnconfirmedError("no merchantSignature")
         if not hmac.compare_digest(sign(self._key, parts), given):
-            raise _SignatureError
+            raise _UnconfirmedError("the signature does not hold")
+        return parts
+
+    def _checked(self, found: dict[str, object], parts: list[str]) -> Verified:
+        """What the signature confirms, checked: the account, the reference,
+        the status, the amount and the currency; ``FormError`` if any is not
+        of the agent's form. Nothing else of it is kept."""
         account, reference, _, currency, _, _, status, _ = parts
         if account != self._params.merchant_account:
             raise FormError("another merchant's account")
@@ -430,5 +451,6 @@ class WayForPay:
         )
 
 
-class _SignatureError(Exception):
-    """The signature did not hold."""
+class _UnconfirmedError(Exception):
+    """Nothing of the request is confirmed: a signed field or the signature
+    is missing or not of its type, or the signature does not hold."""

@@ -9,7 +9,11 @@
 export const SIGNAL_CLOSE = "velpay.close";
 export const SIGNAL_OPEN_EXTERNAL = "velpay.open_external";
 
-const TAG = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,4}$/;
+// The form of a language tag and its longest length: LANG and LANG_MAX of
+// app/invoices.py, the one place of them -- tests/test_lang.py compares the
+// text (DM-278).
+const TAG = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*$/;
+const TAG_MAX = 35;
 const CURRENCY = /^[A-Z]{3}$/;
 const CODE = /^[a-z_]{1,32}$/;
 const UNSAFE = /[\s\u0000-\u001f\u007f\\]/;
@@ -53,7 +57,7 @@ export function langFrom(token) {
     return null; // not base64url of JSON in UTF-8: the neutral language
   }
   const lang = document !== null && typeof document === "object" ? document.lang : null;
-  return typeof lang === "string" && TAG.test(lang) ? lang : null;
+  return typeof lang === "string" && lang.length <= TAG_MAX && TAG.test(lang) ? lang : null;
 }
 
 // -- amounts -----------------------------------------------------------------

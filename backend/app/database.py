@@ -27,9 +27,42 @@ def database_url() -> str:
 
 
 def make_engine(url: str) -> AsyncEngine:
-    """An engine that opens a connection per use and fails fast on connect."""
+    """An engine that opens a connection per use and fails fast on connect:
+    the migrations' and the tests' -- a use, then gone. The app's is
+    ``make_pool``."""
     return create_async_engine(
         url, poolclass=NullPool, connect_args={"timeout": CONNECT_TIMEOUT_S}
+    )
+
+
+# The pool of the app (DM-278). What holds a connection, and for how long:
+# the feed's long poll -- one, up to ``wait`` (30 s), its LISTEN on that same
+# connection (app/feed.py), and one more for the check of readiness; the
+# reconciliation -- one, a step at a time; the publisher of the profile --
+# one; /health -- one; the page and the agent's callback -- one each, for a
+# transaction of milliseconds (the agent is called outside any). At rest up
+# to 5; a burst gets 20 at most; two containers of velpay at once (an update)
+# 40 -- of Postgres's 100 (``max_connections`` of initdb, not set by the
+# stack). Waiting for a connection gives up as a connect does: past it the
+# pool raises ``sqlalchemy.exc.TimeoutError``, a failure of the database to
+# the feed and the callback -- 503 there, as when it is down.
+POOL_SIZE = 10
+POOL_OVERFLOW = 10
+POOL_TIMEOUT_S = CONNECT_TIMEOUT_S
+POOL_RECYCLE_S = 1800
+
+
+def make_pool(url: str) -> AsyncEngine:
+    """The engine of the app: a pool, each connection pinged before a use --
+    one the server dropped is replaced, not handed out."""
+    return create_async_engine(
+        url,
+        pool_size=POOL_SIZE,
+        max_overflow=POOL_OVERFLOW,
+        pool_timeout=POOL_TIMEOUT_S,
+        pool_recycle=POOL_RECYCLE_S,
+        pool_pre_ping=True,
+        connect_args={"timeout": CONNECT_TIMEOUT_S},
     )
 
 

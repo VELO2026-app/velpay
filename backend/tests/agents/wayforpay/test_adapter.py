@@ -502,9 +502,10 @@ def test_an_amount_finer_than_its_currency_is_not_taken() -> None:
 def test_a_signature_that_does_not_hold_is_not_taken(
     changed: dict[str, object],
 ) -> None:
+    """Changed by DM-278: the reason ``signature`` is ``unconfirmed``."""
     adapter, _ = make()
     assert run(adapter.parse_callback(raw(callback(**changed)))) == CallbackRefused(
-        reason="signature"
+        reason="unconfirmed"
     )
 
 
@@ -513,7 +514,9 @@ def test_a_signature_that_does_not_hold_is_not_taken(
     ["amount", "currency", "transactionStatus", "orderReference", "cardPan"],
 )
 def test_a_signed_field_changed_after_signing_breaks_the_signature(field: str) -> None:
-    """The fields money stands on are under the signature: changed, not taken."""
+    """The fields money stands on are under the signature: changed, not taken.
+
+    Changed by DM-278: the reason ``signature`` is ``unconfirmed``."""
     body = callback()
     body[field] = {
         "amount": Decimal("1"),
@@ -523,7 +526,9 @@ def test_a_signed_field_changed_after_signing_breaks_the_signature(field: str) -
         "cardPan": "42****4242",
     }[field]
     adapter, _ = make()
-    assert run(adapter.parse_callback(raw(body))) == CallbackRefused(reason="signature")
+    assert run(adapter.parse_callback(raw(body))) == CallbackRefused(
+        reason="unconfirmed"
+    )
 
 
 @pytest.mark.parametrize(
@@ -541,10 +546,14 @@ def test_a_signed_field_changed_after_signing_breaks_the_signature(field: str) -
     ],
 )
 def test_a_callback_without_a_signed_field_is_not_taken(field: str) -> None:
+    """Changed by DM-278: without a signed field nothing of the request is
+    confirmed -- ``unconfirmed``, not ``form``: it says nothing of the agent."""
     body = callback()
     del body[field]
     adapter, _ = make()
-    assert run(adapter.parse_callback(raw(body))) == CallbackRefused(reason="form")
+    assert run(adapter.parse_callback(raw(body))) == CallbackRefused(
+        reason="unconfirmed"
+    )
 
 
 @pytest.mark.parametrize(
@@ -571,10 +580,16 @@ def test_a_signed_callback_not_of_this_connection_or_form_is_not_taken(
     )
 
 
-@pytest.mark.parametrize("body", [b"", b"not json", b"[]", b'"x"', b"\xff"])
+@pytest.mark.parametrize(
+    "body", [b"", b"not json", b"[]", b'"x"', b"\xff", b"[" * 200_000]
+)
 def test_a_body_not_of_json_of_an_object_is_not_taken(body: bytes) -> None:
+    """Changed by DM-278: a body not JSON of an object -- nested too deep
+    too -- confirms nothing: ``unconfirmed``, not ``form``."""
     adapter, _ = make()
-    assert run(adapter.parse_callback(raw(body))) == CallbackRefused(reason="form")
+    assert run(adapter.parse_callback(raw(body))) == CallbackRefused(
+        reason="unconfirmed"
+    )
 
 
 def test_the_payer_stays_in_the_signature_alone(

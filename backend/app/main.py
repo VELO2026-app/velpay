@@ -57,7 +57,7 @@ from app.brand import NEUTRAL_BRAND, Brand, BrandError
 from app.brand import load as load_brand
 from app.config import Settings
 from app.configuration.loader import ActiveProfile, ConfigError, load
-from app.database import at_head, database_url, make_engine, read_revision, script_head
+from app.database import at_head, database_url, make_pool, read_revision, script_head
 from app.feed import FeedState
 from app.feed import install as install_feed
 from app.page import router as page_router
@@ -151,7 +151,7 @@ def create_app(
         "profile": active.label,
         "fingerprint": active.fingerprint,
     }
-    engine = make_engine(url or database_url())
+    engine = make_pool(url or database_url())
     head = script_head()
     client = HttpClient(
         trust_env=False, follow_redirects=False, timeout=max(TIMEOUTS.values())

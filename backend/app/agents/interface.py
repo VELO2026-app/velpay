@@ -147,10 +147,18 @@ class Unknown:
 
 @dataclass(frozen=True)
 class CallbackRefused:
-    """A callback the adapter could not take: its signature did not hold, or
-    its form is not the agent's."""
+    """A callback the adapter could not take (DM-278).
 
-    reason: Literal["signature", "form"]
+    * ``unconfirmed`` -- the request is not confirmed by the agent: not JSON
+      of an object, a signed field missing or not of its type, no signature,
+      or a signature that does not hold. It says nothing of the agent --
+      anyone may send it -- and is never an error of the connection;
+    * ``form`` -- the signature holds, and what it confirms is not the
+      agent's form (an account, a reference, a status, an amount not of the
+      agent): the agent changed its format. An error of the connection.
+    """
+
+    reason: Literal["unconfirmed", "form"]
 
 
 @dataclass(frozen=True)

@@ -433,9 +433,14 @@ def test_a_verified_callback_comes_back(boundary: Boundary) -> None:
     assert run(boundary.connections.parse_callback("c1", RAW)) == APPROVED
 
 
-def test_a_refused_signature_is_not_the_connection_s_error(boundary: Boundary) -> None:
-    """A forged request must not take a merchant down."""
-    refused = CallbackRefused(reason="signature")
+def test_an_unconfirmed_callback_is_not_the_connection_s_error(
+    boundary: Boundary,
+) -> None:
+    """A forged request must not take a merchant down.
+
+    Changed by DM-278: the reason ``signature`` is ``unconfirmed`` -- any
+    request without a signature that holds, whatever its body."""
+    refused = CallbackRefused(reason="unconfirmed")
     for _ in range(5):
         script("c1").expect("parse_callback", returns=refused)
         assert run(boundary.connections.parse_callback("c1", RAW)) == refused

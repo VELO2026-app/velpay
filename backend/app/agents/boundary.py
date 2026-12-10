@@ -175,7 +175,7 @@ def _unknown(verdict: object, payment_id: uuid.UUID) -> bool:
 
 def _parsed(verdict: object) -> bool:
     if isinstance(verdict, CallbackRefused):
-        return verdict.reason in ("signature", "form")
+        return verdict.reason in ("unconfirmed", "form")
     return _verified(verdict)
 
 
@@ -343,9 +343,10 @@ class Connections:
     async def parse_callback(
         self, ident: str, request: RawRequest
     ) -> Verified | CallbackRefused:
-        """A refusal of the signature is not the connection's error -- a
-        forged request must not take a merchant down; a refusal of the form
-        is."""
+        """A request not confirmed (``unconfirmed``: no signature that
+        holds, whatever the body) is not the connection's error -- anyone may
+        send it, and it must not take a merchant down; a confirmed request
+        not of the agent's form (``form``) is (DM-278)."""
         verdict = await self._call(
             ident, "parse_callback", lambda a: a.parse_callback(request), _parsed
         )

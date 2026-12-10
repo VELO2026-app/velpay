@@ -58,6 +58,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import JsonValue
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -180,7 +181,7 @@ async def _db[T](make: Callable[[], Awaitable[T]]) -> T:
     """``make()``; a failure of the database is ``503``, logged."""
     try:
         return await make()
-    except (DBAPIError, OSError) as error:
+    except (DBAPIError, OSError, PoolTimeoutError) as error:
         kind = type(error).__name__
         logger.error(
             "the database failed in a request of the feed (%s)",
