@@ -15,9 +15,11 @@ takes, in its own transaction, only what it needs, and always in this order:
     1. the invoice   -- SELECT ... FOR UPDATE (from a payment: through its
                         invoice_id, before the payment itself);
     2. the payment   -- SELECT ... FOR UPDATE;
-    3. the journal   -- INSERT only; its foreign keys take KEY SHARE on the
+    3. the action    -- INSERT only (``payment_actions``, DM-281): the
+                        second transaction of an attempt, the payment held;
+    4. the journal   -- INSERT only; its foreign keys take KEY SHARE on the
                         rows already held;
-    4. the feed      -- UPDATE feed ... RETURNING (a fact's number), last.
+    5. the feed      -- UPDATE feed ... RETURNING (a fact's number), last.
 
 Reading and acknowledging the feed take the feed alone. Publishing the
 profile (DM-259) takes the row ``published`` and then the feed:
@@ -32,7 +34,8 @@ publication that takes the feed before ``published``
 
 The writers of each table and the card that writes them: the acceptance of
 an invoice from the page (DM-257), the payment at the agent (DM-257/258), the
-agent's callback and the reconciliation (DM-260), the feed's reading and
+agent's callback and the reconciliation (DM-260), the action of an attempt
+(DM-281: the payment at the agent, insert only), the feed's reading and
 acknowledgement and the facts of the profile (DM-259; ``published`` is the
 publisher's alone), the deletion by the term of keeping (its own card), the
 migrations.
@@ -200,6 +203,25 @@ class StatusLog(Base):
     from_status: Mapped[str | None] = mapped_column(Text)
     to_status: Mapped[str] = mapped_column(Text)
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class PaymentAction(Base):
+    """What the page was told to do for an attempt the agent took, and until
+    when the order lives at the agent (DM-281, migration 0004): insert only;
+    a choice of the same channel while it lives answers with it."""
+
+    __tablename__ = "payment_actions"
+    __table_args__ = (Index(None, "invoice_id"),)
+
+    payment_id: Mapped[uuid.UUID] = mapped_column(
+        UUID, ForeignKey("payments.id"), primary_key=True
+    )
+    invoice_id: Mapped[uuid.UUID] = mapped_column(UUID, ForeignKey("invoices.id"))
+    kind: Mapped[str] = mapped_column(Text)
+    url: Mapped[str | None] = mapped_column(Text)
+    params: Mapped[dict[str, object]] = mapped_column(JSONB)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class Fact(Base):

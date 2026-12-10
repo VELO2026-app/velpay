@@ -82,7 +82,8 @@ KNOWN CEILING -- the answer of Check Status to an order the agent has not.
 1. Mechanics: [S] shows only a found order; [C] names code 1127 "Order Not
    Found". The adapter takes an answer with ``reasonCode`` 1127, its own
    ``orderReference`` and no ``transactionStatus`` as ``Unknown``; anything
-   else without a status is not of the form.
+   else without a status is ``OrderOdd`` (DM-281) -- the boundary tells one
+   order from a format changed by ``probe``.
 2. Status: acknowledged by design.
 3. Task: DM-263 (the stand).
 4. Trigger: ``probe`` failing on the stand, or a reconciliation of an
@@ -117,6 +118,7 @@ from app.agents.interface import (
     CallbackRefused,
     Connection,
     HttpClient,
+    OrderOdd,
     PageAction,
     PaymentRequest,
     RawReply,
@@ -372,7 +374,12 @@ class WayForPay:
 
     # -- reconciliation ----------------------------------------------------------------
 
-    async def status(self, payment_id: uuid.UUID) -> Verified | Unknown:
+    async def status(self, payment_id: uuid.UUID) -> Verified | Unknown | OrderOdd:
+        """Not 200, not JSON of an object: ``FormError`` -- the agent did not
+        answer as the agent. Anything wrong within its answer of the order --
+        no status and no "not found", the signature, another order, the
+        account, a status or an amount not of the agent: ``OrderOdd``
+        (DM-281); the boundary tells one order from a format by ``probe``."""
         reference = str(payment_id)
         account = self._params.merchant_account
         response = await self._client.post(
@@ -388,15 +395,14 @@ class WayForPay:
         if response.status_code != 200:
             raise FormError(f"Check Status answered {response.status_code}")
         found = _json(response.content)
-        if "transactionStatus" not in found:
-            return self._unknown(found, payment_id)
         try:
-            parts = self._confirmed(found)
-        except _UnconfirmedError:
-            raise FormError("Check Status is not confirmed by its signature") from None
-        verdict = self._checked(found, parts)
+            if "transactionStatus" not in found:
+                return self._unknown(found, payment_id)
+            verdict = self._checked(found, self._confirmed(found))
+        except (FormError, _UnconfirmedError):
+            return OrderOdd(payment_id=payment_id)
         if verdict.payment_id != payment_id:
-            raise FormError("Check Status answered of another order")
+            return OrderOdd(payment_id=payment_id)
         return verdict
 
     def _unknown(self, found: dict[str, object], payment_id: uuid.UUID) -> Unknown:

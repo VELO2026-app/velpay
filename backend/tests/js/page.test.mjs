@@ -174,6 +174,18 @@ describe("the texts came, a later step failed: the Brand's failure", () => {
   });
 });
 
+// DM-281: the script hides the neutral text as it starts -- a page that
+// loads slowly (longer than the delay of page.css) never shows a failure it
+// has not had.
+test("a slow load: the neutral text is hidden while the page waits", async () => {
+  const nodes = stand();
+  serve({ "/v1/page/texts": () => new Promise(() => {}) });
+  await page();
+  assert.equal(nodes.get("fallback").hidden, true);
+  assert.equal(nodes.get("fallback").classList.has("now"), false);
+  assert.equal(nodes.get("notice").textContent, "");
+});
+
 test("all in order: the channels, no failure anywhere", async () => {
   const nodes = stand();
   serve({

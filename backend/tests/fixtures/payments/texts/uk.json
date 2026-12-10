@@ -16,6 +16,7 @@
   "code.expired": "[uk] This payment link has expired.",
   "code.already_paid": "[uk] This invoice is already paid.",
   "code.too_many_attempts": "[uk] Too many payments are open. Please try again later.",
+  "code.attempt_open": "[uk] This payment is opening. Please try again in a few seconds.",
   "code.bad_invoice": "[uk] This payment link is not valid.",
   "code.key_conflict": "[uk] This payment cannot be made. Please start again.",
   "code.bad_currency": "[uk] This currency is not accepted.",

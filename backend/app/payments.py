@@ -5,15 +5,33 @@ attempt through a channel the human chose. Its form is velpay's, for the
 page (DM-261), not the contract's for products:
 
 * 200 -- ``{"payment": "<id>", "action": {"kind", "params", "url"}}``: the
-  payment is at the agent, ``pending``; the page opens the agent's form as
-  ``action`` says;
+  payment is at the agent; the page opens the agent's form as ``action``
+  says -- a new attempt's, or the one of a live attempt of the same channel;
 * 422 -- ``{"code": "<code>"}``: the codes of ``POST /v1/page/invoice``
   (DM-257: ``bad_signature``, ``bad_invoice``, ``expired``, ``already_paid``,
-  ``bad_currency``, ``no_method``, ``key_conflict``), ``too_many_attempts``
-  when the invoice has ``MAX_ACTIVE_ATTEMPTS`` attempts ``created`` or
-  ``pending`` already (contract 6, v0.14; DM-278), ``no_method`` for a
-  channel not offered for the amount now, and ``agent_unavailable`` when the
-  agent could not be reached.
+  ``bad_currency``, ``no_method``, ``key_conflict``), ``no_method`` for a
+  channel not offered for the amount now, ``attempt_open`` while a live
+  attempt of the same channel is being opened at the agent,
+  ``too_many_attempts`` when the invoice has ``MAX_ACTIVE_ATTEMPTS`` live
+  attempts already (contract 6, v0.15; DM-278, DM-281), and
+  ``agent_unavailable`` when the agent could not be reached.
+
+A live attempt (DM-281) is one ``created`` or ``pending``, on a connection
+available now, whose order still lives at the agent: until its action's
+``expires_at`` -- the term given to the agent with it -- or, with no action
+yet, until its ``created_at`` and the connection's ``attempt.lifetime_s`` of
+now. An attempt on a connection down, removed or past its term holds no
+place: the invoice is never locked by the state of the connections.
+
+One live attempt to a channel (owner, 2026-12-10). A choice of the channel
+of a live attempt whose action is kept, for the same amount charged, answers
+with that attempt and its action: nothing written, the agent not called --
+a reload or a "back" spends nothing. A live attempt of the channel with no
+action, younger than the connection's timeout of ``create_payment``, is
+being opened: ``attempt_open``, no second order. Older, it never reached the
+page (the request broke between its transactions): it holds no channel, and
+its place only while it lives. A live attempt charged otherwise (the fee or
+the limits changed) is not the human's total any more: a new attempt.
 
 The body is read strictly (``app.strict_json``): not JSON, a key twice,
 nesting too deep -- ``bad_signature``, as any body not of the form; the token
@@ -23,20 +41,21 @@ Two transactions and the agent's call between them, never under a lock:
 
 1. the token is taken as by the page (``app.invoices.check``, then
    ``app.invoices.accept``, the invoice held); an invoice not ``open`` is its
-   code; under the invoice's lock, its attempts still ``created`` or
-   ``pending`` are counted -- ``MAX_ACTIVE_ATTEMPTS`` of them already is
-   ``too_many_attempts``, nothing written: an attempt is a call to the
-   merchant's agent, and the page is open to anyone holding the token; the
-   channel must be among the quotes; the payment is written ``created`` with
-   the amount charged, the fee and the currency of now -- committed, so a
-   callback that comes at once finds it;
+   code; the channel must be among the quotes; under the invoice's lock its
+   live attempts are read with their actions: one of the channel answers as
+   above; ``MAX_ACTIVE_ATTEMPTS`` live already is ``too_many_attempts``,
+   nothing written -- an attempt is a call to the merchant's agent, and the
+   page is open to anyone holding the token; the payment is written
+   ``created`` with the amount charged, the fee and the currency of now --
+   committed, so a callback that comes at once finds it;
 2. ``create_payment`` through the boundary -- the item's name is the
    Brand's ``item_name`` in the invoice's language (TZ 13.12, DM-262);
 3. at the moment the boundary answered (or failed), the invoice, then the
-   payment, held: still ``created`` -- ``pending``,
-   or ``failed`` with ``invoice.attempt_failed agent_unavailable`` when the
-   call failed; no longer ``created`` (the agent's callback came first) --
-   nothing.
+   payment, held: the action is written whatever the status by then (a
+   callback may have come first: the action is still what the page was
+   told; DM-281); still ``created`` -- ``pending``, or ``failed`` with
+   ``invoice.attempt_failed agent_unavailable`` when the call failed; no
+   longer ``created`` -- no transition.
 
 The page never moves a payment to an end of the agent's or an invoice to
 ``paid`` or ``expired``: only ``created``, ``pending`` and ``failed`` of its
@@ -64,8 +83,10 @@ itself, and whatever of the payer it carries, is never stored nor logged.
 
 import hashlib
 import logging
+import uuid
 from collections.abc import Mapping
-from typing import Final
+from datetime import datetime, timedelta
+from typing import Final, NamedTuple
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
@@ -78,7 +99,7 @@ from app import strict_json
 from app.agents.boundary import NOT_TAKEN, ConnectionFailedError
 from app.agents.interface import CallbackRefused, PaymentRequest, RawReply, RawRequest
 from app.invoices import RefusalError, accept, check
-from app.ledger import append_fact, create_payment, transition
+from app.ledger import append_fact, create_payment, transition, write_action
 from app.settle import settle
 from app.state import PageState, refused
 
@@ -87,15 +108,35 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 MAX_ACTIVE_ATTEMPTS: Final = 3
-"""The attempts of one invoice still ``created`` or ``pending`` at most
-(contract 6, v0.14): not a rule of money -- a bound on calls to the
-merchant's agent from a page anyone holding the token may open."""
+"""The live attempts of one invoice at most (contract 6, v0.15): not a rule
+of money -- a bound on calls to the merchant's agent from a page anyone
+holding the token may open."""
 
 _INVOICE_ID = text("SELECT id FROM invoices WHERE key = :key")
-_ACTIVE_ATTEMPTS = text(
-    "SELECT count(*) FROM payments"
-    " WHERE invoice_id = :id AND status IN ('created', 'pending')"
+_OPEN_ATTEMPTS = text(
+    "SELECT p.id, p.channel, p.connection, p.charge, p.created_at,"
+    " a.kind, a.url, a.params, a.expires_at"
+    " FROM payments p LEFT JOIN payment_actions a ON a.payment_id = p.id"
+    " WHERE p.invoice_id = :id AND p.status IN ('created', 'pending')"
+    " AND p.connection = ANY(:available) ORDER BY p.created_at, p.id"
 )
+
+
+class _Open(NamedTuple):
+    """An attempt ``created`` or ``pending`` on a connection available, with
+    its action if it has one (``_OPEN_ATTEMPTS``)."""
+
+    id: uuid.UUID
+    channel: str
+    connection: str
+    charge: int
+    created_at: datetime
+    kind: str | None
+    url: str | None
+    params: dict[str, JsonValue] | None
+    expires_at: datetime | None
+
+
 _HOLD_INVOICE = text("SELECT key FROM invoices WHERE id = :id FOR UPDATE")
 _HOLD_PAYMENT = text("SELECT status FROM payments WHERE id = :id FOR UPDATE")
 
@@ -138,15 +179,23 @@ async def page_payment(request: Request) -> JSONResponse:
             invoice_id = (
                 await conn.execute(_INVOICE_ID, {"key": outcome.invoice.key})
             ).scalar_one()
-            active = (
-                await conn.execute(_ACTIVE_ATTEMPTS, {"id": invoice_id})
-            ).scalar_one()
-            if active >= MAX_ACTIVE_ATTEMPTS:
-                return refused("too_many_attempts")
             chosen = [q for q in outcome.channels if q.channel.id == body["channel"]]
             if not chosen:
                 return refused("no_method")
             quote = chosen[0]
+            found = await conn.execute(
+                _OPEN_ATTEMPTS, {"id": invoice_id, "available": sorted(available)}
+            )
+            live = [row for row in map(_Open._make, found) if _lives(state, row, at)]
+            for row in live:
+                if row.channel != quote.channel.id:
+                    continue
+                if row.kind is not None and row.charge == quote.charge:
+                    return _action(str(row.id), row.kind, row.params or {}, row.url)
+                if row.kind is None and _opening(state, row, at):
+                    return refused("attempt_open")
+            if len(live) >= MAX_ACTIVE_ATTEMPTS:
+                return refused("too_many_attempts")
             payment_id = await create_payment(
                 conn,
                 invoice_id=invoice_id,
@@ -183,6 +232,17 @@ async def page_payment(request: Request) -> JSONResponse:
     async with state.engine.begin() as conn:
         key = (await conn.execute(_HOLD_INVOICE, {"id": invoice_id})).scalar_one()
         status = (await conn.execute(_HOLD_PAYMENT, {"id": payment_id})).scalar_one()
+        if action is not None:
+            await write_action(
+                conn,
+                payment_id=payment_id,
+                invoice_id=invoice_id,
+                kind=action.kind,
+                url=action.url,
+                params=action.params,
+                expires_at=at + timedelta(seconds=payment_request.lifetime_s),
+                at=done,
+            )
         if status == "created":
             after = "pending" if action is not None else "failed"
             await transition(
@@ -199,6 +259,25 @@ async def page_payment(request: Request) -> JSONResponse:
     if action is None:
         return refused("agent_unavailable")
     return _action(str(payment_id), action.kind, action.params, action.url)
+
+
+def _lives(state: PageState, row: _Open, at: datetime) -> bool:
+    """Whether the attempt of ``row`` -- ``created`` or ``pending``, on a
+    connection available -- still lives at the agent at ``at``: until its
+    action's ``expires_at``, or with no action, until its ``created_at`` and
+    the connection's ``attempt.lifetime_s`` of now."""
+    if row.expires_at is not None:
+        expires = row.expires_at
+    else:
+        expires = row.created_at + timedelta(seconds=state.lifetime_s(row.connection))
+    return at < expires
+
+
+def _opening(state: PageState, row: _Open, at: datetime) -> bool:
+    """Whether the attempt of ``row``, with no action, may still be at its
+    call of ``create_payment``: younger than the call's timeout."""
+    limit = state.connections.limits(row.connection)["create_payment"]
+    return at - row.created_at < timedelta(seconds=limit)
 
 
 def _headers(request: Request) -> dict[str, str]:

@@ -46,8 +46,8 @@ h2 { font-size: 1.0625rem; margin: 1.25rem 0 0.75rem; }
 #notice { min-height: 1.4em; margin: 1rem 0 0; }
 #notice.refused, #notice.failure { color: var(--velpay-error); }
 
-/* The neutral text of a failure (DM-277): page.js hides it when the texts
-   came, and shows it at once (.now) when they did not. If page.js never ran,
+/* The neutral text of a failure (DM-277): page.js hides it as it starts
+   and shows it at once (.now) on a failure (DM-281). If page.js never ran,
    it appears by itself after a delay -- no flash of a failure on a page that
    loads, never a blank page on one that does not. */
 #fallback {

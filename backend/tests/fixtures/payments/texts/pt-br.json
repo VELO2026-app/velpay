@@ -16,6 +16,7 @@
   "code.expired": "[pt-br] This payment link has expired.",
   "code.already_paid": "[pt-br] This invoice is already paid.",
   "code.too_many_attempts": "[pt-br] Too many payments are open. Please try again later.",
+  "code.attempt_open": "[pt-br] This payment is opening. Please try again in a few seconds.",
   "code.bad_invoice": "[pt-br] This payment link is not valid.",
   "code.key_conflict": "[pt-br] This payment cannot be made. Please start again.",
   "code.bad_currency": "[pt-br] This currency is not accepted.",

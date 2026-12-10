@@ -5,7 +5,8 @@ the writers of DM-259 and DM-260 take the same functions).
 Each function writes within the transaction of the connection it is given and
 never commits: the caller commits, once, everything of one request. The order
 of locks is the header of ``app/models.py``: the invoice (its insertion or
-``SELECT ... FOR UPDATE``) -> the payment -> the journal -> the feed, last.
+``SELECT ... FOR UPDATE``) -> the payment -> the action (DM-281) -> the
+journal -> the feed, last.
 
 The database holds the rules too (migration 0002): a status without its
 journal row, a fact numbered otherwise than by the feed, a money field
@@ -158,6 +159,41 @@ async def create_payment(
         },
     )
     return ident
+
+
+_INSERT_ACTION = text(
+    "INSERT INTO payment_actions (payment_id, invoice_id, kind, url, params,"
+    " expires_at, created_at) VALUES (:payment_id, :invoice_id, :kind, :url,"
+    " CAST(:params AS jsonb), :expires_at, :at)"
+)
+
+
+async def write_action(
+    conn: AsyncConnection,
+    *,
+    payment_id: uuid.UUID,
+    invoice_id: uuid.UUID,
+    kind: str,
+    url: str | None,
+    params: Mapping[str, object],
+    expires_at: datetime,
+    at: datetime,
+) -> None:
+    """What the page was told to do for the payment the caller holds locked,
+    and until when its order lives at the agent (DM-281): written once,
+    never changed (migration 0004)."""
+    await conn.execute(
+        _INSERT_ACTION,
+        {
+            "payment_id": payment_id,
+            "invoice_id": invoice_id,
+            "kind": kind,
+            "url": url,
+            "params": json.dumps(dict(params), separators=(",", ":")),
+            "expires_at": expires_at,
+            "at": at,
+        },
+    )
 
 
 async def transition(

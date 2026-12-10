@@ -193,14 +193,17 @@ async function loadTexts() {
   return readTexts(response.status, body);
 }
 
+// The script runs: the neutral text of a failure is its to show (fail()),
+// not the delay of page.css -- hidden first, before anything is awaited, so
+// a page that loads slowly never shows a failure it has not had (DM-281).
 async function run() {
+  element("fallback").hidden = true;
   const found = await loadTexts();
   if (found === null) {
     fail();
     return;
   }
   texts = found.texts;
-  element("fallback").hidden = true;
   document.documentElement.lang = found.lang;
   document.title = texts.title;
   element("title").textContent = texts.title;

@@ -22,6 +22,13 @@ on from the last payment asked, so a payment the agent keeps ``pending``
 does not hold the first places for ever. A step that finds fewer than
 ``BATCH`` starts the next from the beginning.
 
+An answer of one order not of the agent's form (``OrderOdd``, DM-281) is
+not an error of the connection: the step collects them, asks the
+connection's ``probe`` once for all of them (``odd_is_the_order``) and, if
+the agent answers as itself, logs each order (``reconcile.order_odd``, at
+most once in ``ODD_LOG_S``) and leaves it as it is; if not, the format
+changed, and the boundary counted it.
+
 A failure is one item's (DM-278): of one payment or one invoice, it is
 logged (``reconcile.failed``, the kind of the error and the item) and the
 step goes on with the next; a failure of the step itself is logged the same
@@ -32,6 +39,7 @@ None of these numbers is a rule of money: they say how often velpay looks.
 
 import asyncio
 import logging
+import time
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -41,6 +49,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.agents.boundary import ConnectionFailedError, Connections
+from app.agents.interface import OrderOdd
 from app.configuration.loader import ActiveProfile
 from app.ledger import append_fact, transition
 from app.settle import settle
@@ -65,6 +74,9 @@ _DUE_PAYMENTS = text(
 )
 _START: Final = (datetime.min.replace(tzinfo=UTC), uuid.UUID(int=0))
 """The cursor before every payment."""
+ODD_LOG_S: Final = 3600
+"""An odd order is logged at most once in this many seconds (DM-281): the
+walk asks it again every round, and the log is for a person, not a counter."""
 
 
 def _failed(error: Exception, item: str | None = None, ident: object = None) -> None:
@@ -95,6 +107,7 @@ class Reconciler:
         self._active = active
         self._clock = clock
         self._cursor: tuple[datetime, uuid.UUID] = _START
+        self._odd_logged: dict[uuid.UUID, float] = {}
 
     async def expire_invoices(self) -> int:
         """Every due invoice, one transaction each; how many expired."""
@@ -147,18 +160,58 @@ class Reconciler:
             ).all()
         self._cursor = (due[-1][2], due[-1][0]) if len(due) == BATCH else _START
         written = 0
+        odd: dict[str, list[uuid.UUID]] = {}
         for payment_id, connection, _ in due:
             try:
-                written += await self._ask(payment_id, connection)
+                asked = await self._ask(payment_id, connection)
             except Exception as error:  # one payment's failure: the next goes on
                 _failed(error, "payment", payment_id)
+                continue
+            if asked is None:
+                odd.setdefault(connection, []).append(payment_id)
+            else:
+                written += asked
+        for connection, orders in sorted(odd.items()):
+            await self._odd(connection, orders)
         return written
 
-    async def _ask(self, payment_id: uuid.UUID, connection: str) -> int:
+    async def _odd(self, connection: str, orders: list[uuid.UUID]) -> None:
+        """The odd answers of one connection in this step: one ``probe``
+        (``odd_is_the_order``). The agent answers as itself -- each order is
+        logged (``reconcile.order_odd``), at most once in ``ODD_LOG_S``, and
+        left as it is; it does not -- the boundary counted it, nothing of the
+        orders is logged here."""
+        try:
+            if not await self._connections.odd_is_the_order(connection):
+                return
+        except Exception as error:  # the step goes on with the next connection
+            _failed(error)
+            return
+        now = time.monotonic()
+        for payment_id in orders:
+            last = self._odd_logged.get(payment_id)
+            if last is not None and now - last < ODD_LOG_S:
+                continue
+            self._odd_logged[payment_id] = now
+            logger.warning(
+                "the agent's status of payment %s is not of its form",
+                payment_id,
+                extra={
+                    "event": "reconcile.order_odd",
+                    "ctx": {"connection": connection, "payment": str(payment_id)},
+                },
+            )
+
+    async def _ask(self, payment_id: uuid.UUID, connection: str) -> int | None:
+        """How many outcomes the answer wrote (0 or 1); ``None`` for an answer
+        of the order not of the agent's form (``OrderOdd``): nothing written,
+        the step tells it from a format changed."""
         try:
             answer = await self._connections.status(connection, payment_id)
         except ConnectionFailedError:
             return 0  # the boundary counted and logged it; asked again later
+        if isinstance(answer, OrderOdd):
+            return None
         lifetime = self._active.connections[connection].attempt.lifetime_s
         async with self._engine.begin() as conn:
             outcome = await settle(

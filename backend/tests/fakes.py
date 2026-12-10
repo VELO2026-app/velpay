@@ -26,6 +26,7 @@ from app.agents.interface import (
     CallbackRefused,
     Connection,
     HttpClient,
+    OrderOdd,
     PageAction,
     PaymentRequest,
     RawReply,
@@ -129,7 +130,7 @@ class FakeAdapter:
     async def callback_reply(self, verdict: Verified) -> RawReply:
         return await self.script.take("callback_reply", verdict)  # type: ignore[return-value]
 
-    async def status(self, payment_id: uuid.UUID) -> Verified | Unknown:
+    async def status(self, payment_id: uuid.UUID) -> Verified | Unknown | OrderOdd:
         return await self.script.take("status", payment_id)  # type: ignore[return-value]
 
     async def probe(self) -> None:

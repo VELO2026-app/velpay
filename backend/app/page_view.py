@@ -13,8 +13,9 @@ as a whole.
   ones an action may lead to); and the neutral text of a failure
   (``NEUTRAL["failure"]`` of ``app.brand``, set in at the start), shown when
   the texts never came or ``page.js`` never ran -- by ``page.css`` after a
-  delay, by ``page.js`` at once on a failure; ``page.js`` hides it when the
-  texts came (DM-277: the page is never blank);
+  delay, by ``page.js`` at once on a failure; ``page.js`` hides it as it
+  starts (DM-277: the page is never blank; DM-281: never a failure on a page
+  that loads slowly);
 * ``GET /page.css``, ``/logic.js``, ``/page.js`` -- the files;
 * ``GET /v1/page/texts?lang=<tag>`` -- ``{"lang", "texts", "logo"}``: the
   texts of the language the server chose (``app.brand``, contract 8.2) and

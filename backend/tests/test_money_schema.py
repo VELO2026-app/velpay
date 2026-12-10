@@ -80,6 +80,15 @@ COLUMNS = {
         "status_changed_at",
         "created_at",
     ],
+    "payment_actions": [  # DM-281: what the page was told, insert only
+        "payment_id",
+        "invoice_id",
+        "kind",
+        "url",
+        "params",
+        "expires_at",
+        "created_at",
+    ],
     "published": ["id", "body_hash"],  # DM-259: the hash of the last profile told
     "status_log": [
         "id",

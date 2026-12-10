@@ -47,11 +47,12 @@ def everything_a_browser_can_send(client: TestClient) -> None:
             "/v1/page/payment",
             json={"token": token(key="k-2", amount=10_000), "channel": channel},
         )
+    # Changed by DM-281: the last choice repeats the first (k-1, card) while
+    # its attempt lives -- it answers with that attempt, the agent is not
+    # called: three orders, not four.
     script("c1").expect("create_payment", returns=ACTION).expect(
         "create_payment", given=ANY, raises=RuntimeError("down")
-    ).expect("create_payment", given=ANY, hangs=True).expect(
-        "create_payment", returns=ACTION
-    )
+    ).expect("create_payment", given=ANY, hangs=True)
     for tok, channel in [
         (token(), "card"),
         (token(), "qr"),
@@ -91,7 +92,7 @@ def test_no_input_of_the_pages_changes_an_outcome(
     assert statuses(migrated_db, "payments") == ["failed", "pending"]
     assert statuses(migrated_db, "invoices") == ["open", "refused"]
     assert outcome_facts(migrated_db) == 0
-    assert query_scalar(migrated_db, "SELECT count(*) FROM payments") == 4
+    assert query_scalar(migrated_db, "SELECT count(*) FROM payments") == 3
 
 
 def test_the_agent_s_callback_does_what_the_pages_cannot(

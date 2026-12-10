@@ -69,6 +69,7 @@ from app.agents.interface import (
     Call,
     CallbackRefused,
     HttpClient,
+    OrderOdd,
     PageAction,
     PaymentRequest,
     RawReply,
@@ -171,6 +172,10 @@ def _verified(verdict: object, payment_id: uuid.UUID | None = None) -> bool:
 
 def _unknown(verdict: object, payment_id: uuid.UUID) -> bool:
     return isinstance(verdict, Unknown) and verdict.payment_id == payment_id
+
+
+def _odd(verdict: object, payment_id: uuid.UUID) -> bool:
+    return isinstance(verdict, OrderOdd) and verdict.payment_id == payment_id
 
 
 def _parsed(verdict: object) -> bool:
@@ -328,17 +333,41 @@ class Connections:
         self._succeeded(ident)
         return action
 
-    async def status(self, ident: str, payment_id: uuid.UUID) -> Verified | Unknown:
+    async def status(
+        self, ident: str, payment_id: uuid.UUID
+    ) -> Verified | Unknown | OrderOdd:
         """``Unknown`` -- the agent has no such order -- is an answer in form,
-        a success of the connection (DM-260)."""
+        a success of the connection (DM-260). ``OrderOdd`` -- an answer of
+        this order not of the agent's form -- is neither a success nor an
+        error (DM-281): one order is not the connection. The caller asks
+        ``odd_is_the_order`` once for all the odd answers of its step."""
         verdict = await self._call(
             ident,
             "status",
             lambda a: a.status(payment_id),
-            lambda v: _verified(v, payment_id) or _unknown(v, payment_id),
+            lambda v: (
+                _verified(v, payment_id)
+                or _unknown(v, payment_id)
+                or _odd(v, payment_id)
+            ),
         )
-        self._succeeded(ident)
+        if not isinstance(verdict, OrderOdd):
+            self._succeeded(ident)
         return verdict
+
+    async def odd_is_the_order(self, ident: str) -> bool:
+        """After odd answers of a connection's orders: one ``probe`` (DM-281).
+        In form -- the agent answers as itself, so the odd answers are of
+        their orders: true, and nothing counted. Not in form -- the format
+        changed: one error of the connection, counted and logged as any;
+        false. Once a step of the reconciliation, however many odd answers:
+        never a call of the agent per odd order."""
+        try:
+            await self._call(ident, "probe", lambda a: a.probe(), _none)
+        except ConnectionFailedError:
+            return False
+        self._succeeded(ident)
+        return True
 
     async def parse_callback(
         self, ident: str, request: RawRequest

@@ -146,6 +146,17 @@ class Unknown:
 
 
 @dataclass(frozen=True)
+class OrderOdd:
+    """The agent answered of one order, and the answer is not of its form
+    (DM-281): a signature that does not hold, another order, no status and no
+    "not found", a status or an amount not of the agent. Not an error of the
+    connection by itself -- one order is not the connection; the boundary
+    asks ``probe`` once to tell one odd order from a format changed."""
+
+    payment_id: uuid.UUID
+
+
+@dataclass(frozen=True)
 class CallbackRefused:
     """A callback the adapter could not take (DM-278).
 
@@ -187,9 +198,11 @@ class Adapter(Protocol):
         take it answers itself, not 2xx (DM-260)."""
         ...
 
-    async def status(self, payment_id: uuid.UUID) -> Verified | Unknown:
-        """What the payment came to, asked of the agent (reconciliation), or
-        ``Unknown`` when the agent has no such order."""
+    async def status(self, payment_id: uuid.UUID) -> Verified | Unknown | OrderOdd:
+        """What the payment came to, asked of the agent (reconciliation),
+        ``Unknown`` when the agent has no such order, ``OrderOdd`` when its
+        answer of this order is not of its form. An answer not of the agent at
+        all (not 200, not JSON of an object) raises."""
         ...
 
     async def probe(self) -> None:

@@ -33,6 +33,7 @@ from pydantic import ValidationError
 from app.agents.interface import (
     CallbackRefused,
     Connection,
+    OrderOdd,
     PageAction,
     PaymentRequest,
     RawRequest,
@@ -725,8 +726,7 @@ def test_an_order_the_agent_has_not_is_unknown(code: object) -> None:
         answering(found(orderReference="00000000-0000-4000-8000-000000000002")),
         answering(found(merchantSignature="0" * 32)),
         answering(found(transactionStatus="Settled")),
-        answering(found(), status=502),
-        lambda _: httpx.Response(200, content=b"not json"),
+        answering(found(merchantAccount="another_merchant")),
     ],
     ids=[
         "no status and another code",
@@ -734,13 +734,33 @@ def test_an_order_the_agent_has_not_is_unknown(code: object) -> None:
         "another order found",
         "a signature that does not hold",
         "a status not of the page",
-        "a 5xx",
-        "not JSON",
+        "another account",
     ],
 )
-def test_an_answer_of_check_status_not_of_the_form_is_an_error(
+def test_an_answer_of_check_status_odd_of_the_order_is_order_odd(
     handler: Handler,
 ) -> None:
+    """Changed by DM-281: an answer of the order not of the form was an
+    error of the connection; now it is ``OrderOdd`` -- one order is not the
+    connection, the boundary tells it from a format changed by ``probe``."""
+    adapter, _ = make(handler)
+    assert run(adapter.status(PAYMENT)) == OrderOdd(payment_id=PAYMENT)
+
+
+@pytest.mark.parametrize(
+    "handler",
+    [
+        answering(found(), status=502),
+        lambda _: httpx.Response(200, content=b"not json"),
+        lambda _: httpx.Response(200, json=[]),
+    ],
+    ids=["a 5xx", "not JSON", "not an object"],
+)
+def test_an_answer_of_check_status_not_of_the_agent_is_an_error(
+    handler: Handler,
+) -> None:
+    """The pair: an answer that is not the agent's at all -- still an error
+    of the connection."""
     adapter, _ = make(handler)
     with pytest.raises(FormError):
         run(adapter.status(PAYMENT))
