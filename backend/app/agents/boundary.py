@@ -319,8 +319,11 @@ class Connections:
         health = self._health.get(ident)
         return health if health is not None else self._finishing.get(ident)
 
-    def _failed(self, ident: str, call: Call, kind: str, event: str) -> None:
-        """Logged for every connection; counted only for an offered one."""
+    def _failed(
+        self, ident: str, call: Call, kind: str, event: str, counted: bool = True
+    ) -> None:
+        """Logged for every connection; counted only for an offered one, and
+        only when ``counted``."""
         logger.warning(
             "%s: %s failed (%s)",
             ident,
@@ -332,7 +335,7 @@ class Connections:
             },
         )
         health = self._health.get(ident)
-        if health is None:
+        if health is None or not counted:
             return
         health.failures += 1
         if health.unhealthy_since is not None:
@@ -370,6 +373,12 @@ class Connections:
             self._failed(ident, call, type(error).__name__, "connection.error")
             raise ConnectionFailedError(ident, call) from None
         if time.monotonic() - started > limit:
+            if _unconfirmed(result):
+                # The loop stood still -- a fact to see in the log -- but over
+                # a request nothing confirms: anyone may send it, so it never
+                # counts (DM-287). It is answered as any unconfirmed one.
+                self._failed(ident, call, "blocked", "connection.blocked", False)
+                return result
             self._failed(ident, call, "blocked", "connection.blocked")
             raise ConnectionFailedError(ident, call)
         if not in_form(result):
@@ -437,7 +446,9 @@ class Connections:
         """A request not confirmed (``unconfirmed``: no signature that
         holds, whatever the body) is not the connection's error -- anyone may
         send it, and it must not take a merchant down; a confirmed request
-        not of the agent's form (``form``) is (DM-278)."""
+        not of the agent's form (``form``) is (DM-278). Not even a parse that
+        blocked the loop counts when it is unconfirmed: it is logged
+        (``connection.blocked``) and answered as unconfirmed (DM-287)."""
         verdict = await self._call(
             ident, "parse_callback", lambda a: a.parse_callback(request), _parsed
         )
@@ -486,6 +497,12 @@ class Connections:
         while True:
             await self.probe_due()
             await asyncio.sleep(every_s)
+
+
+def _unconfirmed(result: object) -> bool:
+    """A callback no signature confirms (DM-278): it says nothing of the
+    agent, and nothing of it -- its form, its time -- counts (DM-287)."""
+    return isinstance(result, CallbackRefused) and result.reason == "unconfirmed"
 
 
 def _none(result: object) -> bool:

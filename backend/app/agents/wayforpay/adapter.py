@@ -38,8 +38,10 @@ among them -- live only in the string of the signature, in memory, never
 kept nor logged (TZ 13.11); every other field is dropped. The amount is a
 ``Decimal`` of the number's own text (TZ 13.4), never a float. A body not
 JSON of an object (nested too deep too), a signed field missing or of no
-string or number, no ``merchantSignature``, a signature that does not hold:
-``unconfirmed`` -- nothing of it comes from the agent. Only after the
+string or number, no ``merchantSignature``, a signature that does not hold,
+any exception at all before the signature holds (DM-287): ``unconfirmed`` --
+nothing of it comes from the agent. A Check Status answer the same way is
+``OrderOdd``. Only after the
 signature holds is the rest checked, and a refusal there is ``form``
 (DM-278).
 
@@ -367,15 +369,15 @@ class WayForPay:
     async def parse_callback(self, request: RawRequest) -> Verified | CallbackRefused:
         """Two steps (DM-278). Confirmed or not: JSON of an object, every
         signed field and the signature -- anything wrong is ``unconfirmed``,
-        whoever sent it. Then the form of what the signature confirms --
-        anything wrong is ``form``: the agent changed its format."""
+        whoever sent it, and so is any exception of the step, of whatever
+        kind (DM-287): until the signature holds nothing of the request is
+        the agent's, and nothing of it may count against the connection.
+        Then the form of what the signature confirms -- anything wrong is
+        ``form``: the agent changed its format."""
         try:
             found = _json(request.body)
-        except FormError:
-            return CallbackRefused(reason="unconfirmed")
-        try:
             parts = self._confirmed(found)
-        except _UnconfirmedError:
+        except Exception:  # nothing is confirmed yet: no kind is the agent's
             return CallbackRefused(reason="unconfirmed")
         try:
             return self._checked(found, parts)
@@ -451,13 +453,23 @@ class WayForPay:
         """The texts of the signed fields of a callback or a Check Status
         answer whose signature holds; ``_UnconfirmedError`` if a signed field or
         the signature is missing or not of its type, or the signature does
-        not hold -- nothing of the request is confirmed yet."""
-        parts = [_text(found.get(name), name) for name in SIGNED]
-        given = found.get("merchantSignature")
-        if not isinstance(given, str):
-            raise _UnconfirmedError("no merchantSignature")
-        if not hmac.compare_digest(sign(self._key, parts), given):
-            raise _UnconfirmedError("the signature does not hold")
+        not hold -- nothing of the request is confirmed yet -- and for any
+        exception on the way to it, whatever its kind (DM-287): a signature
+        of a character ``compare_digest`` does not take (``TypeError``), a
+        lone surrogate in a signed field (``UnicodeEncodeError`` of ``sign``),
+        or one not met yet. ``CancelledError`` and the like are no
+        ``Exception`` and pass."""
+        try:
+            parts = [_text(found.get(name), name) for name in SIGNED]
+            given = found.get("merchantSignature")
+            if not isinstance(given, str):
+                raise _UnconfirmedError("no merchantSignature")
+            if not hmac.compare_digest(sign(self._key, parts), given):
+                raise _UnconfirmedError("the signature does not hold")
+        except _UnconfirmedError:
+            raise
+        except Exception as error:  # any kind on the way: still unconfirmed
+            raise _UnconfirmedError(type(error).__name__) from None
         return parts
 
     def _checked(self, found: dict[str, object], parts: list[str]) -> Verified:
