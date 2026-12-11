@@ -22,6 +22,9 @@ from app.settle import CODES, settle
 
 AT = datetime(2026, 12, 8, 10, 0, tzinfo=UTC)
 LATER = AT + timedelta(minutes=5)
+ASKED = AT + timedelta(minutes=4)
+"""When the agent's status was asked: after every status ``make`` writes
+(at most ``AT`` + 2 s), before ``LATER`` the outcome is applied at."""
 LIFETIME_S = 900
 IAT = 1_765_000_000
 PAID_DATA = {"amount": 50_000, "currency": "EUR"}
@@ -94,13 +97,20 @@ def apply(
     outcome: Verified | Unknown,
     connection: str = "c1",
     at: datetime = LATER,
+    asked_at: datetime | None = None,
 ) -> str:
     async def go() -> str:
         engine = make_engine(url)
         try:
             async with engine.begin() as conn:
                 return await settle(
-                    conn, payment_id, outcome, connection, LIFETIME_S, at
+                    conn,
+                    payment_id,
+                    outcome,
+                    connection,
+                    LIFETIME_S,
+                    at,
+                    asked_at=asked_at,
                 )
         finally:
             await engine.dispose()
@@ -231,8 +241,12 @@ def test_approved(
     after_invoice: str,
     fact: str,
 ) -> None:
+    """Changed by DM-288: the outcome is the agent's status asked at
+    ``ASKED``, after every end ``make`` writes -- an ``approved`` over an
+    unpaid end counts only so; without it, ``test_refund_late.py``."""
     ident = make(migrated_db, payment, invoice)
-    assert apply(migrated_db, ident, verified(ident, "approved")) == "applied"
+    outcome = verified(ident, "approved")
+    assert apply(migrated_db, ident, outcome, asked_at=ASKED) == "applied"
     data: dict[str, object] = dict(PAID_DATA)
     if fact == "invoice.overpaid":
         data["payment"] = str(ident)

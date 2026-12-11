@@ -209,10 +209,12 @@ def test_a_failure_of_one_payment_does_not_stop_the_others(
     for ident in (first, broken, last):
         script("c1").expect("status", given=ident, returns=verdict(ident, "approved"))
 
-    async def failing(conn: object, payment_id: uuid.UUID, *rest: object) -> str:
+    async def failing(
+        conn: object, payment_id: uuid.UUID, *rest: object, **named: object
+    ) -> str:
         if payment_id == broken:
             raise OSError("the database went away")
-        return await settle(conn, payment_id, *rest)  # type: ignore[arg-type]
+        return await settle(conn, payment_id, *rest, **named)  # type: ignore[arg-type]
 
     monkeypatch.setattr("app.reconcile.settle", failing)
     with caplog.at_level(logging.WARNING, logger="app.reconcile"):

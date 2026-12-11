@@ -38,7 +38,15 @@ from app.ledger import create_invoice, create_payment, write_action
 from app.models import THREE_YEARS_S
 from app.settle import settle
 from tests.fakes import script
-from tests.test_reconcile_fair import AT, IAT, World, payments, status_of, verdict
+from tests.test_reconcile_fair import (
+    AT,
+    IAT,
+    LATE,
+    World,
+    payments,
+    status_of,
+    verdict,
+)
 
 TERM = timedelta(seconds=900)
 """``attempt.lifetime_s`` of the world, unless a test says otherwise."""
@@ -278,13 +286,19 @@ def test_an_unknown_order_without_action_keeps_the_configuration_s_term(
 # -- a late payment and the race -----------------------------------------------------
 
 
-def apply(url: str, ident: uuid.UUID, outcome: Verified | OrderOdd) -> str:
+def apply(
+    url: str,
+    ident: uuid.UUID,
+    outcome: Verified | OrderOdd,
+    asked_at: datetime | None = None,
+    at: datetime = AT + timedelta(hours=1),
+) -> str:
     async def go() -> str:
         engine = make_engine(url)
         try:
             async with engine.begin() as conn:
                 return await settle(
-                    conn, ident, outcome, "c1", 900, AT + timedelta(hours=1)
+                    conn, ident, outcome, "c1", 900, at, asked_at=asked_at
                 )
         finally:
             await engine.dispose()
@@ -295,13 +309,19 @@ def apply(url: str, ident: uuid.UUID, outcome: Verified | OrderOdd) -> str:
 def test_a_success_after_the_expiry_is_a_late_payment(
     world: World, migrated_db: str
 ) -> None:
-    """The agent's callback ``approved`` after the odd order expired: the
-    function of every outcome (``settle``) takes ``expired -> approved`` and
-    the invoice is paid; the same callback again writes nothing."""
+    """The agent's ``approved`` after the odd order expired, asked of it after
+    the expiry was written (DM-288): the function of every outcome
+    (``settle``) takes ``expired -> approved`` and the invoice is paid; the
+    same answer again writes nothing. Changed by DM-288: an ``approved`` over
+    an unpaid end counts only as the agent's status asked after that end
+    (the test ``test_refund_late.py`` has the callback's way to it)."""
     [strange] = payments(migrated_db, ("c1", 0))
     odd_step(world, strange)
-    assert apply(migrated_db, strange, verdict(strange, "approved")) == "applied"
-    assert apply(migrated_db, strange, verdict(strange, "approved")) == "kept"
+    asked = LATE + timedelta(seconds=1)
+    later = LATE + timedelta(seconds=2)
+    approved = verdict(strange, "approved")
+    assert apply(migrated_db, strange, approved, asked, later) == "applied"
+    assert apply(migrated_db, strange, approved, asked, later) == "kept"
     assert status_of(migrated_db, strange) == "approved"
     assert [row[:2] for row in facts(migrated_db)] == [
         ("invoice.attempt_failed", '{"code": "attempt_expired"}'),
@@ -321,8 +341,12 @@ def test_a_success_first_leaves_nothing_to_expire(migrated_db: str) -> None:
 
 def test_the_expiry_and_a_success_at_once_make_one_payment(migrated_db: str) -> None:
     """A third holder keeps the invoice's row; the expiry and the success
-    wait on it, each in its own transaction; it lets go -- whichever comes
-    first, the payment is ``approved`` and the invoice paid, once."""
+    (the agent's callback) wait on it, each in its own transaction; it lets
+    go -- whichever comes first, the payment is ``approved`` and the invoice
+    paid, once. Changed by DM-288: when the expiry comes first, the callback's
+    ``approved`` finds an unpaid end and is ``confirm``, nothing written; the
+    agent's status asked after the expiry (the callback's way, app.payments)
+    then pays it."""
     [strange] = payments(migrated_db, ("c1", 0))
 
     async def go() -> None:
@@ -345,13 +369,18 @@ def test_the_expiry_and_a_success_at_once_make_one_payment(migrated_db: str) -> 
                 ]
                 await asyncio.sleep(0.3)
                 assert not any(task.done() for task in tasks)
-            results = await asyncio.gather(*tasks)
-            assert "applied" in results
+            expiry, success = await asyncio.gather(*tasks)
+            assert (expiry, success) in (("applied", "confirm"), ("kept", "applied"))
         finally:
             for engine in engines:
                 await engine.dispose()
 
     asyncio.run(go())
+    if status_of(migrated_db, strange) == "expired":
+        asked = LATE + timedelta(seconds=1)
+        later = LATE + timedelta(seconds=2)
+        approved = verdict(strange, "approved")
+        assert apply(migrated_db, strange, approved, asked, later) == "applied"
     assert status_of(migrated_db, strange) == "approved"
     paid = [row for row in facts(migrated_db) if row[0] == "invoice.paid"]
     assert len(paid) == 1

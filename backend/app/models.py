@@ -98,7 +98,10 @@ FACT_TYPES: Final = (
 
 Entity = Literal["invoice", "payment"]
 
-_UNPAID: Final = ("declined", "cancelled", "expired", "failed")
+UNPAID: Final = ("declined", "cancelled", "expired", "failed")
+"""The unpaid ends of a payment: none is final -- each may still become
+``approved`` (below), but only as ``app.settle`` allows: by the agent's
+answer asked after the end was written (DM-288)."""
 
 TRANSITIONS: Final[dict[Entity, frozenset[tuple[str | None, str]]]] = {
     "invoice": frozenset(
@@ -116,10 +119,11 @@ TRANSITIONS: Final[dict[Entity, frozenset[tuple[str | None, str]]]] = {
             (None, "created"),
             ("created", "pending"),
             ("created", "failed"),
-            *(("pending", status) for status in ("approved", *_UNPAID)),
-            # Money the agent took is never lost: its callback or the
-            # reconciliation says approved after any unpaid end.
-            *((status, "approved") for status in _UNPAID),
+            *(("pending", status) for status in ("approved", *UNPAID)),
+            # Money the agent took is never lost: approved after any unpaid
+            # end -- taken only from the agent's status asked after that end
+            # was written, never from an older message (DM-288, app.settle).
+            *((status, "approved") for status in UNPAID),
         }
     ),
 }

@@ -14,7 +14,15 @@ invoice's (the grid of the gate of DM-260):
   ``expired`` to ``paid`` with ``invoice.paid`` (a late payment is paid,
   always -- TZ 9.6), an invoice already ``paid`` stays and the fact is
   ``invoice.overpaid`` (contract 5.2). An unpaid end may still become
-  ``approved``: the money was taken.
+  ``approved`` -- the money was taken (DM-256) -- but only by the agent's
+  status asked after that end was written (DM-288): ``asked_at``, the moment
+  the agent's status was asked, later than the payment's
+  ``status_changed_at``. A callback is a message of a past event, kept and
+  repeated by the agent for days; a refund or a void after it changes the
+  present, not the message. So an ``approved`` over an unpaid end with no
+  such ``asked_at`` -- a callback, or an answer of the reconciliation asked
+  before the end -- writes nothing and is ``confirm``: the caller asks the
+  agent now (``app.payments``) or lets it go (``app.reconcile``).
 * ``declined``, ``cancelled``, ``expired``, ``failed`` -- the payment to it
   with ``invoice.attempt_failed`` and its code (``CODES``).
 * ``pending`` -- a payment still ``created`` to ``pending``; else nothing.
@@ -49,15 +57,16 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.agents.interface import OrderOdd, Unknown, Verified
 from app.ledger import append_fact, transition
-from app.models import allowed
+from app.models import UNPAID, allowed
 
 logger = logging.getLogger(__name__)
 
-Settled = Literal["applied", "kept", "unknown_payment", "mismatch"]
+Settled = Literal["applied", "kept", "unknown_payment", "mismatch", "confirm"]
 """``applied`` -- something was written; ``kept`` -- nothing to write (a
 repeat, an outcome the table does not allow, too early to expire);
 ``unknown_payment`` -- no such payment; ``mismatch`` -- the verdict is not
-the payment's."""
+the payment's; ``confirm`` -- an ``approved`` over an unpaid end not asked of
+the agent after that end: nothing written (DM-288)."""
 
 CODES: Final = {
     "declined": "declined",
@@ -74,8 +83,8 @@ _INVOICE = text(
     "SELECT key, amount, currency, status FROM invoices WHERE id = :id FOR UPDATE"
 )
 _PAYMENT = text(
-    "SELECT connection, charge, currency, status, created_at FROM payments"
-    " WHERE id = :id FOR UPDATE"
+    "SELECT connection, charge, currency, status, status_changed_at, created_at"
+    " FROM payments WHERE id = :id FOR UPDATE"
 )
 _EXPIRES = text("SELECT expires_at FROM payment_actions WHERE payment_id = :id")
 
@@ -87,8 +96,11 @@ async def settle(
     connection: str,
     lifetime_s: int,
     at: datetime,
+    asked_at: datetime | None = None,
 ) -> Settled:
-    """Apply ``outcome`` of the payment ``payment_id`` of ``connection``."""
+    """Apply ``outcome`` of the payment ``payment_id`` of ``connection``;
+    ``asked_at`` -- when the agent's status that gave ``outcome`` was asked,
+    ``None`` for a callback."""
     invoice_id = (
         await conn.execute(_INVOICE_OF, {"id": payment_id})
     ).scalar_one_or_none()
@@ -148,6 +160,12 @@ async def settle(
             },
         )
         return "kept"
+    if (
+        result == "approved"
+        and status in UNPAID
+        and (asked_at is None or asked_at <= payment.status_changed_at)
+    ):
+        return "confirm"
     if status == "created":
         await move("pending")
     await move(result)

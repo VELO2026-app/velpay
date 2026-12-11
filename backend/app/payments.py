@@ -78,6 +78,23 @@ no payment of velpay is taken (``callback.unknown_payment``): a payment
 deleted after its term or an order of another site of the merchant -- the
 agent need not send it again.
 
+An ``approved`` over an unpaid end of the payment (``settle`` answers
+``confirm``, nothing written: DM-288) is a message of the past -- the agent
+repeats a callback for days, and a refund or a void may have come after it.
+velpay asks the agent's present status (``status``, through the boundary,
+outside any transaction) and settles that answer, asked after the end was
+written:
+
+* ``approved`` -- a late payment, paid (TZ 9.6): taken;
+* an unpaid end -- the payment is not paid now (refunded, voided, declined):
+  the outcome is what was written already, the callback is taken and logged
+  (``callback.superseded``) -- the agent need not send an old message again;
+* anything else -- the call failed, ``pending``, ``Unknown``, ``OrderOdd``,
+  an amount or a currency not the payment's, a question not later than the
+  end by velpay's clock (a clock set back) -- ``503``: not taken, the agent
+  sends it again and velpay asks again. Another callback's question that
+  paid the payment meanwhile leaves this one ``kept``: taken.
+
 Each callback is one line of the log (``callback.received``): the
 connection, the verdict and the sha256 of the body (TZ 10.13). The body
 itself, and whatever of the payer it carries, is never stored nor logged.
@@ -99,7 +116,13 @@ from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from app import strict_json
 from app.agents.boundary import NOT_TAKEN, ConnectionFailedError
-from app.agents.interface import CallbackRefused, PaymentRequest, RawReply, RawRequest
+from app.agents.interface import (
+    CallbackRefused,
+    PaymentRequest,
+    RawReply,
+    RawRequest,
+    Verified,
+)
 from app.invoices import RefusalError, accept, check
 from app.ledger import append_fact, create_payment, transition, write_action
 from app.settle import settle
@@ -379,6 +402,8 @@ async def callback(connection: str, request: Request) -> Response:
             },
         )
         return _reply(NOT_TAKEN)
+    if outcome == "confirm":
+        return await _confirm(state, connection, body, verdict)
     if outcome == "unknown_payment":
         logger.warning(
             "a callback of %s names no payment",
@@ -386,6 +411,64 @@ async def callback(connection: str, request: Request) -> Response:
             extra={
                 "event": "callback.unknown_payment",
                 "ctx": {"connection": connection, "payment": str(verdict.payment_id)},
+            },
+        )
+    return _reply(await state.connections.callback_reply(connection, verdict))
+
+
+async def _confirm(
+    state: PageState, connection: str, body: bytes, verdict: Verified
+) -> Response:
+    """An ``approved`` callback over an unpaid end (the module's docstring):
+    the agent's status asked now and settled with the moment it was asked."""
+    asked_at = state.clock()
+    try:
+        answer = await state.connections.status(connection, verdict.payment_id)
+    except ConnectionFailedError:
+        _log(connection, body, "checked:error")
+        return _reply(NOT_TAKEN)
+    if not isinstance(answer, Verified) or answer.result == "pending":
+        found = answer.result if isinstance(answer, Verified) else "odd"
+        _log(connection, body, f"checked:{found}")
+        return _reply(NOT_TAKEN)
+    try:
+        async with state.engine.begin() as conn:
+            outcome = await settle(
+                conn,
+                verdict.payment_id,
+                answer,
+                connection,
+                state.lifetime_s(connection),
+                state.clock(),
+                asked_at=asked_at,
+            )
+    except (DBAPIError, OSError, PoolTimeoutError) as error:
+        _log(connection, body, f"checked:{answer.result}", f"db:{type(error).__name__}")
+        return _reply(NOT_TAKEN)
+    _log(connection, body, f"checked:{answer.result}", outcome)
+    if outcome == "mismatch":
+        logger.error(
+            "the agent's status of payment %s does not match it",
+            verdict.payment_id,
+            extra={
+                "event": "callback.mismatch",
+                "ctx": {"connection": connection, "payment": str(verdict.payment_id)},
+            },
+        )
+    if outcome not in ("applied", "kept"):
+        return _reply(NOT_TAKEN)
+    if answer.result != "approved":
+        logger.warning(
+            "a callback of %s says approved, the agent says %s now",
+            connection,
+            answer.result,
+            extra={
+                "event": "callback.superseded",
+                "ctx": {
+                    "connection": connection,
+                    "payment": str(verdict.payment_id),
+                    "now": answer.result,
+                },
             },
         )
     return _reply(await state.connections.callback_reply(connection, verdict))

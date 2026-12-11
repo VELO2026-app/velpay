@@ -16,6 +16,7 @@ verdict to the fact the product reads.
 """
 
 import uuid
+from datetime import timedelta
 from decimal import Decimal
 
 import pytest
@@ -32,7 +33,7 @@ from tests.agents.wayforpay.test_adapter import (
     run,
 )
 from tests.conftest import query_scalar
-from tests.test_settle import apply
+from tests.test_settle import LATER, apply
 from tests.test_settle import make as make_payment
 
 
@@ -194,12 +195,14 @@ def test_a_refusal_of_the_bank_stays_declined_in_the_fact(migrated_db: str) -> N
 
 
 def test_a_payment_after_the_person_cancelled_is_paid(migrated_db: str) -> None:
-    """Cancelled, then the agent says Approved: money taken is never lost."""
+    """Cancelled, then the agent says Approved, asked after the cancel was
+    written: money taken is never lost. Changed by DM-288: an ``approved``
+    over an unpaid end counts only as the agent's status asked after it."""
     ident = make_payment(migrated_db)
     apply(migrated_db, ident, verdict_of(ident, "Declined", "1125"))
-    assert apply(migrated_db, ident, verdict_of(ident, "Approved", "1100")) == (
-        "applied"
-    )
+    approved = verdict_of(ident, "Approved", "1100")
+    asked, later = LATER + timedelta(seconds=1), LATER + timedelta(seconds=2)
+    assert apply(migrated_db, ident, approved, at=later, asked_at=asked) == "applied"
     assert facts(migrated_db) == [
         ["invoice.attempt_failed", {"code": "cancelled"}],
         ["invoice.paid", {"amount": 50_000, "currency": "EUR"}],

@@ -12,10 +12,15 @@ every ``STEP_S``.
   attempt only after the connection's ``attempt.lifetime_s``; its
   ``pending`` keeps the payment in the reconciliation. An offered connection
   not available now (unhealthy) is not asked: its payments wait until it is
-  back (TZ 10.9). A finishing one (DM-285) -- switched off, or no longer
-  named by the profile, its secrets still given (TZ 10.10) -- is asked as an
-  available one is, its odd orders too: the switch stops new payments, the
-  started ones are finished.
+  back (TZ 10.9). The moment each payment is asked goes to ``settle`` with
+  its answer (``asked_at``, DM-288): an ``approved`` that finds the payment
+  at an unpaid end written after the question -- a callback of a refund
+  came between -- is an old picture and writes nothing
+  (``reconcile.stale``); a late payment that is real comes by the agent's
+  callback, which velpay checks by asking again. A finishing one (DM-285)
+  -- switched off, or no longer named by the profile, its secrets still
+  given (TZ 10.10) -- is asked as an available one is, its odd orders too:
+  the switch stops new payments, the started ones are finished.
 * Payments ``created`` or ``pending`` of a connection with no adapter --
   switched off or gone from the package with its secrets taken away -- nobody
   can finish: they are counted by connection every step, the count goes to
@@ -253,6 +258,7 @@ class Reconciler:
         """How many outcomes the answer wrote (0 or 1); ``None`` for an answer
         of the order not of the agent's form (``OrderOdd``): nothing written,
         the step tells it from a format changed."""
+        asked_at = self._clock()
         try:
             answer = await self._connections.status(connection, payment_id)
         except ConnectionFailedError:
@@ -262,7 +268,22 @@ class Reconciler:
         lifetime = self._active.connection(connection).attempt.lifetime_s
         async with self._engine.begin() as conn:
             outcome = await settle(
-                conn, payment_id, answer, connection, lifetime, self._clock()
+                conn,
+                payment_id,
+                answer,
+                connection,
+                lifetime,
+                self._clock(),
+                asked_at=asked_at,
+            )
+        if outcome == "confirm":
+            logger.warning(
+                "the agent's status of payment %s is older than its end",
+                payment_id,
+                extra={
+                    "event": "reconcile.stale",
+                    "ctx": {"connection": connection, "payment": str(payment_id)},
+                },
             )
         if outcome == "mismatch":
             logger.error(
