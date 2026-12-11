@@ -62,6 +62,7 @@ from sqlalchemy import (
     SmallInteger,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -155,7 +156,11 @@ class Invoice(Base):
     """A registered invoice: the fields of contract 2.2, its status."""
 
     __tablename__ = "invoices"
-    __table_args__ = (UniqueConstraint("key"),)
+    __table_args__ = (
+        UniqueConstraint("key"),
+        # The reconciliation's open invoices by exp (migration 0005, DM-279).
+        Index(None, "exp", postgresql_where=text("status = 'open'")),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True)
     key: Mapped[str] = mapped_column(Text)
@@ -177,7 +182,17 @@ class Payment(Base):
     amount charged, the fee and the currency are those of the attempt."""
 
     __tablename__ = "payments"
-    __table_args__ = (Index(None, "invoice_id"),)
+    __table_args__ = (
+        Index(None, "invoice_id"),
+        # The reconciliation's unfinished payments in the order of its walk
+        # (migration 0005, DM-279).
+        Index(
+            None,
+            "status_changed_at",
+            "id",
+            postgresql_where=text("status IN ('created', 'pending')"),
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True)
     invoice_id: Mapped[uuid.UUID] = mapped_column(UUID, ForeignKey("invoices.id"))

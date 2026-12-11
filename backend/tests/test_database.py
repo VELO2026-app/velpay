@@ -11,7 +11,11 @@ goes back to 0002 and drops only it -- the rows of money stay -- and
 
 Changed by DM-281: the head is 0004, the table ``payment_actions``;
 ``downgrade -1`` goes back to 0003 and drops only it -- the rows of money and
-``published`` stay -- and ``upgrade`` makes it anew, empty."""
+``published`` stay -- and ``upgrade`` makes it anew, empty.
+
+Changed by DM-279: the head is 0005, the reconciliation's two partial
+indexes; ``downgrade -1`` goes back to 0004 and drops only them -- every
+table and every row stays -- and ``upgrade`` makes them anew."""
 
 import subprocess
 import sys
@@ -25,8 +29,8 @@ from tests.conftest import BACKEND, alembic_config, execute, query_scalar
 
 # The head as the machine and /health see it, written out (par0 9: a literal,
 # not the function the code uses).
-HEAD = "0004"
-BASE = "0003"
+HEAD = "0005"
+BASE = "0004"
 
 TABLES = (
     "SELECT string_agg(tablename, ',' ORDER BY tablename) FROM pg_tables"
@@ -35,7 +39,13 @@ TABLES = (
 AT_HEAD = (
     "alembic_version,facts,feed,invoices,payment_actions,payments,published,status_log"
 )
-AT_BASE = "alembic_version,facts,feed,invoices,payments,published,status_log"
+AT_BASE = AT_HEAD
+INDEXES = (
+    "SELECT coalesce(string_agg(indexname, ',' ORDER BY indexname), '')"
+    " FROM pg_indexes WHERE schemaname = 'public'"
+    " AND indexname IN ('ix_invoices_exp', 'ix_payments_status_changed_at')"
+)
+INDEXES_AT_HEAD = "ix_invoices_exp,ix_payments_status_changed_at"
 
 # A row in every table, each by the rules of the schema: the invoice and the
 # payment with their journal rows, a fact numbered by the feed.
@@ -99,14 +109,17 @@ def test_the_cycle_up_down_up_on_a_clean_database(clean_db: str) -> None:
     command.upgrade(alembic_config(), "head")
     assert query_scalar(clean_db, "SELECT version_num FROM alembic_version") == HEAD
     assert query_scalar(clean_db, TABLES) == AT_HEAD
+    assert query_scalar(clean_db, INDEXES) == INDEXES_AT_HEAD
 
     command.downgrade(alembic_config(), "-1")
     assert query_scalar(clean_db, "SELECT version_num FROM alembic_version") == BASE
     assert query_scalar(clean_db, TABLES) == AT_BASE
+    assert query_scalar(clean_db, INDEXES) == ""
 
     command.upgrade(alembic_config(), "head")
     assert query_scalar(clean_db, "SELECT version_num FROM alembic_version") == HEAD
     assert query_scalar(clean_db, TABLES) == AT_HEAD
+    assert query_scalar(clean_db, INDEXES) == INDEXES_AT_HEAD
     assert query_scalar(clean_db, COUNTS) == "0,0,0,0,0"
     assert query_scalar(clean_db, PUBLISHED) == "1,0"
     assert query_scalar(clean_db, ACTIONS) == 0
@@ -114,9 +127,9 @@ def test_the_cycle_up_down_up_on_a_clean_database(clean_db: str) -> None:
 
 def test_the_cycle_up_down_up_on_a_database_with_data(clean_db: str) -> None:
     """par0 6.1: the same cycle with a row in every table. There is no live
-    payment yet (TZ 15.1). Changed by DM-281: ``downgrade -1`` drops
-    ``payment_actions`` with its row and leaves the rows of money and
-    ``published``; ``upgrade`` makes it anew, empty."""
+    payment yet (TZ 15.1). Changed by DM-279: ``downgrade -1`` drops the two
+    indexes of 0005 alone -- every row stays, ``payment_actions``' too;
+    ``upgrade`` makes them anew over the rows."""
     command.upgrade(alembic_config(), "head")
     execute(clean_db, *ROWS)
     assert query_scalar(clean_db, COUNTS) == "1,1,2,1,1"
@@ -126,14 +139,18 @@ def test_the_cycle_up_down_up_on_a_database_with_data(clean_db: str) -> None:
     command.downgrade(alembic_config(), "-1")
     assert query_scalar(clean_db, "SELECT version_num FROM alembic_version") == BASE
     assert query_scalar(clean_db, TABLES) == AT_BASE
+    assert query_scalar(clean_db, INDEXES) == ""
     assert query_scalar(clean_db, COUNTS) == "1,1,2,1,1"
     assert query_scalar(clean_db, PUBLISHED) == "1,1"
+    assert query_scalar(clean_db, ACTIONS) == 1
 
     command.upgrade(alembic_config(), "head")
+    assert query_scalar(clean_db, "SELECT version_num FROM alembic_version") == HEAD
     assert query_scalar(clean_db, TABLES) == AT_HEAD
+    assert query_scalar(clean_db, INDEXES) == INDEXES_AT_HEAD
     assert query_scalar(clean_db, COUNTS) == "1,1,2,1,1"
     assert query_scalar(clean_db, PUBLISHED) == "1,1"
-    assert query_scalar(clean_db, ACTIONS) == 0
+    assert query_scalar(clean_db, ACTIONS) == 1
 
 
 def test_upgrade_head_twice_changes_nothing(clean_db: str) -> None:
