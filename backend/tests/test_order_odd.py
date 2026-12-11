@@ -129,11 +129,18 @@ def test_an_odd_order_neither_counts_nor_clears_an_error(
     world: World, migrated_db: str
 ) -> None:
     """``OrderOdd`` alone is no success: an error counted before stays; the
-    probe in form is a success of the connection, and clears it."""
-    first, second = payments(migrated_db, ("c1", 0), ("c1", 1))
+    probe in form is a success of the connection, and clears it.
+
+    Changed by DM-290: the error is of the step before. A connection whose
+    call failed is not asked again in the same step (``app.reconcile``), so
+    the error and the odd answer after it are of two steps now; the same
+    payment is asked in each (the walk starts again: fewer than ``BATCH``)."""
+    [first] = payments(migrated_db, ("c1", 0))
     plan = script("c1")
     plan.expect("status", given=first, raises=RuntimeError("down"))
-    plan.expect("status", given=second, returns=odd(second))
+    world.step()
+    assert health(world) == {"state": "healthy", "failures": 1}
+    plan.expect("status", given=first, returns=odd(first))
     plan.expect("probe", raises=RuntimeError("not of the form"))
     world.step()
     assert health(world) == {"state": "healthy", "failures": 2}

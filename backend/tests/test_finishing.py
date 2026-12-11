@@ -565,15 +565,19 @@ def test_nothing_stranded_tells_nothing(
 def test_a_failing_finishing_connection_is_asked_again(
     worlds: Worlds, migrated_db: str
 ) -> None:
-    """``c1`` off with ``failures: 1`` fails a step: no health is kept, the
-    next step asks it again and finishes the payment."""
+    """``c1`` off with ``failures: 1`` fails a step: no health is kept, a
+    step after its ``health.retry_s`` asks it again and finishes the
+    payment. Changed by DM-290: the step 30 s later is within the rest of
+    the connection (``retry_s`` 60), so it asks nothing of ``c1``
+    (``tests/test_reconcile_down.py`` has the rest itself)."""
     ident = make(migrated_db)
     world = worlds(OFF, ["c1", "c2"], ["c1", "c2"])
     plan = script("c1")
     plan.expect("status", given=ident, raises=RuntimeError("down"))
-    plan.expect("status", given=ident, returns=approved(ident))
     world.step()
     world.step(timedelta(seconds=30))
+    plan.expect("status", given=ident, returns=approved(ident))
+    world.step(timedelta(seconds=60))
     assert facts(migrated_db) == ["invoice.paid"]
     assert world.changes == 0
 

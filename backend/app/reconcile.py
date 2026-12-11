@@ -51,6 +51,22 @@ logged (``reconcile.failed``, the kind of the error and the item) and the
 step goes on with the next; a failure of the step itself is logged the same
 way and the next step tries again.
 
+An agent down holds no step (DM-290). A call of a connection that fails in
+a step -- an error or a timeout of ``status`` -- takes the connection down
+for the rest of the step: its other payments of the step are not asked and
+its odd orders not probed; the other connections' payments are asked as
+before. The cursor is set by the whole batch before any question, so the
+payments left are asked on the next round of the walk -- none is lost, none
+starves the others. Between steps an offered connection has its health (the
+boundary counts the failure; unhealthy, it leaves ``available()`` until
+``probe_due`` brings it back). A finishing one has none (DM-285): it rests
+instead -- not taken by the query until its connection's ``health.retry_s``
+has passed by the clock of the reconciliation, after a failed ``status`` or
+a failed ``probe`` alike; then it is asked again, and its payments are
+finished when its agent is back. The rest lives in the memory of the task:
+no health counted, nothing in ``/health``, no ``profile.changed``; after a
+restart the connection is asked at once, once.
+
 None of these numbers is a rule of money: they say how often velpay looks.
 """
 
@@ -134,6 +150,9 @@ class Reconciler:
         self._cursor: tuple[datetime, uuid.UUID] = _START
         self._odd_logged: dict[uuid.UUID, float] = {}
         self._stranded_logged: dict[str, float] = {}
+        self._rest: dict[str, datetime] = {}
+        """A finishing connection whose agent failed -> until when it rests
+        (DM-290)."""
 
     async def expire_invoices(self) -> int:
         """Every due invoice, one transaction each; how many expired."""
@@ -170,9 +189,10 @@ class Reconciler:
         connections after the cursor, each asked once; how many outcomes were
         written."""
         now = self._clock()
-        available = sorted(
-            self._connections.available() | self._connections.finishing()
-        )
+        for ident in [i for i, until in self._rest.items() if until <= now]:
+            del self._rest[ident]
+        finishing = self._connections.finishing() - self._rest.keys()
+        available = sorted(self._connections.available() | finishing)
         after_at, after_id = self._cursor
         async with self._engine.connect() as conn:
             due = (
@@ -190,9 +210,17 @@ class Reconciler:
         self._cursor = (due[-1][2], due[-1][0]) if len(due) == BATCH else _START
         written = 0
         odd: dict[str, list[uuid.UUID]] = {}
+        down: set[str] = set()
         for payment_id, connection, _ in due:
+            if connection in down:
+                continue  # asked again on the next round of the walk
             try:
                 asked = await self._ask(payment_id, connection)
+            except ConnectionFailedError:
+                # the boundary counted (an offered one) and logged it
+                down.add(connection)
+                self._rest_finishing(connection)
+                continue
             except Exception as error:  # one payment's failure: the next goes on
                 _failed(error, "payment", payment_id)
                 continue
@@ -201,8 +229,17 @@ class Reconciler:
             else:
                 written += asked
         for connection, orders in sorted(odd.items()):
-            await self._odd(connection, orders)
+            if connection not in down:
+                await self._odd(connection, orders)
         return written
+
+    def _rest_finishing(self, connection: str) -> None:
+        """A finishing connection whose call failed is not asked again until
+        its ``health.retry_s`` has passed by the clock of the reconciliation
+        (DM-290); an offered one has its health for that (``probe_due``)."""
+        if connection in self._connections.finishing():
+            retry_s = self._active.connection(connection).health.retry_s
+            self._rest[connection] = self._clock() + timedelta(seconds=retry_s)
 
     async def _odd(self, connection: str, orders: list[uuid.UUID]) -> None:
         """The odd answers of one connection in this step: one ``probe``
@@ -215,6 +252,7 @@ class Reconciler:
         or logged here: an odd answer then says nothing of its order."""
         try:
             if not await self._connections.odd_is_the_order(connection):
+                self._rest_finishing(connection)
                 return
         except Exception as error:  # the step goes on with the next connection
             _failed(error)
@@ -257,12 +295,10 @@ class Reconciler:
     async def _ask(self, payment_id: uuid.UUID, connection: str) -> int | None:
         """How many outcomes the answer wrote (0 or 1); ``None`` for an answer
         of the order not of the agent's form (``OrderOdd``): nothing written,
-        the step tells it from a format changed."""
+        the step tells it from a format changed. A failed call raises
+        ``ConnectionFailedError``: the step takes the connection down."""
         asked_at = self._clock()
-        try:
-            answer = await self._connections.status(connection, payment_id)
-        except ConnectionFailedError:
-            return 0  # the boundary counted and logged it; asked again later
+        answer = await self._connections.status(connection, payment_id)
         if isinstance(answer, OrderOdd):
             return None
         lifetime = self._active.connection(connection).attempt.lifetime_s
