@@ -21,7 +21,8 @@ run time for this job only and are never printed.
   ``requires_satisfied`` is true; ``details.config`` names the profile of
   ``VELPAY_PROFILE`` and a fingerprint ``sha256:<64 hex>`` -- the package the
   override mounts was read (DM-255); ``details.brand`` is the tests' Brand
-  the override mounts -- its own skin, a logo, ``pt-br`` and ``uk`` (DM-261);
+  the override mounts -- its own skin, a logo, ``pt-br`` and ``uk`` (DM-261)
+  -- and no problem: the set of the tests is of the form (DM-292);
 * the page is in the image: ``/`` answers 200 with the page, and its files
   ``/page.css``, ``/logic.js``, ``/page.js`` answer 200;
 * no throwaway secret of the stack -- the two keys, the connections' secrets,
@@ -183,7 +184,7 @@ def down(folder: Path) -> int:
 
 # What /health says of the tests' Brand, mounted by the override
 # (backend/tests/fixtures/payments).
-BRAND = {"skin": True, "logo": True, "languages": ["pt-br", "uk"]}
+BRAND = {"skin": True, "logo": True, "languages": ["pt-br", "uk"], "problems": 0}
 
 # The page and its files, each answering 200 (DM-261).
 PAGE = ("/", "/page.css", "/logic.js", "/page.js")
@@ -342,7 +343,19 @@ def selftest() -> int:
             **GOOD,
             "details": {
                 **GOOD["details"],  # type: ignore[dict-item]
-                "brand": {"skin": False, "logo": False, "languages": []},
+                "brand": {
+                    "skin": False,
+                    "logo": False,
+                    "languages": [],
+                    "problems": 0,
+                },
+            },
+        },
+        "a Brand with problems": {
+            **GOOD,
+            "details": {
+                **GOOD["details"],  # type: ignore[dict-item]
+                "brand": {**BRAND, "problems": 2},
             },
         },
         "a fingerprint of another form": {
