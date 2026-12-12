@@ -234,24 +234,39 @@ def test_the_page_gets_the_key_s_name(gapped: TestClient, full: TestClient) -> N
     )
 
 
-def test_the_agent_gets_the_neutral_item_name_for_a_gap(gapped: TestClient) -> None:
+LANGS = pytest.mark.parametrize("lang", ["uk", "uk-UA"])
+"""The invoice's ``lang``: the exact tag of the Brand's language, and a tag
+whose primary subtag is it (contract 8.2) -- the gap is the chosen
+language's, never looked up by the invoice's tag (DM-292, the dispatcher's
+mutation at the acceptance)."""
+
+
+@LANGS
+def test_the_agent_gets_the_neutral_item_name_for_a_gap(
+    gapped: TestClient, lang: str
+) -> None:
     """The owner's decision (contract 8.3): ``item_name`` goes to the agent
     in the signed Purchase -- a gap gives the neutral English there, never
-    ``{item_name}``."""
+    ``{item_name}``; ``uk-UA`` is paid in ``uk``, and its gap is ``uk``'s."""
     script("c1").expect("create_payment", returns=ACTION)
-    code, _ = pay(gapped, token(lang="uk"))
+    code, _ = pay(gapped, token(lang=lang))
     assert code == 200
     ((call, request),) = script("c1").taken
     assert call == "create_payment"
     assert request.item_name == "Balance top-up"  # type: ignore[attr-defined]
+    assert request.lang == lang  # type: ignore[attr-defined]
 
 
-def test_the_agent_gets_the_brand_s_item_name_of_a_full_set(full: TestClient) -> None:
+@LANGS
+def test_the_agent_gets_the_brand_s_item_name_of_a_full_set(
+    full: TestClient, lang: str
+) -> None:
     script("c1").expect("create_payment", returns=ACTION)
-    code, _ = pay(full, token(lang="uk"))
+    code, _ = pay(full, token(lang=lang))
     assert code == 200
     ((_, request),) = script("c1").taken
     assert request.item_name == "[uk] Balance top-up"  # type: ignore[attr-defined]
+    assert request.lang == lang  # type: ignore[attr-defined]
 
 
 # -- the check of the package --------------------------------------------------------
