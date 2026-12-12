@@ -35,7 +35,8 @@ Where each variable comes from is ``env`` of ``primer.yaml``:
   section ``payments`` of the product's package of the slot ``texts``, the
   variable of ``accepts.texts`` (contract for products 1.5); the machine
   gives it only when the instance's passport gives that package, so it may
-  not come; an absolute path, read by ``app.brand`` at the start (DM-261);
+  not come; an absolute path, read by ``app.brand`` at the start (DM-261),
+  which takes what is of the form and logs the rest, never refuses (DM-292);
 * ``PRIMER_RELEASE``, ``PRIMER_COMMIT`` -- build arguments the image turns
   into its environment (contract 3 rule 19).
 

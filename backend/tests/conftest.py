@@ -147,7 +147,14 @@ CONFIG_SET = BACKEND / "tests" / "fixtures" / "config"
 # The Brand of the payment page of the tests (DM-261): payments/ of a package
 # of texts, of every part; what /health.details.brand says of it, written out.
 BRAND_SET = BACKEND / "tests" / "fixtures" / "payments"
-BRAND_DETAILS = {"skin": True, "logo": True, "languages": ["pt-br", "uk"]}
+BRAND_DETAILS = {
+    "skin": True,
+    "logo": True,
+    "languages": ["pt-br", "uk"],
+    "problems": 0,
+}
+"""Changed by DM-292: ``problems`` -- how many differences from the form the
+start logged."""
 
 # What the app reports of CONFIG_SET in /health.details.config: the profile's
 # label and the sha256 of the canonical JSON

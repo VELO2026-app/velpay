@@ -30,10 +30,12 @@ profile's label and the fingerprint of what was taken are in
 ``/health.details.config``.
 
 The page itself (``app.page_view``, DM-261) is served from the root, its
-Brand read before the factory returns by the loader of ``python -m
-app.validate payments`` (``app.brand``): no ``VELPAY_PAYMENTS_DIR`` -- the
-neutral look; a directory of a wrong form -- the factory raises, as for the
-configuration (``brand.refused``). What was taken is in
+Brand read before the factory returns by the same reading as ``python -m
+app.validate payments`` (``app.brand.read``): no ``VELPAY_PAYMENTS_DIR`` --
+the neutral look; a directory of a wrong form never stops the start (DM-292,
+contract 8.3): what is of the form is taken, each problem is a line of the
+log (``brand.problem``, a warning) -- the check of the package (``accepts``)
+stays strict. What was taken and how many problems -- in
 ``/health.details.brand``.
 """
 
@@ -53,8 +55,8 @@ from starlette.types import ASGIApp
 from app.agents.boundary import TIMEOUTS, Connections
 from app.agents.interface import HttpClient
 from app.agents.registry import Known, discover
-from app.brand import NEUTRAL_BRAND, Brand, BrandError
-from app.brand import load as load_brand
+from app.brand import NEUTRAL_BRAND, Brand
+from app.brand import read as read_brand
 from app.config import Settings
 from app.configuration.loader import ActiveProfile, ConfigError, load
 from app.database import at_head, database_url, make_pool, read_revision, script_head
@@ -113,20 +115,20 @@ def take_profile(settings: Settings, agents: Mapping[str, Known]) -> ActiveProfi
         raise
 
 
-def take_brand(settings: Settings) -> Brand:
-    """The Brand of ``VELPAY_PAYMENTS_DIR``, or the neutral one with no
-    variable; ``BrandError`` is logged with every problem and raised."""
+def take_brand(settings: Settings) -> tuple[Brand, int]:
+    """The Brand of ``VELPAY_PAYMENTS_DIR`` as it is, or the neutral one with
+    no variable, and how many problems it has; each problem is logged
+    (``brand.problem``) -- none stops the start."""
     if settings.payments_dir is None:
-        return NEUTRAL_BRAND
-    try:
-        return load_brand(Path(settings.payments_dir))
-    except BrandError as refused:
-        logger.error(
-            "the Brand is refused: %d problems",
-            len(refused.problems),
-            extra={"event": "brand.refused", "ctx": {"problems": refused.problems}},
+        return NEUTRAL_BRAND, 0
+    brand, problems = read_brand(Path(settings.payments_dir))
+    for problem in problems:
+        logger.warning(
+            "the Brand: %s",
+            problem,
+            extra={"event": "brand.problem", "ctx": {"problem": problem}},
         )
-        raise
+    return brand, len(problems)
 
 
 def create_app(
@@ -140,12 +142,13 @@ def create_app(
     settings = settings or Settings()
     known = discover() if agents is None else agents
     active = take_profile(settings, known)
-    brand = take_brand(settings)
+    brand, problems = take_brand(settings)
     index, files = read_page()
     taken: dict[str, JsonValue] = {
         "skin": brand.skin != NEUTRAL_BRAND.skin,
         "logo": brand.logo is not None,
         "languages": [*sorted(brand.texts)],
+        "problems": problems,
     }
     config: dict[str, JsonValue] = {
         "profile": active.label,

@@ -49,7 +49,8 @@ Two transactions and the agent's call between them, never under a lock:
    ``created`` with the amount charged, the fee and the currency of now --
    committed, so a callback that comes at once finds it;
 2. ``create_payment`` through the boundary -- the item's name is the
-   Brand's ``item_name`` in the invoice's language (TZ 13.12, DM-262);
+   Brand's ``item_name`` in the invoice's language (TZ 13.12, DM-262), or
+   the neutral one where the Brand has a gap (``Brand.item_name``, DM-292);
 3. at the moment the boundary answered (or failed), the invoice, then the
    payment, held: the action is written whatever the status by then (a
    callback may have come first: the action is still what the page was
@@ -270,7 +271,7 @@ async def page_payment(request: Request) -> JSONResponse:
         currency=state.active.profile.currency,
         method=quote.channel.method,
         lang=outcome.invoice.lang,
-        item_name=state.brand.choose(outcome.invoice.lang)[1]["item_name"],
+        item_name=state.brand.item_name(outcome.invoice.lang),
         callback_url=f"{state.public_url}v1/callback/{ident}",
         lifetime_s=state.lifetime_s(ident),
     )

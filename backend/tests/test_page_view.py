@@ -19,7 +19,7 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.types import ASGIApp
 
-from app.brand import NEUTRAL, BrandError
+from app.brand import NEUTRAL
 from app.main import create_app
 from app.page_view import policy
 from tests.conftest import BRAND_SET, TEST_ENV, client_for, make_settings
@@ -238,6 +238,7 @@ def test_no_brand_is_the_neutral_look(neutral: TestClient) -> None:
         "skin": False,
         "logo": False,
         "languages": [],
+        "problems": 0,
     }
 
 
@@ -258,32 +259,52 @@ def test_a_brand_of_one_part_is_neutral_in_the_others(
         assert each.get("/brand/logo.svg").status_code == 404
 
 
-def test_a_brand_of_a_wrong_form_stops_the_start(
+def test_a_brand_of_a_wrong_form_starts_with_its_problems_logged(
     tmp_path: Path, migrated_db: str, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Unreachable after ``accepts`` -- and still: the start does not go on
-    with a Brand it would refuse, and says every problem."""
+    """Changed by DM-292 (it was: the start stops): the machine no longer
+    stops a rollout for a Brand (DM-291), so the start takes what is of the
+    form -- here nothing: the neutral skin -- and says every problem, each a
+    line of its own; ``/health`` counts them."""
     payments = tmp_path / "payments"
     payments.mkdir()
     (payments / "planted.txt").write_text("x")
     (payments / "skin.json").write_text("{}")
-    caplog.set_level(logging.ERROR)
-    with pytest.raises(BrandError):
-        brand_app(tmp_path / "set", migrated_db, str(payments))
-    refused = [
-        r for r in caplog.records if getattr(r, "event", None) == "brand.refused"
+    caplog.set_level(logging.WARNING)
+    for each in client_for(brand_app(tmp_path / "set", migrated_db, str(payments))):
+        assert each.get("/brand/skin.css").text == NEUTRAL_SKIN_CSS
+        assert each.get("/health").json()["details"]["brand"] == {
+            "skin": False,
+            "logo": False,
+            "languages": [],
+            "problems": 2,
+        }
+    found = [
+        r.ctx["problem"]  # type: ignore[attr-defined]
+        for r in caplog.records
+        if getattr(r, "event", None) == "brand.problem"
     ]
-    assert len(refused) == 1
-    problems = refused[0].ctx["problems"]  # type: ignore[attr-defined]
-    assert any("planted.txt: not a part of payments/" in p for p in problems)
-    assert any(p.startswith("skin.json: keys are not the five") for p in problems)
+    assert found == [
+        "planted.txt: not a part of payments/",
+        "skin.json: keys are not the five: extra [], missing"
+        " ['background', 'error', 'font', 'primary', 'text']",
+    ]
 
 
-def test_a_payments_dir_that_is_not_there_stops_the_start(
+def test_a_payments_dir_that_is_not_there_is_neutral(
     tmp_path: Path, migrated_db: str
 ) -> None:
-    with pytest.raises(BrandError, match="1 problems"):
+    """Changed by DM-292 (it was: the start stops): a variable with no
+    directory behind it -- the neutral look and one problem."""
+    for each in client_for(
         brand_app(tmp_path / "set", migrated_db, str(tmp_path / "none"))
+    ):
+        assert texts(each, "?lang=uk") == {
+            "lang": "en",
+            "texts": NEUTRAL,
+            "logo": False,
+        }
+        assert each.get("/health").json()["details"]["brand"]["problems"] == 1
 
 
 # -- the files of the page ----------------------------------------------------

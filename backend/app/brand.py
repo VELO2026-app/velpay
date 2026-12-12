@@ -22,21 +22,38 @@ directory:
   ``NEUTRAL``, each a string of 1 to ``TEXT_MAX`` characters with no control
   character. No template: a label and its value are shown apart.
 
-``load`` reads the directory and refuses with every problem
-(``BrandError``); the start and ``python -m app.validate payments`` call the
-same function, so a directory the machine let through is one the start
-takes. With no variable there is no Brand (``NEUTRAL_BRAND``): the page
-shows the neutral texts and skin below -- the owner's decision "no package,
-the neutral look" (TZ 8.3), not a default of money.
+The form is the rule of the check of the package, not a condition of the
+start (contract for products 8.1, 8.3, v0.16; DM-291, DM-292): a Brand is
+data, changed many times, and velpay and its Brand are updated apart and
+in any order. ``read`` reads the directory once and gives both what it
+takes and every difference from the form (a problem). ``load`` -- the
+command of ``accepts``, ``python -m app.validate payments`` -- refuses with
+every problem (``BrandError``): the check stays strict, the machine shows
+its refusal as a warning. The start takes ``read`` as it is and logs each
+problem (``app.main``); it never refuses for the Brand:
+
+* a key missing or a value not of the form -- the key's name in braces
+  (``{code.too_many_attempts}``) in its place: a gap in the Brand is seen on
+  the page, never silence (``placeholder``); ``item_name``, which goes to the
+  agent, falls back to the neutral English instead (``Brand.item_name``,
+  the owner's decision: a gap must not stop the payments);
+* a key not of the set, a file or a symlink not a part -- left out;
+* a language not read (not JSON, not an object, a tag not of ``TAG``) --
+  not there: the choice of the language below;
+* a ``skin.json`` not of the form -- the neutral skin whole: the colours
+  are not mixed, a contrast is of a pair;
+* a ``logo.svg`` not of the form -- no logo.
+
+With no variable there is no Brand (``NEUTRAL_BRAND``): the page shows the
+neutral texts and skin below -- the owner's decision "no package, the
+neutral look" (TZ 8.3), not a default of money; a variable with no
+directory behind it is the neutral Brand and one problem.
 
 The language is the server's choice (``Brand.choose``): the exact tag of
 the invoice's ``lang``, then its primary subtag (``uk-UA`` -> ``uk``), then
-the neutral English -- never another language of the Brand. A Brand's
-language holds every key, so a code with no text cannot happen.
-
-The machine refuses a ``payments`` the package does not have before
-anything is copied (``data-missing``, pridem/steps/services.py), and git
-keeps no empty directory: what comes is a directory with files in it.
+the neutral English -- never another language of the Brand. A language
+taken holds every key -- its own text or its name -- so the page always
+gets the whole set.
 """
 
 import re
@@ -156,6 +173,8 @@ class Brand:
     skin: Skin = NEUTRAL_SKIN
     logo: bytes | None = None
     texts: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
+    gaps: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    """The keys of each language that hold their ``placeholder``."""
 
     def choose(self, lang: str) -> tuple[str, Mapping[str, str]]:
         """The language of ``lang`` and its texts: its exact tag, its primary
@@ -168,8 +187,22 @@ class Brand:
             return primary, self.texts[primary]
         return NEUTRAL_LANG, NEUTRAL
 
+    def item_name(self, lang: str) -> str:
+        """The name of the item at the agent in ``lang``: the language's own,
+        or the neutral English where it has a gap -- never a placeholder,
+        which the agent might refuse (contract 8.3)."""
+        tag, texts = self.choose(lang)
+        if "item_name" in self.gaps.get(tag, frozenset()):
+            return NEUTRAL["item_name"]
+        return texts["item_name"]
+
 
 NEUTRAL_BRAND: Final = Brand()
+
+
+def placeholder(key: str) -> str:
+    """What the page shows for a key the Brand misses: its name in braces."""
+    return "{" + key + "}"
 
 
 class BrandError(Exception):
@@ -345,10 +378,16 @@ def _control(value: str) -> bool:
     return any(unicodedata.category(char) == "Cc" for char in value)
 
 
-def read_texts(directory: Path, problems: list[str]) -> dict[str, Mapping[str, str]]:
-    """Every language of ``texts/``; a language with a problem is left out
-    and its problems added."""
+def read_texts(
+    directory: Path, problems: list[str]
+) -> tuple[dict[str, Mapping[str, str]], dict[str, frozenset[str]]]:
+    """Every language of ``texts/`` read as an object, each with every key of
+    ``KEYS`` -- its own text, or the ``placeholder`` of a key missing or not
+    of the form; the keys so filled, by language. A key not of the set is
+    left out; a file not read is no language. Every difference is a
+    problem."""
     languages: dict[str, Mapping[str, str]] = {}
+    gaps: dict[str, frozenset[str]] = {}
     for path in sorted(directory.iterdir()):
         where = f"{TEXTS}/{path.name}"
         if path.is_symlink() or not path.is_file():
@@ -370,33 +409,38 @@ def read_texts(directory: Path, problems: list[str]) -> dict[str, Mapping[str, s
             problems.append(f"{where}: keys not of the set: {extra}")
         if missing:
             problems.append(f"{where}: keys missing: {missing}")
-        sound = not extra and not missing
+        gap = set(missing)
         for key, value in sorted(found.items()):
             if key not in KEYS:
                 continue
             if not isinstance(value, str):
                 problems.append(f"{where}: {key} is not a string")
-                sound = False
+                gap.add(key)
             elif not 1 <= len(value) <= TEXT_MAX:
                 problems.append(f"{where}: {key} is not 1-{TEXT_MAX} characters")
-                sound = False
+                gap.add(key)
             elif _control(value):
                 problems.append(f"{where}: {key} holds a control character")
-                sound = False
-        if sound:
-            languages[tag] = {key: str(found[key]) for key in sorted(KEYS)}
-    return languages
+                gap.add(key)
+        languages[tag] = {
+            key: placeholder(key) if key in gap else str(found[key])
+            for key in sorted(KEYS)
+        }
+        gaps[tag] = frozenset(gap)
+    return languages, gaps
 
 
-def load(directory: Path) -> Brand:
-    """The Brand of ``directory`` (``payments/``), or ``BrandError`` with
-    every problem."""
+def read(directory: Path) -> tuple[Brand, list[str]]:
+    """What the start takes of ``directory`` (``payments/``) and every
+    problem of its form; the one reading of the rules (the module's
+    docstring)."""
     problems: list[str] = []
     if directory.is_symlink() or not directory.is_dir():
-        raise BrandError([f"{directory}: not a directory"])
+        return NEUTRAL_BRAND, [f"{directory}: not a directory"]
     skin: Skin | None = None
     logo: bytes | None = None
     texts: dict[str, Mapping[str, str]] = {}
+    gaps: dict[str, frozenset[str]] = {}
     for path in sorted(directory.iterdir()):
         name = path.name
         if path.is_symlink():
@@ -406,9 +450,17 @@ def load(directory: Path) -> Brand:
         elif name == LOGO and path.is_file():
             logo = read_logo(path, problems)
         elif name == TEXTS and path.is_dir():
-            texts = read_texts(path, problems)
+            texts, gaps = read_texts(path, problems)
         else:
             problems.append(f"{name}: not a part of payments/")
+    brand = Brand(skin=skin or NEUTRAL_SKIN, logo=logo, texts=texts, gaps=gaps)
+    return brand, problems
+
+
+def load(directory: Path) -> Brand:
+    """The Brand of ``directory`` (``payments/``) of the form, or
+    ``BrandError`` with every problem: the strict check of ``accepts``."""
+    brand, problems = read(directory)
     if problems:
         raise BrandError(problems)
-    return Brand(skin=skin or NEUTRAL_SKIN, logo=logo, texts=texts)
+    return brand

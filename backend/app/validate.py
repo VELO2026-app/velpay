@@ -12,9 +12,11 @@ the new image: no network, no environment of the instance but the path, DIR
 the copy of the data (protocol 4.5). The last form is the one of DM-255,
 which the repository velpay-config runs; it stays.
 
-``payments`` reads the directory by the loader of the start
+``payments`` reads the directory by the reading of the start, strictly
 (``app.brand.load``, DM-261): exit 0 and a line of what it holds, or exit 1
-and every problem. It reads the whole set -- every profile -- by the loader of the start
+and every problem. The start itself takes the Brand as it is and logs the
+problems (DM-292); this check is where the form is a rule.
+It reads the whole set -- every profile -- by the loader of the start
 (``app.configuration.loader.read_set``); which profile the instance takes and
 its secrets are the start's to check, they are not in that container. Exit 0
 and a line of what was read, or exit 1 and every problem.
