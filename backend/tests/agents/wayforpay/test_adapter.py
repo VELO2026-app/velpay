@@ -31,12 +31,14 @@ import pytest
 from pydantic import ValidationError
 
 from app.agents.interface import (
+    TRACE,
     CallbackRefused,
     Connection,
     OrderOdd,
     PageAction,
     PaymentRequest,
     RawRequest,
+    Trace,
     Unknown,
     Verified,
 )
@@ -1145,3 +1147,58 @@ def test_the_text_of_a_number_is_what_decimal_gave(number: str) -> None:
     which the agent does not write, differs, and is refused safely)."""
     found = module._json(b'{"n": ' + number.encode() + b"}")
     assert module._text(found["n"], "n") == str(Decimal(number)) == number
+
+
+# -- the log of a call (DM-313) ----------------------------------------------------
+
+
+def traced(coroutine: object) -> tuple[object, Trace]:
+    """The call run under a trace of its own, as the boundary runs it."""
+    trace = Trace()
+    token = TRACE.set(trace)
+    try:
+        return run(coroutine), trace
+    finally:
+        TRACE.reset(token)
+
+
+def test_check_status_notes_the_agent_s_status_and_code() -> None:
+    """The answer of the stand: its status and code go to the log."""
+    adapter, _ = make(stand(STAND_FOUND))
+    _, trace = traced(adapter.status(STAND_FOUND_ORDER))
+    assert (trace.agent_status, trace.reason_code) == ("Declined", "1105")
+    adapter, _ = make(stand(STAND_NOT_FOUND))
+    _, trace = traced(adapter.status(STAND_NOT_FOUND_ORDER))
+    assert (trace.agent_status, trace.reason_code) == ("Declined", "1127")
+
+
+def test_a_signed_answer_of_an_unknown_status_is_noted_too() -> None:
+    """``OrderOdd`` of a status not in the table, signed: the log says which
+    status it was -- what the stand could not see (DM-313)."""
+    body = resigned(STAND_FOUND, transactionStatus="Settled")
+    adapter, _ = make(stand(body))
+    verdict, trace = traced(adapter.status(STAND_FOUND_ORDER))
+    assert verdict == OrderOdd(payment_id=STAND_FOUND_ORDER)
+    assert (trace.agent_status, trace.reason_code) == ("Settled", "1105")
+
+
+def test_nothing_unsigned_is_noted() -> None:
+    """A signature that does not hold: the words are whoever sent them --
+    nothing noted, of an answer or of a callback."""
+    adapter, _ = make(stand(changed_body(STAND_FOUND, merchantSignature="0" * 32)))
+    verdict, trace = traced(adapter.status(STAND_FOUND_ORDER))
+    assert verdict == OrderOdd(payment_id=STAND_FOUND_ORDER)
+    assert (trace.agent_status, trace.reason_code) == (None, None)
+    adapter, _ = make()
+    refused, trace = traced(
+        adapter.parse_callback(raw(callback(merchantSignature="0" * 32)))
+    )
+    assert refused == CallbackRefused(reason="unconfirmed")
+    assert (trace.agent_status, trace.reason_code) == (None, None)
+
+
+def test_a_signed_callback_is_noted() -> None:
+    adapter, _ = make()
+    verdict, trace = traced(adapter.parse_callback(raw(callback())))
+    assert isinstance(verdict, Verified)
+    assert (trace.agent_status, trace.reason_code) == ("Approved", "1100")

@@ -132,7 +132,9 @@ def succeeds(boundary: Boundary) -> None:
     assert run(boundary.connections.status("c1", PAYMENT)) == APPROVED
 
 
-def events(caplog: pytest.LogCaptureFixture) -> list[tuple[str, dict[str, str]]]:
+def events(caplog: pytest.LogCaptureFixture) -> list[tuple[str, dict[str, object]]]:
+    """The lines of the connection, ``connection.health`` among them since
+    DM-313: each change of the counter is its own line."""
     return [
         (r.event, r.ctx)  # type: ignore[attr-defined]
         for r in caplog.records
@@ -216,7 +218,18 @@ def test_a_call_that_hangs_is_cut_at_its_timeout(
         (
             "connection.error",
             {"connection": "c1", "call": "status", "error": "TimeoutError"},
-        )
+        ),
+        (
+            "connection.health",
+            {
+                "connection": "c1",
+                "call": "status",
+                "error_class": "TimeoutError",
+                "counted": True,
+                "failures": 1,
+                "allowed": 3,
+            },
+        ),
     ]
     assert boundary.connections.details()["c1"] == {"state": "healthy", "failures": 1}
 
@@ -232,7 +245,18 @@ def test_a_call_that_blocks_the_loop_is_thrown_away(
         (
             "connection.blocked",
             {"connection": "c1", "call": "status", "error": "blocked"},
-        )
+        ),
+        (
+            "connection.health",
+            {
+                "connection": "c1",
+                "call": "status",
+                "error_class": "blocked",
+                "counted": True,
+                "failures": 1,
+                "allowed": 3,
+            },
+        ),
     ]
 
 
@@ -251,7 +275,18 @@ def test_an_exception_is_an_error_of_the_connection_without_its_text(
         (
             "connection.error",
             {"connection": "c1", "call": "create_payment", "error": "RuntimeError"},
-        )
+        ),
+        (
+            "connection.health",
+            {
+                "connection": "c1",
+                "call": "create_payment",
+                "error_class": "RuntimeError",
+                "counted": True,
+                "failures": 1,
+                "allowed": 3,
+            },
+        ),
     ]
     assert not any(MARKER in r.getMessage() for r in caplog.records)
     assert not any(MARKER in str(vars(r)) for r in caplog.records)

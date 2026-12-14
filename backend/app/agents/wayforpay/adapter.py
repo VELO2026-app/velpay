@@ -45,7 +45,8 @@ any exception at all before the signature holds (DM-287): ``unconfirmed`` --
 nothing of it comes from the agent. A Check Status answer the same way is
 ``OrderOdd``. Only after the
 signature holds is the rest checked, and a refusal there is ``form``
-(DM-278).
+(DM-278); and only then do its ``transactionStatus`` and ``reasonCode`` go
+to the log of the call (``note``, DM-313).
 
 ``callback_reply`` -- ``{"orderReference", "status": "accept", "time",
 "signature"}``, the signature of ``orderReference;status;time`` ([P]).
@@ -144,6 +145,7 @@ from app.agents.interface import (
     Unknown,
     Verified,
     minor_units,
+    note,
 )
 from app.agents.wayforpay.config import Params, Secrets
 
@@ -391,6 +393,7 @@ class WayForPay:
             parts = self._confirmed(found)
         except Exception:  # nothing is confirmed yet: no kind is the agent's
             return CallbackRefused(reason="unconfirmed")
+        note(parts[6], parts[7])  # the signature holds: the agent's words
         try:
             return self._checked(found, parts)
         except FormError:
@@ -438,6 +441,7 @@ class WayForPay:
         found = _json(response.content)
         try:
             parts = self._confirmed(found)
+            note(parts[6], parts[7])  # the signature holds: the agent's words
             if _is_not_found(parts[7]):
                 return self._not_found(parts, payment_id)
             verdict = self._checked(found, parts)

@@ -40,6 +40,31 @@ it that nobody can finish (``stranded``, counted by the reconciliation):
 The state lives in the memory of the process: there is one (``--workers 1``,
 backend/Dockerfile). A restart starts every connection healthy.
 
+The log sees each call and the counter (TZ 10.13, DM-313):
+
+* ``agent.call`` -- one line per call of an adapter, whatever came of it:
+  the connection, the call, the order (velpay's payment; ``null`` for a
+  probe, whose order is the adapter's), the HTTP status of the agent's
+  answer (taken by a hook of the core's client), the agent's status and code
+  of reason (``note`` of the adapter, from a signed answer alone), the
+  verdict and the kind of the error, the amount and the currency of a
+  ``Verified``;
+* ``connection.health`` -- each change of a counter, with the call and the
+  error that counted, or its reset; and ``counted: false`` with the reason
+  where an answer that might look like an error is not counted on purpose
+  -- ``unconfirmed`` and ``blocked_unconfirmed`` (DM-287), ``order_odd``
+  (DM-281), ``finishing`` (DM-285);
+* ``connection.state`` -- healthy -> unhealthy and back.
+
+On the test server (``raw``: the role ``test`` of the passport, as for the
+stand's command, DM-263) a line of a call holds the raw body too: the
+agent's answer whole, a callback's body as it came, its bytes as UTF-8 with
+replacement, never parsed nor cut -- no person is there. Anywhere else the
+lines hold the fields of ``ALLOWED`` alone, by the list, never "all but":
+no card, mail, phone, name or address of a person, and no body read
+(TZ 13.11). No secret is in any line: the boundary never sees a request it
+sends, and a secret is in none of the agent's answers.
+
 The timeouts are the core's, by kind of call (``TIMEOUTS``): a network call
 10 s -- the page waits for a person, an agent answers in seconds; a local one
 (parsing a callback, its reply) 2 s -- no network in it, the agent waits for
@@ -72,10 +97,12 @@ from dataclasses import dataclass
 from typing import Final, Literal, TypeVar
 from urllib.parse import urlsplit
 
+import httpx
 from pydantic import JsonValue
 
 from app.agents.interface import (
     RESULTS,
+    TRACE,
     Adapter,
     Call,
     CallbackRefused,
@@ -85,6 +112,7 @@ from app.agents.interface import (
     PaymentRequest,
     RawReply,
     RawRequest,
+    Trace,
     Unknown,
     Verified,
 )
@@ -103,6 +131,28 @@ TIMEOUTS: Final[Mapping[Call, float]] = {
     "callback_reply": 2.0,
 }
 
+ALLOWED: Final = frozenset(
+    {
+        "connection",
+        "call",
+        "order",
+        "http_status",
+        "agent_status",
+        "reason_code",
+        "verdict",
+        "error_class",
+        "amount",
+        "currency",
+        "counted",
+        "reason",
+        "failures",
+        "allowed",
+        "state",
+    }
+)
+"""The fields a line of the boundary holds on a server other than the test
+one (TZ 10.13, the gate of DM-313): taken by this list, never "all but"."""
+
 NOT_TAKEN: Final = RawReply(status=503, headers={}, body=b"")
 """The core's own answer to a callback whose reply the adapter could not
 make: not 2xx -- the agent sends it again, the money is not lost (TZ 10.9)."""
@@ -114,10 +164,11 @@ State = Literal["healthy", "unhealthy", "disabled", "absent"]
 class ConnectionFailedError(Exception):
     """A call of a connection failed at the boundary."""
 
-    def __init__(self, connection: str, call: str) -> None:
+    def __init__(self, connection: str, call: str, kind: str = "no_adapter") -> None:
         super().__init__(f"{connection}: {call} failed")
         self.connection = connection
         self.call = call
+        self.kind = kind
 
 
 class NotSupportedError(Exception):
@@ -222,6 +273,7 @@ class Connections:
         package: Collection[str] | None = None,
         clock: Callable[[], float] = time.monotonic,
         on_change: Callable[[], None] | None = None,
+        raw: bool = False,
     ) -> None:
         """``connections`` -- every connection of the profile; ``adapters``
         -- what each one's adapter gets; ``finishing`` -- the finishing
@@ -229,7 +281,12 @@ class Connections:
         the identifiers of every connection of the package
         (``ActiveProfile``). Offered is what the boundary sees itself: an
         adapter of an enabled connection of the profile. Every other adapter
-        is finishing, whatever the caller passed (DM-285)."""
+        is finishing, whatever the caller passed (DM-285). ``raw`` -- the
+        test server: the lines keep the raw bodies (DM-313)."""
+        self._raw = raw
+        hooks = client.event_hooks
+        hooks["response"] = [*hooks.get("response", []), _seen]
+        client.event_hooks = hooks
         self._clock = clock
         self._on_change = on_change or _log_change
         self._configured = dict(connections)
@@ -336,22 +393,115 @@ class Connections:
         )
         health = self._health.get(ident)
         if health is None or not counted:
+            reason = "finishing" if health is None else "blocked_unconfirmed"
+            self._not_counted(ident, call, kind, reason)
             return
         health.failures += 1
+        self._line(
+            logging.WARNING,
+            "connection.health",
+            {
+                "connection": ident,
+                "call": call,
+                "error_class": kind,
+                "counted": True,
+                "failures": health.failures,
+                "allowed": health.failures_allowed,
+            },
+        )
         if health.unhealthy_since is not None:
             health.unhealthy_since = self._clock()
         elif health.failures >= health.failures_allowed:
             health.unhealthy_since = self._clock()
+            self._state(ident, "unhealthy", health.failures)
             self._on_change()
 
-    def _succeeded(self, ident: str) -> None:
+    def _not_counted(self, ident: str, call: Call, verdict: str, reason: str) -> None:
+        """An answer that might look like an error and is not counted on
+        purpose, and why (TZ 10.8, 10.13)."""
+        self._line(
+            logging.INFO,
+            "connection.health",
+            {
+                "connection": ident,
+                "call": call,
+                "verdict": verdict,
+                "counted": False,
+                "reason": reason,
+            },
+        )
+
+    def _succeeded(self, ident: str, call: Call) -> None:
         health = self._health.get(ident)
         if health is None:
             return
-        health.failures = 0
+        if health.failures:
+            health.failures = 0
+            self._line(
+                logging.INFO,
+                "connection.health",
+                {
+                    "connection": ident,
+                    "call": call,
+                    "counted": True,
+                    "reason": "reset",
+                    "failures": 0,
+                    "allowed": health.failures_allowed,
+                },
+            )
         if health.unhealthy_since is not None:
             health.unhealthy_since = None
+            self._state(ident, "healthy", 0)
             self._on_change()
+
+    def _state(self, ident: str, state: State, failures: int) -> None:
+        self._line(
+            logging.WARNING if state == "unhealthy" else logging.INFO,
+            "connection.state",
+            {"connection": ident, "state": state, "failures": failures},
+        )
+
+    def _line(self, level: int, event: str, ctx: dict[str, JsonValue]) -> None:
+        """One line of the boundary; on a server other than the test one its
+        fields are taken by ``ALLOWED`` (TZ 10.13)."""
+        if not self._raw:
+            ctx = {key: value for key, value in ctx.items() if key in ALLOWED}
+        words = " ".join(
+            str(ctx[key])
+            for key in ("connection", "call", "verdict", "state")
+            if key in ctx
+        )
+        logger.log(level, "%s: %s", event, words, extra={"event": event, "ctx": ctx})
+
+    def _outcome(
+        self,
+        ident: str,
+        call: Call,
+        order: uuid.UUID | None,
+        trace: Trace,
+        verdict: str,
+        error: str | None = None,
+        result: object = None,
+    ) -> None:
+        """The line of one call: ``agent.call`` (DM-313)."""
+        ctx: dict[str, JsonValue] = {
+            "connection": ident,
+            "call": call,
+            "order": None if order is None else str(order),
+            "http_status": trace.http_status,
+            "agent_status": trace.agent_status,
+            "reason_code": trace.reason_code,
+            "verdict": verdict,
+            "error_class": error,
+        }
+        if isinstance(result, Verified):
+            ctx["amount"] = result.amount
+            ctx["currency"] = result.currency
+        if self._raw:
+            ctx["raw"] = trace.raw
+        self._line(
+            logging.INFO if error is None else logging.WARNING, "agent.call", ctx
+        )
 
     # -- the boundary ---------------------------------------------------------
 
@@ -361,7 +511,38 @@ class Connections:
         call: Call,
         make: Callable[[Adapter], Awaitable[T]],
         in_form: Callable[[object], bool],
+        order: uuid.UUID | None = None,
+        body: bytes | None = None,
     ) -> T:
+        """One call of an adapter behind the trap, and its line: a ``Trace``
+        set for this call alone and reset after it, never inherited by the
+        next one (DM-313); ``body`` -- what came to a callback, kept as raw
+        on the test server."""
+        trace = Trace(keep_raw=self._raw)
+        if self._raw and body is not None:
+            trace.raw = body.decode("utf-8", errors="replace")
+        token = TRACE.set(trace)
+        try:
+            try:
+                result, blocked = await self._guarded(ident, call, make, in_form)
+            except ConnectionFailedError as failed:
+                self._outcome(ident, call, order, trace, "error", failed.kind)
+                raise
+            kind = "blocked" if blocked else None
+            self._outcome(ident, call, order, trace, _verdict(result), kind, result)
+            return result
+        finally:
+            TRACE.reset(token)
+
+    async def _guarded(
+        self,
+        ident: str,
+        call: Call,
+        make: Callable[[Adapter], Awaitable[T]],
+        in_form: Callable[[object], bool],
+    ) -> tuple[T, bool]:
+        """The trap itself (TZ 10.8): the result, and whether the loop stood
+        still past the limit over an unconfirmed callback (DM-287)."""
         health = self._adapter(ident)
         if health is None:
             raise ConnectionFailedError(ident, call)
@@ -370,21 +551,22 @@ class Connections:
         try:
             result = await asyncio.wait_for(make(health.adapter), limit)
         except Exception as error:  # the trap of the boundary (TZ 10.8)
-            self._failed(ident, call, type(error).__name__, "connection.error")
-            raise ConnectionFailedError(ident, call) from None
+            kind = type(error).__name__
+            self._failed(ident, call, kind, "connection.error")
+            raise ConnectionFailedError(ident, call, kind) from None
         if time.monotonic() - started > limit:
             if _unconfirmed(result):
                 # The loop stood still -- a fact to see in the log -- but over
                 # a request nothing confirms: anyone may send it, so it never
                 # counts (DM-287). It is answered as any unconfirmed one.
                 self._failed(ident, call, "blocked", "connection.blocked", False)
-                return result
+                return result, True
             self._failed(ident, call, "blocked", "connection.blocked")
-            raise ConnectionFailedError(ident, call)
+            raise ConnectionFailedError(ident, call, "blocked")
         if not in_form(result):
             self._failed(ident, call, "form", "connection.error")
-            raise ConnectionFailedError(ident, call)
-        return result
+            raise ConnectionFailedError(ident, call, "form")
+        return result, False
 
     async def create_payment(self, ident: str, request: PaymentRequest) -> PageAction:
         """An address of ``external`` or ``frame`` off the agent's own
@@ -400,8 +582,9 @@ class Connections:
             "create_payment",
             lambda a: a.create_payment(request),
             lambda found: _page_action(found, hosts),
+            order=request.payment_id,
         )
-        self._succeeded(ident)
+        self._succeeded(ident, "create_payment")
         return action
 
     async def status(
@@ -421,9 +604,12 @@ class Connections:
                 or _unknown(v, payment_id)
                 or _odd(v, payment_id)
             ),
+            order=payment_id,
         )
-        if not isinstance(verdict, OrderOdd):
-            self._succeeded(ident)
+        if isinstance(verdict, OrderOdd):
+            self._not_counted(ident, "status", "order_odd", "order_odd")
+        else:
+            self._succeeded(ident, "status")
         return verdict
 
     async def odd_is_the_order(self, ident: str) -> bool:
@@ -437,7 +623,7 @@ class Connections:
             await self._call(ident, "probe", lambda a: a.probe(), _none)
         except ConnectionFailedError:
             return False
-        self._succeeded(ident)
+        self._succeeded(ident, "probe")
         return True
 
     async def parse_callback(
@@ -450,24 +636,36 @@ class Connections:
         blocked the loop counts when it is unconfirmed: it is logged
         (``connection.blocked``) and answered as unconfirmed (DM-287)."""
         verdict = await self._call(
-            ident, "parse_callback", lambda a: a.parse_callback(request), _parsed
+            ident,
+            "parse_callback",
+            lambda a: a.parse_callback(request),
+            _parsed,
+            body=request.body,
         )
         if isinstance(verdict, CallbackRefused):
             if verdict.reason == "form":
                 self._failed(ident, "parse_callback", "form", "connection.error")
+            else:
+                self._not_counted(
+                    ident, "parse_callback", "refused:unconfirmed", "unconfirmed"
+                )
             return verdict
-        self._succeeded(ident)
+        self._succeeded(ident, "parse_callback")
         return verdict
 
     async def callback_reply(self, ident: str, verdict: Verified) -> RawReply:
         """The adapter's reply, or ``NOT_TAKEN`` when it cannot make one."""
         try:
             reply = await self._call(
-                ident, "callback_reply", lambda a: a.callback_reply(verdict), _reply
+                ident,
+                "callback_reply",
+                lambda a: a.callback_reply(verdict),
+                _reply,
+                order=verdict.payment_id,
             )
         except ConnectionFailedError:
             return NOT_TAKEN
-        self._succeeded(ident)
+        self._succeeded(ident, "callback_reply")
         return reply
 
     async def refund(self, ident: str, payment_id: uuid.UUID) -> None:
@@ -490,7 +688,7 @@ class Connections:
                 await self._call(ident, "probe", lambda a: a.probe(), _none)
             except ConnectionFailedError:
                 continue
-            self._succeeded(ident)
+            self._succeeded(ident, "probe")
 
     async def monitor(self, every_s: float = 1.0) -> None:
         """``probe_due`` for ever, every ``every_s``: the app's task."""
@@ -507,6 +705,35 @@ def _unconfirmed(result: object) -> bool:
 
 def _none(result: object) -> bool:
     return result is None
+
+
+def _verdict(result: object) -> str:
+    """The word of a result in a line of ``agent.call``."""
+    if isinstance(result, Verified):
+        return f"verified:{result.result}"
+    if isinstance(result, Unknown):
+        return "unknown"
+    if isinstance(result, OrderOdd):
+        return "order_odd"
+    if isinstance(result, CallbackRefused):
+        return f"refused:{result.reason}"
+    if isinstance(result, PageAction):
+        return f"page:{result.kind}"
+    if isinstance(result, RawReply):
+        return "reply"
+    return "ok"
+
+
+async def _seen(response: httpx.Response) -> None:
+    """The hook of the core's client: the HTTP status of the agent's answer
+    to the call running, and on the test server its body whole (DM-313)."""
+    trace = TRACE.get()
+    if trace is None:
+        return
+    trace.http_status = response.status_code
+    if trace.keep_raw:
+        await response.aread()
+        trace.raw = response.content.decode("utf-8", errors="replace")
 
 
 def _log_change() -> None:

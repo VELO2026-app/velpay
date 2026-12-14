@@ -68,6 +68,7 @@ from app.page_view import router as page_view_router
 from app.payments import router as payments_router
 from app.profile import Publisher, body
 from app.reconcile import Reconciler
+from app.stand_invoice import TEST_ROLE
 from app.state import PageState, now
 from primer_report import Limits, PrimerReport, Seams
 
@@ -172,6 +173,7 @@ def create_app(
         finishing=active.finishing,
         package=active.package,
         on_change=publisher.poke,
+        raw=settings.server_role == TEST_ROLE,
     )
     reconciler = Reconciler(engine, connections, active, clock)
 

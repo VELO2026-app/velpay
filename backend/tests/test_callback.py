@@ -270,9 +270,19 @@ def test_a_broken_reply_is_not_taken_but_the_outcome_is_kept(
 # -- the body ------------------------------------------------------------------------
 
 
+@pytest.fixture
+def production(tmp_path: Path, migrated_db: str) -> Iterator[TestClient]:
+    yield from client_for(
+        make_app(tmp_path / "set", migrated_db, CHANNELS, role="prod")
+    )
+
+
 def test_the_body_is_never_logged_its_hash_is(
-    client: TestClient, caplog: pytest.LogCaptureFixture
+    production: TestClient, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """Changed by DM-313: on a production server. The test server's log
+    keeps the body whole (TZ 10.13 v0.14; ``tests/test_agent_log.py``)."""
+    client = production
     ident = attempt(client)
     verdict = verified(ident)
     script("c1").expect("parse_callback", returns=verdict).expect(

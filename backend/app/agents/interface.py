@@ -25,10 +25,18 @@ the adapters (DM-262).
 
 The sockets of a refund and of the capture of a blocked amount (TZ 10.1) are
 the boundary's: it refuses them before any adapter is called.
+
+What the agent said is the log's (TZ 10.13, DM-313): the boundary opens a
+``Trace`` for each call and writes one line of its outcome. The HTTP status
+and the body of the agent's answer the boundary takes itself, from the
+core's client; the agent's own status and code of reason only the adapter
+knows -- it gives them by ``note``, and only from an answer whose signature
+holds: before that, they are the words of whoever sent it.
 """
 
 import uuid
 from collections.abc import Callable, Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
@@ -39,6 +47,34 @@ from app.iso4217 import minor_units as minor_units
 
 HttpClient = httpx.AsyncClient
 """The core's client, the only way an adapter reaches its agent."""
+
+
+@dataclass
+class Trace:
+    """What one call of an adapter saw, for its line of the log (DM-313):
+    set and reset by the boundary around each call, never inherited."""
+
+    keep_raw: bool = False
+    """The test server's log keeps the raw bodies (TZ 10.13); production's
+    never reads them."""
+    http_status: int | None = None
+    raw: str | None = None
+    agent_status: str | None = None
+    reason_code: str | None = None
+
+
+TRACE: ContextVar[Trace | None] = ContextVar("velpay_agent_trace", default=None)
+"""The trace of the call running in this context, or none."""
+
+
+def note(status: str, code: str) -> None:
+    """The agent's status and code of reason of the answer being read -- to
+    be called only once its signature holds (TZ 10.13, 13.11)."""
+    trace = TRACE.get()
+    if trace is not None:
+        trace.agent_status = status
+        trace.reason_code = code
+
 
 # ``minor_units(currency)`` -- the decimals of a currency by ISO 4217, from
 # the core's table (``app.iso4217``), or ``None`` for no money currency: an

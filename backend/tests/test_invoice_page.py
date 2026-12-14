@@ -85,14 +85,21 @@ def token(**changed: object) -> str:
 
 
 def make_app(
-    root: Path, url: str, channels: list[dict[str, object]], currency: str = "EUR"
+    root: Path,
+    url: str,
+    channels: list[dict[str, object]],
+    currency: str = "EUR",
+    role: str = "test",
 ) -> ASGIApp:
+    """``role`` -- ``VELPAY_SERVER_ROLE``: the test server's log keeps raw
+    bodies, any other's never (DM-313)."""
     write_set(root, {"c1": connection()}, {"p1": profile(*channels, currency=currency)})
     settings = make_settings(
         {
             **TEST_ENV,
             "VELPAY_CONFIG_DIR": str(root),
             "VELPAY_CONNECTION_SECRETS": SECRETS,
+            "VELPAY_SERVER_ROLE": role,
         }
     )
     return create_app(settings, url, AGENTS, clock=lambda: NOW)
