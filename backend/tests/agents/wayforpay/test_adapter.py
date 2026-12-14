@@ -54,6 +54,8 @@ from app.agents.wayforpay.adapter import (
     to_agent,
 )
 from app.agents.wayforpay.config import Params, Secrets
+from tests.test_settle import apply
+from tests.test_settle import make as make_payment
 
 KEY: Final = "flk3409refn54t54t*FNJRET"  # [T], the public test merchant
 ACCOUNT: Final = "test_merch_n1"  # [T]
@@ -672,6 +674,50 @@ def found(**changed: object) -> dict[str, object]:
     return body
 
 
+def not_found(reference: str, **changed: object) -> dict[str, object]:
+    """The answer "not found" the stand recorded (DM-308) for ``reference``,
+    signed by the rule of [P] unless ``merchantSignature`` is given."""
+    body: dict[str, object] = {
+        "merchantAccount": ACCOUNT,
+        "reason": "Order Not Found",
+        "reasonCode": Decimal(1127),
+        "orderReference": reference,
+        "amount": "",
+        "currency": "",
+        "authCode": "",
+        "createdDate": "",
+        "processingDate": "",
+        "cardPan": "",
+        "cardType": "",
+        "issuerBankCountry": "",
+        "issuerBankName": "",
+        "transactionStatus": "Declined",
+        "refundAmount": Decimal(0),
+        "settlementDate": "",
+        "settlementAmount": Decimal(0),
+        "fee": Decimal(0),
+        **changed,
+    }
+    if "merchantSignature" not in changed:
+        body["merchantSignature"] = signed_by_hand(
+            *(str(body[name]) for name in SIGNED_FIELDS)
+        )
+    return body
+
+
+SIGNED_FIELDS: Final = (
+    "merchantAccount",
+    "orderReference",
+    "amount",
+    "currency",
+    "authCode",
+    "cardPan",
+    "transactionStatus",
+    "reasonCode",
+)
+"""The order of the signature, written out ([P])."""
+
+
 def answering(body: dict[str, object], status: int = 200) -> Handler:
     return lambda _: httpx.Response(status, content=_dumps(body).encode())
 
@@ -704,11 +750,14 @@ def test_check_status_takes_the_amount_as_a_string_as_the_page_shows() -> None:
     assert verdict.amount == 50_750
 
 
-@pytest.mark.parametrize("code", [1127, "1127"])
+@pytest.mark.parametrize("code", [Decimal(1127), "1127"])
 def test_an_order_the_agent_has_not_is_unknown(code: object) -> None:
-    """[C] 1127 "Order Not Found" (the form is the stand's: KNOWN CEILING)."""
-    body = {"orderReference": REF, "reason": "Order Not Found", "reasonCode": code}
-    adapter, _ = make(lambda _: httpx.Response(200, json=body))
+    """[C] 1127 "Order Not Found", in the form the stand recorded (DM-308):
+    ``Declined``, empty fields, signed; the code a number or a string.
+    Changed by DM-308: it was an unsigned answer with no status -- the guess
+    of the KNOWN CEILING the stand refuted; such an answer is ``OrderOdd``
+    now (``test_not_found_unsigned_or_without_a_status_is_odd``)."""
+    adapter, _ = make(answering(not_found(REF, reasonCode=code)))
     assert run(adapter.status(PAYMENT)) == Unknown(payment_id=PAYMENT)
 
 
@@ -767,12 +816,15 @@ def test_an_answer_of_check_status_not_of_the_agent_is_an_error(
 
 
 def test_probe_wants_not_found_of_an_order_that_cannot_exist() -> None:
-    def not_found(call: httpx.Request) -> httpx.Response:
+    """Changed by DM-308: "not found" in the form the stand recorded, signed
+    for the order asked (it was unsigned, with no status)."""
+
+    def answer(call: httpx.Request) -> httpx.Response:
         asked = json.loads(call.content)["orderReference"]
         assert asked != REF
-        return httpx.Response(200, json={"orderReference": asked, "reasonCode": 1127})
+        return httpx.Response(200, content=_dumps(not_found(asked)).encode())
 
-    adapter, sent = make(not_found)
+    adapter, sent = make(answer)
     assert run(adapter.probe()) is None
     assert len(sent) == 1
 
@@ -841,3 +893,255 @@ def test_the_registry_finds_the_type() -> None:
         "transactionstatus",
         "cardpan",
     } <= known.words
+
+
+# -- the forms the stand recorded (DM-308) -----------------------------------------
+
+STAND_NOT_FOUND: Final = (
+    b'{"merchantAccount":"test_merch_n1","reason":"Order Not Found",'
+    b'"reasonCode":1127,"orderReference":"3e8625da-7f1f-41a5-970c-9a93d905dfdd",'
+    b'"amount":"","currency":"","authCode":"","createdDate":"","processingDate":"",'
+    b'"cardPan":"","cardType":"","issuerBankCountry":"","issuerBankName":"",'
+    b'"transactionStatus":"Declined","refundAmount":0,"settlementDate":"",'
+    b'"settlementAmount":0,"fee":0,"merchantSignature":"15285ec98d0fc5dbb8af5f4470cf12e0"}'
+)
+"""The agent's answer of Check Status to an order it has not, recorded on the
+stand on 2026-12-14 (DM-308, byte for byte); its signature by the public key
+of the test merchant ([T])."""
+STAND_NOT_FOUND_ORDER: Final = uuid.UUID("3e8625da-7f1f-41a5-970c-9a93d905dfdd")
+
+STAND_FOUND: Final = (
+    b'{"merchantAccount":"test_merch_n1","reason":"Invalid card number",'
+    b'"reasonCode":1105,"orderReference":"b08799b2-7088-4342-a585-1858a225441b",'
+    b'"amount":20,"currency":"UAH","authCode":"","createdDate":1797282454,'
+    b'"processingDate":1797282589,"cardPan":"41****1111","cardType":"Visa",'
+    b'"issuerBankCountry":"Poland","issuerBankName":"CONOTOXIA SP. Z O.O",'
+    b'"transactionStatus":"Declined","refundAmount":0,"settlementDate":"",'
+    b'"settlementAmount":0,"fee":0.4,"merchantSignature":"f9ae4f5d58259f7ee8a884e49e629efd"}'
+)
+"""The agent's answer of Check Status to a payment of the stand a card
+refused (DM-308, byte for byte)."""
+STAND_FOUND_ORDER: Final = uuid.UUID("b08799b2-7088-4342-a585-1858a225441b")
+
+
+def stand(body: bytes) -> Handler:
+    return lambda _: httpx.Response(200, content=body)
+
+
+def changed_body(body: bytes, **fields: object) -> bytes:
+    """``body`` with ``fields`` replaced, its numbers kept as their text and
+    its signature as it was -- unless ``merchantSignature`` is among them."""
+    found = json.loads(body, parse_int=Decimal, parse_float=Decimal)
+    return _dumps({**found, **fields}).encode()
+
+
+def resigned(body: bytes, **fields: object) -> bytes:
+    """``body`` with ``fields`` replaced and signed again by the rule of [P]."""
+    found = json.loads(body, parse_int=Decimal, parse_float=Decimal)
+    found.update(fields)
+    found["merchantSignature"] = signed_by_hand(
+        *(str(found[name]) for name in SIGNED_FIELDS)
+    )
+    return _dumps(found).encode()
+
+
+def test_the_bodies_of_the_stand_are_signed_as_recorded() -> None:
+    """X is there: both recorded signatures hold by the rule of [P] with the
+    public key -- the base lines written out."""
+    assert signed_by_hand(
+        "test_merch_n1",
+        "3e8625da-7f1f-41a5-970c-9a93d905dfdd",
+        "",
+        "",
+        "",
+        "",
+        "Declined",
+        "1127",
+    ) == ("15285ec98d0fc5dbb8af5f4470cf12e0")
+    assert signed_by_hand(
+        "test_merch_n1",
+        "b08799b2-7088-4342-a585-1858a225441b",
+        "20",
+        "UAH",
+        "",
+        "41****1111",
+        "Declined",
+        "1105",
+    ) == ("f9ae4f5d58259f7ee8a884e49e629efd")
+
+
+def test_not_found_of_the_stand_is_unknown() -> None:
+    """1127 with ``Declined`` and empty fields: the order is unknown, never a
+    refusal of the payment and never an answer not of the form."""
+    adapter, _ = make(stand(STAND_NOT_FOUND))
+    assert run(adapter.status(STAND_NOT_FOUND_ORDER)) == Unknown(
+        payment_id=STAND_NOT_FOUND_ORDER
+    )
+
+
+def test_the_probe_passes_on_not_found_of_the_stand(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The probe of the stand, as it went: the order that cannot exist is
+    the recorded one, the answer the recorded bytes."""
+    monkeypatch.setattr(uuid, "uuid4", lambda: STAND_NOT_FOUND_ORDER)
+    adapter, sent = make(stand(STAND_NOT_FOUND))
+    assert run(adapter.probe()) is None
+    assert json.loads(sent[0].content)["orderReference"] == str(STAND_NOT_FOUND_ORDER)
+
+
+def test_not_found_with_a_signature_changed_is_odd(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The signature is checked for 1127 too: changed, nothing of the answer
+    is the agent's -- ``OrderOdd``, and the probe fails."""
+    body = changed_body(STAND_NOT_FOUND, merchantSignature="0" * 32)
+    adapter, _ = make(stand(body))
+    assert run(adapter.status(STAND_NOT_FOUND_ORDER)) == OrderOdd(
+        payment_id=STAND_NOT_FOUND_ORDER
+    )
+    monkeypatch.setattr(uuid, "uuid4", lambda: STAND_NOT_FOUND_ORDER)
+    with pytest.raises(FormError):
+        run(adapter.probe())
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"orderReference": "00000000-0000-4000-8000-000000000002"},
+        {"merchantAccount": "another_merchant"},
+    ],
+    ids=["another order", "another account"],
+)
+def test_not_found_of_another_order_or_account_is_odd(fields: dict[str, str]) -> None:
+    adapter, _ = make(stand(resigned(STAND_NOT_FOUND, **fields)))
+    assert run(adapter.status(STAND_NOT_FOUND_ORDER)) == OrderOdd(
+        payment_id=STAND_NOT_FOUND_ORDER
+    )
+
+
+@pytest.mark.parametrize("status", ["Approved", "", "Pending", "Expired", "Refunded"])
+def test_not_found_with_a_status_not_declined_is_odd(status: str) -> None:
+    """Only the form seen is ``Unknown``: 1127 with another status, signed,
+    is ``OrderOdd`` -- ``Unknown`` ends an attempt in time, which is not
+    guessed (the gate of DM-308)."""
+    adapter, _ = make(stand(resigned(STAND_NOT_FOUND, transactionStatus=status)))
+    assert run(adapter.status(STAND_NOT_FOUND_ORDER)) == OrderOdd(
+        payment_id=STAND_NOT_FOUND_ORDER
+    )
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"orderReference": REF, "reason": "Order Not Found", "reasonCode": 1127},
+        not_found(REF, merchantSignature="0" * 32),
+    ],
+    ids=["the guess before the stand: no status, unsigned", "a signature not held"],
+)
+def test_not_found_unsigned_or_without_a_status_is_odd(body: dict[str, object]) -> None:
+    adapter, _ = make(answering(body))
+    assert run(adapter.status(PAYMENT)) == OrderOdd(payment_id=PAYMENT)
+
+
+def test_the_found_order_of_the_stand_is_declined_by_its_numbers() -> None:
+    """``amount`` the number ``20``, ``reasonCode`` the number 1105, ``fee``
+    ``0.4``, the dates numbers: a refusal of the card, 20.00 UAH."""
+    adapter, _ = make(stand(STAND_FOUND))
+    assert run(adapter.status(STAND_FOUND_ORDER)) == Verified(
+        payment_id=STAND_FOUND_ORDER, result="declined", amount=2000, currency="UAH"
+    )
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"merchantSignature": "0" * 32},
+        {"amount": Decimal("21")},
+        {"amount": Decimal("20.00")},
+        {"transactionStatus": "Approved"},
+    ],
+    ids=["a signature changed", "another amount", "the amount reformatted", "approved"],
+)
+def test_the_found_order_with_a_field_changed_is_odd(fields: dict[str, object]) -> None:
+    """The signature of the stand over a changed answer: ``OrderOdd`` --
+    ``20.00`` is not the text the agent signed, ``20`` (the rule of the
+    signature is the text as it came, never a reformatting)."""
+    adapter, _ = make(stand(changed_body(STAND_FOUND, **fields)))
+    assert run(adapter.status(STAND_FOUND_ORDER)) == OrderOdd(
+        payment_id=STAND_FOUND_ORDER
+    )
+
+
+def test_the_found_order_s_amount_is_checked_against_ours(migrated_db: str) -> None:
+    """Money is not taken on trust (DM-278, DM-287): the answer of the stand
+    -- 2000 UAH -- over a payment of another charge and currency is
+    ``mismatch``, nothing written; signed again with 21, the adapter gives
+    2100 for ``settle`` to compare."""
+    adapter, _ = make(stand(STAND_FOUND))
+    verdict = run(adapter.status(STAND_FOUND_ORDER))
+    assert isinstance(verdict, Verified)
+    ident = make_payment(migrated_db)
+    ours = Verified(
+        payment_id=ident,
+        result=verdict.result,
+        amount=verdict.amount,
+        currency=verdict.currency,
+    )
+    assert apply(migrated_db, ident, ours) == "mismatch"
+    adapter, _ = make(stand(resigned(STAND_FOUND, amount=Decimal("21"))))
+    again = run(adapter.status(STAND_FOUND_ORDER))
+    assert isinstance(again, Verified)
+    assert again.amount == 2100
+
+
+@pytest.mark.parametrize("field", ["amount", "currency"])
+def test_an_empty_amount_or_currency_of_a_found_order_is_odd(field: str) -> None:
+    """An empty amount or currency is of "not found" alone: a found order
+    signed with one is not of the form."""
+    adapter, _ = make(stand(resigned(STAND_FOUND, **{field: ""})))
+    assert run(adapter.status(STAND_FOUND_ORDER)) == OrderOdd(
+        payment_id=STAND_FOUND_ORDER
+    )
+
+
+def test_a_number_as_a_string_signs_the_same() -> None:
+    """``"20"`` and ``"1105"`` as strings: the same texts in the signature --
+    the recorded signature holds -- and the same verdict."""
+    body = changed_body(STAND_FOUND, amount="20", reasonCode="1105")
+    adapter, _ = make(stand(body))
+    assert run(adapter.status(STAND_FOUND_ORDER)) == Verified(
+        payment_id=STAND_FOUND_ORDER, result="declined", amount=2000, currency="UAH"
+    )
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "fee",
+        "refundAmount",
+        "createdDate",
+        "processingDate",
+        "settlementAmount",
+        "settlementDate",
+    ],
+)
+@pytest.mark.parametrize("value", ["", Decimal("0"), Decimal("1797282454"), "x"])
+def test_fields_not_read_take_a_number_or_an_empty_string(
+    field: str, value: object
+) -> None:
+    """Not signed and not read: any form of theirs changes nothing."""
+    adapter, _ = make(stand(changed_body(STAND_FOUND, **{field: value})))
+    assert run(adapter.status(STAND_FOUND_ORDER)) == Verified(
+        payment_id=STAND_FOUND_ORDER, result="declined", amount=2000, currency="UAH"
+    )
+
+
+@pytest.mark.parametrize("number", ["20", "20.5", "20.50", "0.4", "1105", "0"])
+def test_the_text_of_a_number_is_what_decimal_gave(number: str) -> None:
+    """The callback works on the stand with the text ``Decimal`` gave; the
+    raw text of ``_Number`` is the same for every form of a number the agent
+    writes -- the callback does not change by construction (an exponent,
+    which the agent does not write, differs, and is refused safely)."""
+    found = module._json(b'{"n": ' + number.encode() + b"}")
+    assert module._text(found["n"], "n") == str(Decimal(number)) == number

@@ -35,8 +35,10 @@ HMAC_MD5 with the merchant's secret of ``merchantAccount;orderReference;
 amount;currency;authCode;cardPan;transactionStatus;reasonCode``; the fields
 money stands on are checked (TZ 10.7); the payer's fields -- ``cardPan``
 among them -- live only in the string of the signature, in memory, never
-kept nor logged (TZ 13.11); every other field is dropped. The amount is a
-``Decimal`` of the number's own text (TZ 13.4), never a float. A body not
+kept nor logged (TZ 13.11); every other field is dropped. A number of the
+JSON is kept as the text it came in (``_Number``, DM-308): that text goes
+into the string of the signature, and the amount is the ``Decimal`` of it
+(TZ 13.4), never a float. A body not
 JSON of an object (nested too deep too), a signed field missing or of no
 string or number, no ``merchantSignature``, a signature that does not hold,
 any exception at all before the signature holds (DM-287): ``unconfirmed`` --
@@ -51,8 +53,25 @@ signature holds is the rest checked, and a refusal there is ``form``
 ``status`` -- Check Status ([S]): JSON POST to ``https://api.wayforpay.com/api``
 with ``transactionType`` CHECK_STATUS, signed ``merchantAccount;
 orderReference``; the answer is signed as the callback is and read the same
-way. ``probe`` asks the status of an order that cannot exist and wants the
-answer "not found".
+way, with one rule before the status: "not found". ``probe`` asks the status
+of an order that cannot exist and wants the answer "not found".
+
+The answer "not found" -- as the stand recorded it on 2026-12-14 (DM-308,
+the test merchant, its signature by the rule of the callback):
+``reasonCode`` 1127 "Order Not Found" ([C]), ``transactionStatus``
+``Declined``, the order's own ``orderReference``, ``amount``, ``currency``,
+``authCode``, ``cardPan`` and the dates empty strings. Its signature is
+checked as any answer's; then 1127 is read before the status: 1127 with
+``Declined``, of this account and this order, is ``Unknown`` -- never a
+refusal of the payment. 1127 with any other status -- one not seen --
+is ``OrderOdd``: ``Unknown`` ends an attempt in time, and that is not
+guessed in the code of money (the gate of DM-308). The code is compared by
+its value: a number of JSON or a string alike. The answer of a found order,
+as recorded: ``amount`` a number (``20``), ``reasonCode`` a number,
+``createdDate`` and ``processingDate`` numbers, ``fee`` ``0.4``,
+``refundAmount`` and ``settlementAmount`` ``0``, ``settlementDate`` empty --
+the fields not read may be of any form; an empty ``amount`` or ``currency``
+of a found order is not of the form.
 
 The statuses ([C], "Statuses of transaction") and the core's outcome --
 the table of the gate of DM-262:
@@ -82,47 +101,26 @@ JSON or a string alike. The codes the page leaves in doubt -- 1132
 "Transaction Is Delayed", 1108 "Three Ds Fail", 1151 "Invoice Is Awaiting
 For Payment" -- are ``declined`` until the stand says otherwise (DM-263).
 
-KNOWN CEILING -- the form of an amount in a string of a signature.
-1. Mechanics: [P] shows "1547.36" and a price "1000" and nothing between --
-   not whether a whole or a ten of kopecks is written "100.00", "100.0" or
-   "100", "100.50" or "100.5". The adapter writes the shortest decimal
-   (``to_agent``: "100", "100.5", "1547.36") in the field and in its
-   signature alike; the agent's callback is checked on the text of its own
-   number, as it came.
+The stand (2026-12-14, DM-308) settled the signatures: the agent took
+velpay's signed Purchase and Check Status, and its callback and answers
+held by the rule above -- the example hash of [P], which is not the HMAC of
+its own line, is not the agent's rule.
+
+KNOWN CEILING -- the form of a fractional amount.
+1. Mechanics: a whole amount is recorded -- velpay sent "20" in a Purchase
+   the agent took, and the agent answers the number ``20`` (DM-308). A
+   fraction is not: [P] shows "1547.36", nothing says whether ten kopecks
+   is "20.5" or "20.50" either way. The adapter writes the shortest decimal
+   (``to_agent``: "20", "20.5", "1547.36") in the field and in its
+   signature alike; the agent's callback and answer are checked on the text
+   of their own number, as it came, and their amount taken by its value.
 2. Status: acknowledged by design.
-3. Task: DM-263 (the stand) -- the record of the exact forms (TZ 13.6).
-4. Trigger: a Purchase refused with reasonCode 1113 (invalid signature), or
-   a callback refused as ``signature``, on the stand.
+3. Task: DM-263 (the stand) -- the payment of 20.50 UAH.
+4. Trigger: a Purchase of a fractional amount refused with reasonCode 1113
+   (invalid signature), or a callback of one refused as ``signature``.
 5. Agreed fix: the form the stand records, in ``to_agent`` alone.
 6. Rejected: a form per amount guessed from the examples; two forms tried in
    turn (a signature that "passes one way or another" is no check).
-
-KNOWN CEILING -- the answer of Check Status to an order the agent has not.
-1. Mechanics: [S] shows only a found order; [C] names code 1127 "Order Not
-   Found". The adapter takes an answer with ``reasonCode`` 1127, its own
-   ``orderReference`` and no ``transactionStatus`` as ``Unknown``; anything
-   else without a status is ``OrderOdd`` (DM-281) -- the boundary tells one
-   order from a format changed by ``probe``.
-2. Status: acknowledged by design.
-3. Task: DM-263 (the stand).
-4. Trigger: ``probe`` failing on the stand, or a reconciliation of an
-   attempt the agent never got that does not come to ``Unknown``.
-5. Agreed fix: the form the stand records, in ``_unknown`` alone.
-6. Rejected: any answer without a status taken as ``Unknown`` (an error of
-   the agent would expire a paid attempt).
-
-KNOWN CEILING -- the example signature of [P].
-1. Mechanics: the hash [P] gives for its example string and key,
-   ``b95932786cbe243a76b014846b63fe92``, is not the HMAC_MD5 of that string
-   with that key (``4941ea0c7f5b4833c2bd06b1fefcdc0b``, by Python and by
-   openssl alike); [S] repeats the same hash as a placeholder. The rule of
-   the string is taken from the text of [P]; the tests hold the HMAC of the
-   documented base line, not the page's hash.
-2. Status: acknowledged by design.
-3. Task: DM-263 (the stand).
-4. Trigger: the agent refusing a signature of velpay on the stand.
-5. Agreed fix: the stand's record of a signed request.
-6. Rejected: matching the page's hash by changing the rule.
 """
 
 import hashlib
@@ -153,8 +151,10 @@ PURCHASE_URL: Final = "https://secure.wayforpay.com/pay?behavior=offline"
 API_URL: Final = "https://api.wayforpay.com/api"
 PAGE_HOST: Final = "secure.wayforpay.com"
 API_VERSION: Final = 1
-NOT_FOUND: Final = "1127"
-"""[C]: "Order Not Found"."""
+NOT_FOUND: Final = Decimal(1127)
+"""[C]: "Order Not Found" -- compared by value: ``1127`` or ``"1127"``."""
+NOT_FOUND_STATUS: Final = "Declined"
+"""The status of "not found", as the stand recorded it (DM-308)."""
 
 CODES: Final = {
     "card": "card",
@@ -268,19 +268,23 @@ def language(tag: str) -> str:
     return LANGUAGES.get(tag.split("-", 1)[0].lower(), DEFAULT_LANGUAGE)
 
 
+class _Number(str):
+    """A number of the JSON as the text it came in (DM-308): ``20``, ``0.4``,
+    ``20.50`` -- the string of a signature takes it as it is."""
+
+    __slots__ = ()
+
+
 def _text(value: object, name: str) -> str:
     """A field of a signature as its text: a string as it is, a number as
-    the text it came in (``Decimal`` of ``parse_float``/``parse_int``)."""
+    the text it came in (``_Number``)."""
     if isinstance(value, str):
-        return value
-    if isinstance(value, Decimal):
         return str(value)
     raise _UnconfirmedError(f"{name} is not a string or a number")
 
 
 def _amount(value: object) -> Decimal:
-    if isinstance(value, Decimal):
-        return value
+    """The value of an amount: a number or a string of one, as ``Decimal``."""
     if isinstance(value, str):
         try:
             return Decimal(value)
@@ -289,10 +293,18 @@ def _amount(value: object) -> Decimal:
     raise FormError("amount is not a string or a number")
 
 
-def _json(body: bytes) -> dict[str, object]:
-    """JSON of one object, every number a ``Decimal`` of its own text."""
+def _is_not_found(code: str) -> bool:
+    """``reasonCode`` 1127 by its value, a number or a string alike."""
     try:
-        found = json.loads(body, parse_float=Decimal, parse_int=Decimal)
+        return Decimal(code) == NOT_FOUND
+    except InvalidOperation:
+        return False
+
+
+def _json(body: bytes) -> dict[str, object]:
+    """JSON of one object, every number a ``_Number`` of its own text."""
+    try:
+        found = json.loads(body, parse_float=_Number, parse_int=_Number)
     except (ValueError, UnicodeDecodeError, RecursionError):
         raise FormError("not JSON") from None  # nested too deep is not JSON here
     if not isinstance(found, dict):
@@ -403,10 +415,12 @@ class WayForPay:
 
     async def status(self, payment_id: uuid.UUID) -> Verified | Unknown | OrderOdd:
         """Not 200, not JSON of an object: ``FormError`` -- the agent did not
-        answer as the agent. Anything wrong within its answer of the order --
-        no status and no "not found", the signature, another order, the
-        account, a status or an amount not of the agent: ``OrderOdd``
-        (DM-281); the boundary tells one order from a format by ``probe``."""
+        answer as the agent. Then the signature; then "not found" (the
+        module's docstring), before the status; then the order. Anything
+        wrong within its answer of the order -- the signature, another
+        order, the account, 1127 with a status not seen, a status or an
+        amount not of the agent: ``OrderOdd`` (DM-281); the boundary tells
+        one order from a format by ``probe``."""
         reference = str(payment_id)
         account = self._params.merchant_account
         response = await self._client.post(
@@ -423,24 +437,28 @@ class WayForPay:
             raise FormError(f"Check Status answered {response.status_code}")
         found = _json(response.content)
         try:
-            if "transactionStatus" not in found:
-                return self._unknown(found, payment_id)
-            verdict = self._checked(found, self._confirmed(found))
+            parts = self._confirmed(found)
+            if _is_not_found(parts[7]):
+                return self._not_found(parts, payment_id)
+            verdict = self._checked(found, parts)
         except (FormError, _UnconfirmedError):
             return OrderOdd(payment_id=payment_id)
         if verdict.payment_id != payment_id:
             return OrderOdd(payment_id=payment_id)
         return verdict
 
-    def _unknown(self, found: dict[str, object], payment_id: uuid.UUID) -> Unknown:
-        code = found.get("reasonCode")
-        if (
-            isinstance(code, (str, Decimal))
-            and str(code) == NOT_FOUND
-            and found.get("orderReference") == str(payment_id)
-        ):
-            return Unknown(payment_id=payment_id)
-        raise FormError("Check Status gave no status and no 'not found'")
+    def _not_found(self, parts: list[str], payment_id: uuid.UUID) -> Unknown:
+        """A signed 1127: ``Unknown`` if it is ``Declined``, of this account
+        and of this order; ``FormError`` otherwise. Nothing else of it --
+        the empty amount and currency -- is read."""
+        account, reference, _, _, _, _, status, _ = parts
+        if account != self._params.merchant_account:
+            raise FormError("another merchant's account")
+        if reference != str(payment_id):
+            raise FormError("'not found' of another order")
+        if status != NOT_FOUND_STATUS:
+            raise FormError(f"'not found' with transactionStatus {status!r}")
+        return Unknown(payment_id=payment_id)
 
     async def probe(self) -> None:
         answer = await self.status(uuid.uuid4())
