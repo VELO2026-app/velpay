@@ -602,6 +602,32 @@ def check(root: Path) -> int:
     return 1 if problems else 0
 
 
+PIN = re.compile(r"^( *)ref: v[0-9]+\.[0-9]+\.[0-9]+\n", re.MULTILINE)
+"""The pin of another repository at a tag vX.Y.Z, a line of its own."""
+
+
+def _repin(file: str, new: str | None) -> Callable[[Path], None]:
+    """A planted change of the one pin of ``file`` (``ref: vX.Y.Z``): to
+    ``ref: <new>``, or the line taken out with ``None``. The pin is read from
+    the file, never written here (DM-320): moving it to the next release of
+    the package does not break the selftest; not exactly one pin is an error
+    of the selftest itself."""
+
+    def plant(root: Path) -> None:
+        path = root / file
+        text = path.read_text(encoding="utf-8")
+        found = list(PIN.finditer(text))
+        if len(found) != 1:
+            raise ValueError(f"{file}: not exactly one pin ref: vX.Y.Z")
+        pin = found[0]
+        line = "" if new is None else f"{pin.group(1)}ref: {new}\n"
+        path.write_text(
+            text[: pin.start()] + line + text[pin.end() :], encoding="utf-8"
+        )
+
+    return plant
+
+
 def _replace(file: str, old: str, new: str) -> Callable[[Path], None]:
     """A planted change: ``old`` -> ``new`` in ``file``, exactly once."""
 
@@ -823,12 +849,12 @@ NEW_DEFECTS: dict[str, tuple[Callable[[Path], None], Mapping[str, str], str]] = 
         "the exception POSTGRES_PASSWORD is the env of no accepts",
     ),
     "another repository checked out at main": (
-        _replace(PACKAGE, "ref: v0.2.0", "ref: main"),
+        _repin(PACKAGE, "main"),
         ACCEPTED,
         "package.yml: jobs.package checks out",
     ),
     "another repository checked out at its default branch": (
-        _replace(PACKAGE, "          ref: v0.2.0\n", ""),
+        _repin(PACKAGE, None),
         ACCEPTED,
         "at 'its default branch', not a tag vX.Y.Z",
     ),
