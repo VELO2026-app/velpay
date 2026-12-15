@@ -25,7 +25,6 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
-from app.agents.interface import CallbackRefused
 from app.database import make_engine
 from app.ledger import transition
 from app.payments import MAX_ACTIVE_ATTEMPTS
@@ -166,9 +165,12 @@ def test_attempts_on_a_connection_down_hold_no_place(
     script("c2").expect("create_payment", returns=ACTION)
     assert pay(client, "down")[0] == 200
     assert pay(client, "apple") == REFUSED
-    for _ in range(3):  # c2's health.failures: three errors in a row
-        script("c2").expect("parse_callback", returns=CallbackRefused(reason="form"))
-        assert client.post("/v1/callback/c2", content=b"{}").status_code == 503
+    # c2's health.failures: three errors in a row. Changed by DM-314: a
+    # signed callback not of the form counts no more -- the probe does.
+    connections = client.app.app.state.page.connections  # type: ignore[attr-defined]
+    for _ in range(3):
+        script("c2").expect("probe", raises=RuntimeError("not of the form"))
+        assert client.portal.call(connections.odd_is_the_order, "c2") is False  # type: ignore[union-attr]
     assert pay(client, "down") == (422, {"code": "no_method"})
     opened(client, "apple")
     assert counts(migrated_db) == (4, 4)

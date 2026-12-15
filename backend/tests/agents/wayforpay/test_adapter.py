@@ -383,9 +383,6 @@ def test_the_amount_and_the_price_are_one_text(
     "handler",
     [
         offline(status=500),
-        offline(url="https://evil.example/page?vkh=1"),
-        offline(url="http://secure.wayforpay.com/page?vkh=1"),
-        offline(url="https://secure.wayforpay.com.evil.example/page"),
         lambda _: httpx.Response(
             200, json={"reason": "Invalid signature", "reasonCode": 1113}
         ),
@@ -395,9 +392,6 @@ def test_the_amount_and_the_price_are_one_text(
     ],
     ids=[
         "a 5xx",
-        "another host",
-        "http",
-        "a host that only begins alike",
         "a refusal",
         "not JSON",
         "not an object",
@@ -408,6 +402,25 @@ def test_an_answer_of_purchase_not_of_the_form_is_an_error(handler: Handler) -> 
     adapter, _ = make(handler)
     with pytest.raises(FormError):
         run(adapter.create_payment(request()))
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://evil.example/page?vkh=1",
+        "http://secure.wayforpay.com/page?vkh=1",
+        "https://secure.wayforpay.com.evil.example/page",
+    ],
+    ids=["another host", "http", "a host that only begins alike"],
+)
+def test_the_host_of_the_page_is_the_boundary_s_to_judge(url: str) -> None:
+    """Changed by DM-314: the adapter gives the address as the agent wrote
+    it; the boundary alone judges it by the agent's ``external_hosts``
+    (DM-261) and calls it ``off_host`` (``tests/test_health_rule.py``)."""
+    adapter, _ = make(offline(url=url))
+    action = run(adapter.create_payment(request()))
+    assert isinstance(action, PageAction)
+    assert action.url == url
 
 
 # -- the callback -------------------------------------------------------------------
@@ -429,9 +442,11 @@ def test_a_callback_of_the_documented_form_is_verified() -> None:
 @pytest.mark.parametrize(
     ("status", "result"),
     [
+        ("InProcessing", "pending"),
         ("inProcessing", "pending"),
         ("WaitingAuthComplete", "pending"),
         ("Pending", "pending"),
+        ("WAIT_FOR_KEEP", "pending"),
         ("Approved", "approved"),
         ("Declined", "declined"),
         ("Refunded", "declined"),
@@ -441,8 +456,8 @@ def test_a_callback_of_the_documented_form_is_verified() -> None:
     ],
 )
 def test_each_status_of_the_page_is_its_outcome(status: str, result: str) -> None:
-    """[C], "Statuses of transaction" -- the table of the gate, every row;
-    only Approved is a payment, a hold is not."""
+    """[H] and [C] -- the table of the gate of DM-314, every row; only
+    Approved is a payment, a hold is not."""
     adapter, _ = make()
     verdict = run(adapter.parse_callback(raw(callback(transactionStatus=status))))
     assert isinstance(verdict, Verified)
@@ -451,7 +466,9 @@ def test_each_status_of_the_page_is_its_outcome(status: str, result: str) -> Non
 
 def test_the_table_is_exactly_the_statuses_of_the_page() -> None:
     assert set(STATUSES) == {
+        "InProcessing",
         "inProcessing",
+        "WAIT_FOR_KEEP",
         "WaitingAuthComplete",
         "Approved",
         "Pending",
@@ -464,7 +481,10 @@ def test_the_table_is_exactly_the_statuses_of_the_page() -> None:
     assert [s for s, r in STATUSES.items() if r == "approved"] == ["Approved"]
 
 
-@pytest.mark.parametrize("status", ["InProcessing", "approved", "Settled", ""])
+@pytest.mark.parametrize(
+    "status",
+    ["INPROCESSING", "wait_for_keep", "approved", "Settled", "SomethingNew", ""],
+)
 def test_a_status_not_of_the_page_is_not_taken(status: str) -> None:
     adapter, _ = make()
     verdict = run(adapter.parse_callback(raw(callback(transactionStatus=status))))

@@ -8,7 +8,10 @@ body nested too deep escaped the adapter as ``RecursionError`` into the
 boundary's trap -- an error too. Now: nothing confirmed by the signature is
 ``unconfirmed``, whatever the body and however many times; a body the
 signature confirms and whose form is not the agent's is ``form`` -- the
-agent changed its format -- and only that counts.
+agent changed its format. Changed by DM-314 (TZ 10.8): ``form`` counts no
+more either -- the signing key of the test merchant is public, and the agent
+does not send a callback again on our 503; a format changed is the probe's
+to find.
 """
 
 import asyncio
@@ -65,9 +68,14 @@ def connections(tmp_path: Path) -> Iterator[Connections]:
     )
     secrets = {"c1": {"merchantSecretKey": KEY}}
     active = resolve(read_set(root, known), "p1", secrets, known)
-    client = httpx.AsyncClient()
+    client = httpx.AsyncClient(transport=httpx.MockTransport(_no_agent))
     yield Connections(active.connections, active.adapters, known, client)
     asyncio.run(client.aclose())
+
+
+def _no_agent(request: httpx.Request) -> httpx.Response:
+    """No answer at all: the probe's call breaks -- an error that counts."""
+    raise httpx.ConnectError("no agent", request=request)
 
 
 def parse(connections: Connections, request: RawRequest) -> object:
@@ -116,15 +124,17 @@ def test_garbage_any_number_of_times_leaves_the_connection_healthy(
     assert connections.details()["c1"] == {"state": "healthy", "failures": 0}
 
 
-def test_a_signed_callback_of_another_form_is_counted(
+def test_a_signed_callback_of_another_form_is_not_counted(
     connections: Connections,
 ) -> None:
-    """The agent changed its format: the signature holds, the status is none
-    of the agent's -- counted, and ``FAILURES`` of them take it down."""
+    """The signature holds, the status is none of the agent's: refused as
+    ``form``, any number of times, never counted. Changed by DM-314: it
+    counted, and ``FAILURES`` of them took the connection down."""
     request = raw(callback(transactionStatus="SomethingNew"))
-    for _ in range(FAILURES):
+    for _ in range(TIMES):
         assert parse(connections, request) == CallbackRefused(reason="form")
-    assert connections.available() == frozenset()
+    assert connections.available() == frozenset({"c1"})
+    assert connections.details()["c1"] == {"state": "healthy", "failures": 0}
 
 
 def test_a_signed_callback_of_the_form_is_verified(connections: Connections) -> None:
@@ -137,8 +147,11 @@ def test_a_signed_callback_of_the_form_is_verified(connections: Connections) -> 
 
 
 def test_garbage_does_not_undo_a_counted_error(connections: Connections) -> None:
-    """``unconfirmed`` neither counts nor resets: a request of no one says
-    nothing of the agent, either way."""
+    """``unconfirmed`` and ``form`` neither count nor reset: a request of no
+    one says nothing of the agent, either way. Changed by DM-314: the error
+    counted is the probe's that got no answer."""
+    assert asyncio.run(connections.odd_is_the_order("c1")) is False
+    assert connections.details()["c1"] == {"state": "healthy", "failures": 1}
     assert parse(connections, raw(callback(transactionStatus="x"))) == (
         CallbackRefused(reason="form")
     )

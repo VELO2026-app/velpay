@@ -515,8 +515,13 @@ def test_production_logs_the_allowed_fields_alone(
     """Every line of the boundary on production holds the fields of
     ``ALLOWED`` alone; the test server's adds ``raw`` and nothing else."""
     c = log.connections
-    script("c1").expect("status", raises=RuntimeError("x"), runs=log.asks("S", "1"))
-    script("c1").expect("status", returns=OrderOdd(payment_id=PAYMENT))
+    # Changed by DM-314: an error after the agent's answer below 5xx counts
+    # no more -- the error that counts here has no answer, the agent's words
+    # come with the odd one.
+    script("c1").expect("status", raises=RuntimeError("x"))
+    script("c1").expect(
+        "status", returns=OrderOdd(payment_id=PAYMENT), runs=log.asks("S", "1")
+    )
     script("c1").expect("parse_callback", returns=APPROVED)
     with caplog.at_level(logging.INFO):
         with pytest.raises(ConnectionFailedError):

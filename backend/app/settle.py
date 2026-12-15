@@ -26,14 +26,20 @@ invoice's (the grid of the gate of DM-260):
 * ``declined``, ``cancelled``, ``expired``, ``failed`` -- the payment to it
   with ``invoice.attempt_failed`` and its code (``CODES``).
 * ``pending`` -- a payment still ``created`` to ``pending``; else nothing.
-* ``Unknown`` (the agent has no such order) and ``OrderOdd`` (the agent's
-  answer of the order is not of its form, and its ``probe`` is: DM-281) --
-  no answer in form: nothing before the order's term at the agent has
-  passed; after it a ``pending`` payment is ``expired`` (``attempt_expired``),
-  one still ``created`` ``failed`` (``agent_unavailable``). The term is the
-  one given to the agent (DM-282): the action's ``expires_at``, or with no
-  action, ``created_at`` and the connection's ``attempt.lifetime_s`` of now
-  -- one term for one notion, as the page's live attempt (DM-281).
+* ``Unknown`` (the agent has no such order) -- nothing before the order's
+  term at the agent has passed; after it a ``pending`` payment is
+  ``expired`` (``attempt_expired``), one still ``created`` ``failed``
+  (``agent_unavailable``). The term is the one given to the agent (DM-282):
+  the action's ``expires_at``, or with no action, ``created_at`` and the
+  connection's ``attempt.lifetime_s`` of now -- one term for one notion, as
+  the page's live attempt (DM-281).
+* ``OrderOdd`` (the agent's answer of the order is not of its form, and its
+  ``probe`` is: DM-281) never closes a payment (DM-314; TZ 10.9: none is
+  closed unpaid without the agent's last answer understood -- an odd status
+  may be a new final "paid", and the agent does not send its callback
+  again, TZ 13.2). Nothing is written; past the term of the order, of a
+  payment still ``created`` or ``pending``, it is ``overdue`` -- the
+  reconciliation counts it for ``/health`` and asks it on.
 
 A payment still ``created`` -- the agent answered before the page moved it
 to ``pending`` -- goes ``created -> pending -> <end>``, two journal rows in
@@ -61,9 +67,13 @@ from app.models import UNPAID, allowed
 
 logger = logging.getLogger(__name__)
 
-Settled = Literal["applied", "kept", "unknown_payment", "mismatch", "confirm"]
+Settled = Literal[
+    "applied", "kept", "unknown_payment", "mismatch", "confirm", "overdue"
+]
 """``applied`` -- something was written; ``kept`` -- nothing to write (a
 repeat, an outcome the table does not allow, too early to expire);
+``overdue`` -- an ``OrderOdd`` past the order's term, the payment still
+started: nothing written (DM-314);
 ``unknown_payment`` -- no such payment; ``mismatch`` -- the verdict is not
 the payment's; ``confirm`` -- an ``approved`` over an unpaid end not asked of
 the agent after that end: nothing written (DM-288)."""
@@ -124,6 +134,8 @@ async def settle(
             expires = payment.created_at + timedelta(seconds=lifetime_s)
         if expires > at:
             return "kept"
+        if isinstance(outcome, OrderOdd):
+            return "overdue" if status in ("created", "pending") else "kept"
         if status == "pending":
             await move("expired")
             code = "attempt_expired"

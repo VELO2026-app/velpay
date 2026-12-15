@@ -154,13 +154,15 @@ def test_the_audit_s_bodies_never_count(world: World, body: dict[str, object]) -
     assert world.connections.available() == {"c1"}
 
 
-def test_a_confirmed_body_not_of_the_form_still_counts(world: World) -> None:
-    """The pair: the signature holds, the status is not the agent's."""
+def test_a_confirmed_body_not_of_the_form_is_not_counted_either(world: World) -> None:
+    """The signature holds, the status is not the agent's. Changed by DM-314
+    (TZ 10.8): it counted; the signing key of the test merchant is public,
+    and the agent does not send it again on our 503 -- not counted."""
     for _ in range(FAILURES):
         assert world.parse(callback(transactionStatus="Settled")) == CallbackRefused(
             reason="form"
         )
-    assert world.health() == {"state": "unhealthy", "failures": 3}
+    assert world.health() == HEALTHY
 
 
 # -- the class: any kind on the way to the signature ---------------------------------
@@ -304,17 +306,18 @@ def test_an_unconfirmed_parse_that_blocked_is_logged_never_counted(
     )
 
 
-def test_a_confirmed_parse_that_blocked_still_counts(
+def test_a_confirmed_parse_that_blocked_is_not_counted_either(
     slow: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The pair: the signature held, the loop stood still -- an error."""
+    """The signature held, the loop stood still: logged, refused, not counted.
+    Changed by DM-314 (TZ 10.8): a parse not finished never counts."""
     monkeypatch.setattr(module, "from_agent", _sleeping(module.from_agent))
     with (
         caplog.at_level(logging.WARNING, logger="app.agents.boundary"),
         pytest.raises(ConnectionFailedError),
     ):
         slow.parse(callback())
-    assert slow.health() == {"state": "healthy", "failures": 1}
+    assert slow.health() == {"state": "healthy", "failures": 0}
     assert blocked(caplog) == [
         {"connection": "c1", "call": "parse_callback", "error": "blocked"}
     ]

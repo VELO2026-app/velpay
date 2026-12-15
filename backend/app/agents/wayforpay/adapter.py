@@ -8,14 +8,21 @@ on 2026-12-09 (the source of the tests too):
   on 2026-12-10 for the codes of a reason, DM-283);
 * [S] "Checking of payment status (Check Status)",
   wiki.wayforpay.com/en/view/852117;
-* [T] "Тестові реквізити", wiki.wayforpay.com/view/852472.
+* [T] "Тестові реквізити", wiki.wayforpay.com/view/852472;
+* [H] the agent's help of the statuses, help.wayforpay.com/view/3342475
+  (TZ 13.3), and its support of 2026-12-15 (``WAIT_FOR_KEEP``).
 
 ``create_payment`` -- a Purchase sent by the server with ``behavior=offline``
 ([P], "To implement payments in the mobile application"): the fields of
 Purchase as a form, POST to ``https://secure.wayforpay.com/pay?behavior=offline``;
 the answer is ``{"url": "https://secure.wayforpay.com/page?vkh=..."}`` -- the
 address of the agent's payment page, which the page opens as the
-connection's ``pages`` say for the method (``frame`` or ``external``). The
+connection's ``pages`` say for the method (``frame`` or ``external``). Its
+host is judged by the boundary alone, by the agent's ``external_hosts``
+(DM-261): an address elsewhere is ``off_host`` there (DM-314). An answer
+with no address -- the agent's refusal of the order, ``{"reason",
+"reasonCode"}`` -- is ``FormError``, and the boundary tells it by the HTTP
+status: below 5xx, the agent's word of one order, not counted. The
 adapter sets what the agent lets it set ([P], request parameters; TZ 10.7):
 ``merchantAuthType`` SimpleSignature, ``merchantTransactionType`` SALE
 always (TZ 13.3), ``merchantTransactionSecureType`` AUTO, ``apiVersion`` 1
@@ -74,17 +81,21 @@ as recorded: ``amount`` a number (``20``), ``reasonCode`` a number,
 the fields not read may be of any form; an empty ``amount`` or ``currency``
 of a found order is not of the form.
 
-The statuses ([C], "Statuses of transaction") and the core's outcome --
-the table of the gate of DM-262:
+The statuses ([H]; [C], "Statuses of transaction") and the core's outcome
+-- the table of the gate of DM-314, each compared exactly as written:
 
-    inProcessing, WaitingAuthComplete, Pending   -> pending
+    InProcessing, WaitingAuthComplete, Pending,
+    WAIT_FOR_KEEP, inProcessing                  -> pending
     Approved                                     -> approved
     Declined                                     -> declined
-    Refunded, Voided, RefundInProcessing         -> declined (no money kept)
+    Refunded, RefundInProcessing, Voided         -> declined (no money kept)
     Expired                                      -> expired
 
-A status not in it is not of the agent's form: an error of the connection,
-never a guess.
+``InProcessing`` as [H] writes it, ``inProcessing`` as [P] did -- both
+until the stand's log names the form of the API (TZ 13.3); ``WAIT_FOR_KEEP``
+-- the person on the agent's page ([H], support); ``Voided`` -- [C]. A
+status not in it is not of the agent's form, never a guess: ``OrderOdd`` in
+Check Status, ``form`` in a callback -- neither counted (DM-314).
 
 A ``Declined`` says why in its ``reasonCode`` ([C], "Codes of responses");
 two codes are not a refusal of the bank but the person's own end, and the
@@ -185,9 +196,11 @@ here is the page's default, ``UA``, said explicitly."""
 DEFAULT_LANGUAGE: Final = "UA"
 
 STATUSES: Final[dict[str, Result]] = {
+    "InProcessing": "pending",
     "inProcessing": "pending",
     "WaitingAuthComplete": "pending",
     "Pending": "pending",
+    "WAIT_FOR_KEEP": "pending",
     "Approved": "approved",
     "Declined": "declined",
     "Refunded": "declined",
@@ -374,7 +387,7 @@ class WayForPay:
             raise FormError(f"Purchase answered {response.status_code}")
         found = _json(response.content)
         url = found.get("url")
-        if not isinstance(url, str) or not url.startswith(f"https://{PAGE_HOST}/"):
+        if type(url) is not str:  # a number of JSON is ``_Number``, a str too
             raise FormError("Purchase gave no address of the agent's page")
         return PageAction(kind=params.pages[request.method], url=url)
 
@@ -418,7 +431,8 @@ class WayForPay:
 
     async def status(self, payment_id: uuid.UUID) -> Verified | Unknown | OrderOdd:
         """Not 200, not JSON of an object: ``FormError`` -- the agent did not
-        answer as the agent. Then the signature; then "not found" (the
+        answer as the agent; counted by the boundary only for 5xx or no
+        answer at all (DM-314). Then the signature; then "not found" (the
         module's docstring), before the status; then the order. Anything
         wrong within its answer of the order -- the signature, another
         order, the account, 1127 with a status not seen, a status or an

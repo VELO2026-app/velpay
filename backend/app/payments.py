@@ -197,12 +197,14 @@ async def page_payment(request: Request) -> JSONResponse:
        ``create_payment``; a press after it is a new attempt and a second
        order at the agent. No money is taken twice: the first order's address
        never reached the person, no field of the client went to the agent,
-       and the reconciliation ends the orphan with its term (DM-282).
+       and the reconciliation ends the orphan by the agent's answer, or with
+       its term when the agent has no such order (DM-282; an odd answer ends
+       nothing, DM-314).
     2. Status: acknowledged by design.
     3. Task: none -- the path needs a failure of velpay's own database
        between the call and the write; nothing outside can make it (owner,
        gate of DM-286).
-    4. Trigger: ``reconcile.order_odd_expired``, or an ``attempt_expired``
+    4. Trigger: ``reconcile.order_odd_overdue``, or an ``attempt_expired``
        of an attempt with no action, on the stand or in production.
     5. Agreed fix: none agreed yet -- the trigger brings it to the owner.
     6. Rejected (DM-281): an attempt with no action holding its channel until

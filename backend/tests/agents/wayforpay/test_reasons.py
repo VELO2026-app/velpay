@@ -119,7 +119,9 @@ def test_approved_is_a_payment_whatever_its_code(code: str) -> None:
         ("Voided", "declined"),
         ("RefundInProcessing", "declined"),
         ("Pending", "pending"),
+        ("InProcessing", "pending"),
         ("inProcessing", "pending"),
+        ("WAIT_FOR_KEEP", "pending"),
         ("WaitingAuthComplete", "pending"),
     ],
 )

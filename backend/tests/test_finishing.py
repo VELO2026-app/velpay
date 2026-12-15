@@ -254,12 +254,15 @@ def test_a_refusal_of_form_of_a_finishing_connection_is_not_counted(
     boundary: Boundary,
 ) -> None:
     """X is not: ``c2``'s callback not of the form -- no error counted. Y is:
-    ``c1``'s -- one error, and down (``failures: 1``)."""
+    ``c1``'s probe not of the form -- one error, and down (``failures: 1``).
+    Changed by DM-314: a callback not of the form counts for no connection
+    (``tests/test_health_rule.py``) -- the pair is the probe's."""
     raw = RawRequest(headers={}, body=b"{}")
-    for ident in ("c2", "c1"):
-        script(ident).expect("parse_callback", returns=CallbackRefused(reason="form"))
-        refused = boundary.run(boundary.connections.parse_callback(ident, raw))
-        assert refused == CallbackRefused(reason="form")
+    script("c2").expect("parse_callback", returns=CallbackRefused(reason="form"))
+    refused = boundary.run(boundary.connections.parse_callback("c2", raw))
+    assert refused == CallbackRefused(reason="form")
+    script("c1").expect("probe", raises=RuntimeError("not of the form"))
+    assert boundary.run(boundary.connections.odd_is_the_order("c1")) is False
     assert boundary.connections.details() == {
         "c1": {"state": "unhealthy", "failures": 1},
         "c2": {"state": "disabled", "failures": 0},
@@ -582,16 +585,23 @@ def test_a_failing_finishing_connection_is_asked_again(
     assert world.changes == 0
 
 
-def test_an_odd_order_of_a_finishing_connection_expires_with_its_term(
+def test_an_odd_order_of_a_finishing_connection_past_its_term_is_counted(
     worlds: Worlds, migrated_db: str
 ) -> None:
-    """Y is: the probe in form -- the order past its term ends."""
+    """Y is: the probe in form -- the order past its term is ``odd`` in
+    ``/health``. Changed by DM-314: it ended (DM-282); an odd answer closes
+    no payment -- it stays ``pending`` and is asked on."""
     ident = make(migrated_db)
     world = worlds(OFF, ["c1", "c2"], ["c1", "c2"])
     script("c1").expect("status", given=ident, returns=OrderOdd(payment_id=ident))
     script("c1").expect("probe", returns=None)
     world.step(timedelta(days=1))
-    assert query_scalar(migrated_db, "SELECT status FROM payments") == "expired"
+    assert query_scalar(migrated_db, "SELECT status FROM payments") == "pending"
+    assert world.connections.details()["c1"] == {
+        "state": "disabled",
+        "failures": 0,
+        "odd": 1,
+    }
 
 
 def test_an_odd_order_of_a_finishing_connection_waits_for_a_probe_in_form(

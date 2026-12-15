@@ -1,24 +1,23 @@
-"""An odd order ends with its term (DM-282).
+"""An odd order past its term is not closed (DM-314; was DM-282).
 
-Before, an order the agent answered oddly (``OrderOdd``, DM-281) stayed
-``pending`` and was asked every step until its rows were deleted -- three
-years of calls to the merchant's agent. Now, once the step's ``probe`` says
-the agent answers as itself, an odd order past its term at the agent ends as
-an ``Unknown`` one does: ``pending -> expired`` with ``invoice.attempt_failed``
-``attempt_expired`` (``created -> failed`` with ``agent_unavailable``), the log
-``reconcile.order_odd_expired``; it is never asked again. A success the agent
-sends later is a late payment, ``expired -> approved`` with ``invoice.paid``
-(TZ 9.6).
+DM-282 ended an order the agent answered oddly (``OrderOdd``, DM-281) with
+its term at the agent, as an ``Unknown`` one: ``pending -> expired``. DM-314
+took that back (TZ 10.9): none is closed unpaid without the agent's last
+answer understood -- an odd status may be a new final "paid", and the agent
+does not send its callback again (TZ 13.2). Now, once the step's ``probe``
+says the agent answers as itself, an odd order past its term at the agent is
+left ``created`` or ``pending``, asked on every round, logged as an error
+(``reconcile.order_odd_overdue``, at most once in ``ODD_LOG_S``) and counted
+for ``/health`` (``odd``, by connection, no order nor amount). A later
+answer understood settles it as any: ``Approved`` pays it.
 
-One term for one notion (the dispatcher's answer to the gate): the term
-given to the agent -- the action's ``expires_at``, or with no action,
-``created_at`` and the connection's ``attempt.lifetime_s`` of now -- for
-``OrderOdd`` and ``Unknown`` alike. Changed by it for ``Unknown``: an
-attempt with an action whose ``lifetime_s`` was changed afterwards ends at
-the term it was given, not at the configuration's of now.
+One term for one notion (DM-282, kept): the term given to the agent -- the
+action's ``expires_at``, or with no action, ``created_at`` and the
+connection's ``attempt.lifetime_s`` of now -- for ``OrderOdd`` (overdue) and
+``Unknown`` (ended) alike.
 
 The agent is the strict fake: a ``status`` the test did not plan is red --
-"never asked again" is measured.
+"asked on" is measured.
 """
 
 import asyncio
@@ -41,7 +40,6 @@ from tests.fakes import script
 from tests.test_reconcile_fair import (
     AT,
     IAT,
-    LATE,
     World,
     payments,
     status_of,
@@ -119,6 +117,11 @@ def act(url: str, payment_id: uuid.UUID, expires_at: datetime) -> None:
     asyncio.run(go())
 
 
+def odd_of(world: World) -> object:
+    """The ``odd`` of ``c1`` in ``/health``, ``None`` with none."""
+    return world.connections.details()["c1"].get("odd")  # type: ignore[union-attr]
+
+
 def odd_step(world: World, ident: uuid.UUID, probe: bool = True) -> None:
     plan = script("c1")
     plan.expect("status", given=ident, returns=odd(ident))
@@ -132,32 +135,31 @@ def odd_step(world: World, ident: uuid.UUID, probe: bool = True) -> None:
 # -- past the term -------------------------------------------------------------------
 
 
-def test_an_odd_order_past_its_term_expires_and_is_never_asked_again(
+def test_an_odd_order_past_its_term_is_not_closed_and_asked_on(
     world: World, migrated_db: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     [strange] = payments(migrated_db, ("c1", 0))
     with caplog.at_level(logging.WARNING, logger="app.reconcile"):
         odd_step(world, strange)
-        world.step()  # the strict fake: no status of it any more
-        world.step()
-    assert status_of(migrated_db, strange) == "expired"
-    assert facts(migrated_db) == [
-        ("invoice.attempt_failed", '{"code": "attempt_expired"}', world.at)
-    ]
-    assert events(caplog, "reconcile.order_odd_expired") == [str(strange)]
+        odd_step(world, strange)  # the strict fake: asked again, probed again
+    assert status_of(migrated_db, strange) == "pending"
+    assert facts(migrated_db) == []
+    assert odd_of(world) == 1
+    assert events(caplog, "reconcile.order_odd_overdue") == [str(strange)]
     assert events(caplog, "reconcile.order_odd") == []
 
 
-def test_an_odd_order_exactly_at_its_term_expires(
+def test_an_odd_order_exactly_at_its_term_is_overdue(
     world: World, migrated_db: str
 ) -> None:
     [strange] = payments(migrated_db, ("c1", 0))
     world.at = AT + TERM  # created at AT: its term
     odd_step(world, strange)
-    assert status_of(migrated_db, strange) == "expired"
+    assert status_of(migrated_db, strange) == "pending"
+    assert odd_of(world) == 1
 
 
-def test_an_odd_order_just_before_its_term_is_left(
+def test_an_odd_order_just_before_its_term_is_left_and_not_counted(
     world: World, migrated_db: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     """The edge of the one above: DM-281 unchanged within the term."""
@@ -167,20 +169,22 @@ def test_an_odd_order_just_before_its_term_is_left(
         odd_step(world, strange)
     assert status_of(migrated_db, strange) == "pending"
     assert facts(migrated_db) == []
+    assert odd_of(world) is None
     assert events(caplog, "reconcile.order_odd") == [str(strange)]
 
 
-def test_a_format_changed_expires_nothing(
+def test_a_format_changed_counts_no_odd_order(
     world: World, migrated_db: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Past the term, but the probe is not in form either: the odd answer
-    says nothing of the order -- it is left, nothing logged of it."""
+    says nothing of the order -- left, nothing logged nor counted of it."""
     [strange] = payments(migrated_db, ("c1", 0))
     with caplog.at_level(logging.WARNING, logger="app.reconcile"):
         odd_step(world, strange, probe=False)
     assert status_of(migrated_db, strange) == "pending"
     assert facts(migrated_db) == []
-    assert events(caplog, "reconcile.order_odd_expired") == []
+    assert odd_of(world) is None
+    assert events(caplog, "reconcile.order_odd_overdue") == []
 
 
 def created(url: str) -> uuid.UUID:
@@ -219,15 +223,14 @@ def created(url: str) -> uuid.UUID:
     return asyncio.run(go())
 
 
-def test_an_odd_order_still_created_fails_past_its_term(
+def test_an_odd_order_still_created_is_not_failed_past_its_term(
     world: World, migrated_db: str
 ) -> None:
     strange = created(migrated_db)
     odd_step(world, strange)
-    assert status_of(migrated_db, strange) == "failed"
-    assert facts(migrated_db) == [
-        ("invoice.attempt_failed", '{"code": "agent_unavailable"}', world.at)
-    ]
+    assert status_of(migrated_db, strange) == "created"
+    assert facts(migrated_db) == []
+    assert odd_of(world) == 1
 
 
 # -- the term given to the agent -----------------------------------------------------
@@ -242,9 +245,10 @@ def test_the_term_of_an_odd_order_is_its_action_s(
     act(migrated_db, strange, AT + timedelta(hours=2))
     odd_step(world, strange)
     assert status_of(migrated_db, strange) == "pending"
+    assert odd_of(world) is None
 
 
-def test_an_action_s_shorter_term_ends_an_odd_order(
+def test_an_action_s_shorter_term_makes_an_odd_order_overdue(
     tmp_path: Path, migrated_db: str
 ) -> None:
     """The pair: ``lifetime_s`` two hours now, the order was given ten
@@ -254,7 +258,8 @@ def test_an_action_s_shorter_term_ends_an_odd_order(
         [strange] = payments(migrated_db, ("c1", 0))
         act(migrated_db, strange, AT + timedelta(minutes=10))
         odd_step(world, strange)
-        assert status_of(migrated_db, strange) == "expired"
+        assert status_of(migrated_db, strange) == "pending"
+        assert odd_of(world) == 1
     finally:
         asyncio.run(world.client.aclose())
         asyncio.run(world.engine.dispose())
@@ -306,32 +311,64 @@ def apply(
     return asyncio.run(go())
 
 
-def test_a_success_after_the_expiry_is_a_late_payment(
+def test_an_approved_after_odd_answers_past_the_term_pays(
     world: World, migrated_db: str
 ) -> None:
-    """The agent's ``approved`` after the odd order expired, asked of it after
-    the expiry was written (DM-288): the function of every outcome
-    (``settle``) takes ``expired -> approved`` and the invoice is paid; the
-    same answer again writes nothing. Changed by DM-288: an ``approved`` over
-    an unpaid end counts only as the agent's status asked after that end
-    (the test ``test_refund_late.py`` has the callback's way to it)."""
+    """The dispatcher's test of DM-314: an odd answer past the term of the
+    attempt -- not ``expired``, ``odd`` 1 in ``/health``; then the agent says
+    ``Approved`` -- paid, and the count is empty."""
     [strange] = payments(migrated_db, ("c1", 0))
     odd_step(world, strange)
-    asked = LATE + timedelta(seconds=1)
-    later = LATE + timedelta(seconds=2)
-    approved = verdict(strange, "approved")
-    assert apply(migrated_db, strange, approved, asked, later) == "applied"
-    assert apply(migrated_db, strange, approved, asked, later) == "kept"
+    assert status_of(migrated_db, strange) == "pending"
+    assert odd_of(world) == 1
+    script("c1").expect("status", given=strange, returns=verdict(strange, "approved"))
+    world.step()
     assert status_of(migrated_db, strange) == "approved"
     assert [row[:2] for row in facts(migrated_db)] == [
-        ("invoice.attempt_failed", '{"code": "attempt_expired"}'),
         ("invoice.paid", '{"amount": 50000, "currency": "EUR"}'),
     ]
+    assert odd_of(world) is None
 
 
-def test_a_success_first_leaves_nothing_to_expire(migrated_db: str) -> None:
-    """The other order of the race: ``approved`` first, the odd answer past
-    the term after it -- ``kept``."""
+def test_a_payment_odd_past_its_term_is_not_closed_after_a_restart(
+    tmp_path: Path, world: World, migrated_db: str
+) -> None:
+    """The count lives in the memory of the task: a new one (a restart)
+    starts with none -- and the payment is still not closed, the rule is
+    ``settle``'s, of each fresh answer; the first round counts it again."""
+    [strange] = payments(migrated_db, ("c1", 0))
+    odd_step(world, strange)
+    assert odd_of(world) == 1
+    again = World(tmp_path / "again", migrated_db)
+    try:
+        again.at = world.at
+        assert odd_of(again) is None
+        odd_step(again, strange)
+        assert status_of(migrated_db, strange) == "pending"
+        assert facts(migrated_db) == []
+        assert odd_of(again) == 1
+    finally:
+        asyncio.run(again.client.aclose())
+        asyncio.run(again.engine.dispose())
+
+
+def test_a_payment_ended_by_a_callback_leaves_the_count(
+    world: World, migrated_db: str
+) -> None:
+    """Ended elsewhere -- a callback understood -- it is neither ``created``
+    nor ``pending``: never asked again, and out of the count at the next
+    step."""
+    [strange] = payments(migrated_db, ("c1", 0))
+    odd_step(world, strange)
+    assert odd_of(world) == 1
+    assert apply(migrated_db, strange, verdict(strange, "declined")) == "applied"
+    world.step()  # the strict fake: no status of it any more
+    assert odd_of(world) is None
+
+
+def test_a_success_first_leaves_nothing_overdue(migrated_db: str) -> None:
+    """``approved`` first, the odd answer past the term after it --
+    ``kept``: the payment is no longer started."""
     [strange] = payments(migrated_db, ("c1", 0))
     assert apply(migrated_db, strange, verdict(strange, "approved")) == "applied"
     assert apply(migrated_db, strange, odd(strange)) == "kept"
@@ -339,14 +376,14 @@ def test_a_success_first_leaves_nothing_to_expire(migrated_db: str) -> None:
     assert [row[0] for row in facts(migrated_db)] == ["invoice.paid"]
 
 
-def test_the_expiry_and_a_success_at_once_make_one_payment(migrated_db: str) -> None:
-    """A third holder keeps the invoice's row; the expiry and the success
-    (the agent's callback) wait on it, each in its own transaction; it lets
-    go -- whichever comes first, the payment is ``approved`` and the invoice
-    paid, once. Changed by DM-288: when the expiry comes first, the callback's
-    ``approved`` finds an unpaid end and is ``confirm``, nothing written; the
-    agent's status asked after the expiry (the callback's way, app.payments)
-    then pays it."""
+def test_an_odd_answer_and_a_success_at_once_make_one_payment(
+    migrated_db: str,
+) -> None:
+    """A third holder keeps the invoice's row; the odd answer past the term
+    and the success (the agent's callback) wait on it, each in its own
+    transaction; it lets go -- whichever comes first, the payment is
+    ``approved`` and the invoice paid, once: the odd answer writes nothing
+    either way (DM-314; DM-282 had it expire first)."""
     [strange] = payments(migrated_db, ("c1", 0))
 
     async def go() -> None:
@@ -369,18 +406,13 @@ def test_the_expiry_and_a_success_at_once_make_one_payment(migrated_db: str) -> 
                 ]
                 await asyncio.sleep(0.3)
                 assert not any(task.done() for task in tasks)
-            expiry, success = await asyncio.gather(*tasks)
-            assert (expiry, success) in (("applied", "confirm"), ("kept", "applied"))
+            odd_one, success = await asyncio.gather(*tasks)
+            assert (odd_one, success) in (("overdue", "applied"), ("kept", "applied"))
         finally:
             for engine in engines:
                 await engine.dispose()
 
     asyncio.run(go())
-    if status_of(migrated_db, strange) == "expired":
-        asked = LATE + timedelta(seconds=1)
-        later = LATE + timedelta(seconds=2)
-        approved = verdict(strange, "approved")
-        assert apply(migrated_db, strange, approved, asked, later) == "applied"
     assert status_of(migrated_db, strange) == "approved"
     paid = [row for row in facts(migrated_db) if row[0] == "invoice.paid"]
     assert len(paid) == 1

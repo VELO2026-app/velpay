@@ -69,6 +69,7 @@ class World:
             self.client,
             on_change=lambda: None,
         )
+        self.connections = connections
         self.engine: AsyncEngine = make_engine(url)
         self.reconciler = Reconciler(self.engine, connections, active, lambda: self.at)
 

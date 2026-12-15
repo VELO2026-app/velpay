@@ -496,22 +496,28 @@ def test_an_unconfirmed_callback_is_not_the_connection_s_error(
     assert boundary.connections.details()["c1"] == {"state": "healthy", "failures": 0}
 
 
-def test_a_refused_form_is_the_connection_s_error(boundary: Boundary) -> None:
+def test_a_refused_form_is_not_counted(boundary: Boundary) -> None:
+    """Changed by DM-314 (TZ 10.8): a signed callback not of the agent's form
+    was the connection's error; it counts no more -- the agent does not send
+    it again on our 503, the reconciliation finishes the payment."""
     refused = CallbackRefused(reason="form")
-    for _ in range(3):
+    for _ in range(5):
         script("c1").expect("parse_callback", returns=refused)
         assert run(boundary.connections.parse_callback("c1", RAW)) == refused
-    assert boundary.connections.available() == frozenset()
+    assert boundary.connections.available() == frozenset({"c1"})
+    assert boundary.connections.details()["c1"] == {"state": "healthy", "failures": 0}
 
 
 @pytest.mark.parametrize("how", [{"raises": BOOM}, {"hangs": True}, {"returns": None}])
-def test_a_broken_parse_is_the_connection_s_error(
+def test_a_broken_parse_is_refused_and_not_counted(
     boundary: Boundary, how: dict[str, object]
 ) -> None:
+    """Changed by DM-314 (TZ 10.8): a parse not finished -- by its timeout
+    too -- is no call of the agent: refused, never counted."""
     script("c1").expect("parse_callback", **how)
     with pytest.raises(ConnectionFailedError):
         run(boundary.connections.parse_callback("c1", RAW))
-    assert boundary.connections.details()["c1"] == {"state": "healthy", "failures": 1}
+    assert boundary.connections.details()["c1"] == {"state": "healthy", "failures": 0}
 
 
 def test_the_adapter_s_reply_goes_out(boundary: Boundary) -> None:
@@ -533,10 +539,11 @@ def test_the_adapter_s_reply_goes_out(boundary: Boundary) -> None:
 def test_a_broken_reply_is_answered_by_the_core_with_503(
     boundary: Boundary, how: dict[str, object]
 ) -> None:
+    """Not counted since DM-314: a reply not made is no call of the agent."""
     script("c1").expect("callback_reply", given=ANY, **how)
     assert run(boundary.connections.callback_reply("c1", APPROVED)) == NOT_TAKEN
     assert RawReply(status=503, headers={}, body=b"") == NOT_TAKEN
-    assert boundary.connections.details()["c1"] == {"state": "healthy", "failures": 1}
+    assert boundary.connections.details()["c1"] == {"state": "healthy", "failures": 0}
 
 
 # -- the sockets ----------------------------------------------------------------

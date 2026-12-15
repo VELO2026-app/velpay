@@ -39,12 +39,18 @@ does not hold the first places for ever. A step that finds fewer than
 An answer of one order not of the agent's form (``OrderOdd``, DM-281) is
 not an error of the connection: the step collects them, asks the
 connection's ``probe`` once for all of them (``odd_is_the_order``) and, if
-the agent answers as itself, settles each as ``OrderOdd`` -- an order past
-its term at the agent ends as an ``Unknown`` one does
-(``reconcile.order_odd_expired``, DM-282), one still within it is left and
-logged (``reconcile.order_odd``, at most once in ``ODD_LOG_S``); if not, the
-format changed, and the boundary counted it. An ended order is no longer
-asked: it is neither ``created`` nor ``pending``.
+the agent answers as itself, settles each as ``OrderOdd``; if not, the
+format changed, and the boundary counted it. An odd answer closes no payment
+(DM-314, which took back the end of DM-282: TZ 10.9, none is closed unpaid
+without the agent's last answer understood). Within its term the order is
+left and logged (``reconcile.order_odd``); past it, it is ``overdue``: left,
+asked on every round, logged as an error (``reconcile.order_odd_overdue``),
+each at most once in ``ODD_LOG_S``, and counted by connection for
+``/health`` (``odd``, ``Connections.odd_overdue``). The count lives in the
+memory of the task: a payment enters it with an odd answer past its term
+and leaves it with any other answer or when it is no longer ``created`` nor
+``pending``; after a restart it is empty until the round asks the payment
+again -- the rule itself is ``settle``'s, of each fresh answer.
 
 A failure is one item's (DM-278): of one payment or one invoice, it is
 logged (``reconcile.failed``, the kind of the error and the item) and the
@@ -115,6 +121,9 @@ _STRANDED = text(
     " WHERE status IN ('created', 'pending') AND NOT (connection = ANY(:adapters))"
     " GROUP BY connection ORDER BY connection"
 )
+_STARTED = text(
+    "SELECT id FROM payments WHERE id = ANY(:ids) AND status IN ('created', 'pending')"
+)
 STRANDED_LOG_S: Final = 3600
 """Payments nobody can finish are logged at most once in this many seconds for
 each connection (DM-285): every step counts them, the log is for a person."""
@@ -149,6 +158,9 @@ class Reconciler:
         self._clock = clock
         self._cursor: tuple[datetime, uuid.UUID] = _START
         self._odd_logged: dict[uuid.UUID, float] = {}
+        self._overdue: dict[uuid.UUID, str] = {}
+        """A payment whose last answer, past its term, was odd -> its
+        connection (DM-314)."""
         self._stranded_logged: dict[str, float] = {}
         self._rest: dict[str, datetime] = {}
         """A finishing connection whose agent failed -> until when it rests
@@ -244,10 +256,10 @@ class Reconciler:
     async def _odd(self, connection: str, orders: list[uuid.UUID]) -> None:
         """The odd answers of one connection in this step: one ``probe``
         (``odd_is_the_order``). The agent answers as itself -- the odd answers
-        are of their orders: each goes to ``settle`` as ``OrderOdd`` (DM-282);
-        past its term at the agent it ends (``reconcile.order_odd_expired``),
-        before it is left as it is and logged (``reconcile.order_odd``) at most
-        once in ``ODD_LOG_S``. The probe is not in form -- the agent changed
+        are of their orders: each goes to ``settle`` as ``OrderOdd``, is left
+        as it is and logged at most once in ``ODD_LOG_S`` --
+        ``reconcile.order_odd`` within its term, ``reconcile.order_odd_overdue``
+        past it, then counted (DM-314). The probe is not in form -- the agent changed
         its format, the boundary counted it; nothing of the orders is touched
         or logged here: an odd answer then says nothing of its order."""
         try:
@@ -274,18 +286,22 @@ class Reconciler:
                 _failed(error, "payment", payment_id)
                 continue
             ctx = {"connection": connection, "payment": str(payment_id)}
-            if outcome == "applied":
-                self._odd_logged.pop(payment_id, None)
-                logger.warning(
-                    "payment %s, odd at the agent, expired with its term",
-                    payment_id,
-                    extra={"event": "reconcile.order_odd_expired", "ctx": ctx},
-                )
-                continue
+            overdue = outcome == "overdue"
+            if overdue:
+                self._overdue[payment_id] = connection
+            else:
+                self._overdue.pop(payment_id, None)
             last = self._odd_logged.get(payment_id)
             if last is not None and now - last < ODD_LOG_S:
                 continue
             self._odd_logged[payment_id] = now
+            if overdue:
+                logger.error(
+                    "payment %s, odd at the agent past its term, is not closed",
+                    payment_id,
+                    extra={"event": "reconcile.order_odd_overdue", "ctx": ctx},
+                )
+                continue
             logger.warning(
                 "the agent's status of payment %s is not of its form",
                 payment_id,
@@ -301,6 +317,7 @@ class Reconciler:
         answer = await self._connections.status(connection, payment_id)
         if isinstance(answer, OrderOdd):
             return None
+        self._overdue.pop(payment_id, None)  # an answer understood (DM-314)
         lifetime = self._active.connection(connection).attempt.lifetime_s
         async with self._engine.begin() as conn:
             outcome = await settle(
@@ -361,13 +378,31 @@ class Reconciler:
             )
         return found
 
+    async def overdue(self) -> dict[str, int]:
+        """The payments past their term whose last answer was odd, by
+        connection, to ``/health`` (DM-314): those no longer ``created`` nor
+        ``pending`` -- a callback ended them -- leave the count first."""
+        if self._overdue:
+            async with self._engine.connect() as conn:
+                rows = await conn.execute(_STARTED, {"ids": [*self._overdue]})
+                started = set(rows.scalars().all())
+            for payment_id in [*self._overdue]:
+                if payment_id not in started:
+                    del self._overdue[payment_id]
+        found: dict[str, int] = {}
+        for connection in self._overdue.values():
+            found[connection] = found.get(connection, 0) + 1
+        self._connections.odd_overdue(found)
+        return found
+
     async def step(self) -> None:
-        """One step: the terms of invoices, the payments, then the payments
-        nobody can finish."""
+        """One step: the terms of invoices, the payments, the payments
+        nobody can finish, then the odd ones past their term."""
         try:
             await self.expire_invoices()
             await self.reconcile()
             await self.stranded()
+            await self.overdue()
         except Exception as error:  # logged; the next step tries again
             _failed(error)
 

@@ -3,12 +3,40 @@
 Every call of an adapter goes through ``Connections``: a timeout of its kind,
 a trap around it, the form of what comes back checked. An exception, a
 timeout, an answer not in form, a call that blocked the loop past its timeout
--- each is an error of the connection, never of the process (TZ 10.8): it is
-counted, written to the log (``connection.error``, ``connection.blocked``:
-the connection, the call, the kind of the error -- never its text, which may
+-- each is a failure of the call, never of the process (TZ 10.8): it is
+written to the log (``connection.error``, ``connection.blocked``: the
+connection, the call, the kind of the error -- never its text, which may
 carry what the agent sent) and raised to the caller as
 ``ConnectionFailedError``. ``CancelledError`` and the like are not an
 adapter's error and pass.
+
+The counter moves only on what nobody outside can make happen (TZ 10.8,
+DM-314; ``_not_counted_reason``), told by the HTTP status of the agent's
+answer to the call (``Trace.http_status``, the hook of the core's client) --
+the same for every adapter, none has to remember it:
+
+* ``create_payment`` and ``status`` count only with no answer (a timeout, a
+  break) or an answer of 5xx. Any other answer is the agent's word of one
+  order -- its refusal by the order's data, a strange answer of the
+  reconciliation: ``order_answer``, not counted; an action of the page off
+  the agent's hosts after such an answer is ``off_host``, not counted, never
+  given to the page, its line an error (a substitution or a breakage at the
+  agent's side);
+* ``probe`` counts whatever fails -- the order is the adapter's, nobody
+  outside moves it;
+* 429 counts on no call (``rate_limited``): the number of our calls is driven
+  by whoever opens the forms;
+* ``parse_callback`` and ``callback_reply`` never count -- a parse not
+  finished, a reply not made, are not a call of the agent (``unfinished_parse``,
+  ``reply``); a callback signed and not of the agent's form neither
+  (``form``): the agent does not send it again on our 503 (TZ 13.2), the
+  reconciliation finishes the payment.
+
+A refusal of an order on ``create_payment`` may be our own key typed wrong
+(the agent refuses every order alike): it marks the connection for one
+``probe`` -- ``probe_due``, at least ``retry_s`` after the mark, the mark
+taken off by the probe -- so whoever gets refusals gets at most one probe a
+``retry_s``, and a wrong key is counted by the probe's rule.
 
 The action of the page is in form (DM-261) when an ``external`` or a
 ``frame`` leads to an https address on a host of the agent's own
@@ -53,7 +81,8 @@ The log sees each call and the counter (TZ 10.13, DM-313):
   error that counted, or its reset; and ``counted: false`` with the reason
   where an answer that might look like an error is not counted on purpose
   -- ``unconfirmed`` and ``blocked_unconfirmed`` (DM-287), ``order_odd``
-  (DM-281), ``finishing`` (DM-285);
+  (DM-281), ``finishing`` (DM-285), ``order_answer``, ``off_host``,
+  ``rate_limited``, ``form``, ``unfinished_parse``, ``reply`` (DM-314);
 * ``connection.state`` -- healthy -> unhealthy and back.
 
 On the test server (``raw``: the role ``test`` of the passport, as for the
@@ -153,9 +182,24 @@ ALLOWED: Final = frozenset(
 """The fields a line of the boundary holds on a server other than the test
 one (TZ 10.13, the gate of DM-313): taken by this list, never "all but"."""
 
+ANSWERED: Final[frozenset[Call]] = frozenset({"create_payment", "status"})
+"""The calls whose answer below 5xx is the agent's word of one order
+(TZ 10.8, DM-314)."""
+
+NEVER_COUNTED: Final[Mapping[Call, str]] = {
+    "parse_callback": "unfinished_parse",
+    "callback_reply": "reply",
+}
+"""The calls that are no call of the agent, and the reason each never counts
+(TZ 10.8, DM-314)."""
+
+TOO_MANY: Final = 429
+"""The agent's answer to too many calls: counted on no call (DM-314)."""
+
 NOT_TAKEN: Final = RawReply(status=503, headers={}, body=b"")
 """The core's own answer to a callback whose reply the adapter could not
-make: not 2xx -- the agent sends it again, the money is not lost (TZ 10.9)."""
+make: not 2xx, not taken. The agent does not send it again on it (TZ 13.2,
+v0.16): a started payment is finished by the reconciliation (TZ 10.9)."""
 
 T = TypeVar("T")
 State = Literal["healthy", "unhealthy", "disabled", "absent"]
@@ -184,6 +228,9 @@ class _Health:
     hosts: frozenset[str]
     failures: int = 0
     unhealthy_since: float | None = None
+    probe_wanted_since: float | None = None
+    """When a refusal of an order on ``create_payment`` asked for a probe
+    (DM-314); ``None`` -- none asked since the last probe."""
 
 
 def agent_address(url: str, hosts: Collection[str]) -> bool:
@@ -297,6 +344,7 @@ class Connections:
         self._health: dict[str, _Health] = {}
         self._finishing: dict[str, _Health] = {}
         self._stranded: dict[str, int] = {}
+        self._odd: dict[str, int] = {}
         for ident, given in sorted(adapters.items()):
             named = connections.get(ident)
             config = named if named is not None else elsewhere[ident]
@@ -333,6 +381,12 @@ class Connections:
         as the last step of the reconciliation counted them (DM-285)."""
         self._stranded = {ident: n for ident, n in stranded.items() if n > 0}
 
+    def odd_overdue(self, odd: Mapping[str, int]) -> None:
+        """The payments past their term whose last answer of the agent was
+        odd, by connection, as the reconciliation counted them (DM-314): not
+        closed, asked on."""
+        self._odd = {ident: n for ident, n in odd.items() if n > 0}
+
     def hosts(self) -> frozenset[str]:
         """The ``external_hosts`` of the agents of the available connections:
         the hosts an action of the page may lead to now (DM-261)."""
@@ -347,9 +401,11 @@ class Connections:
         """Each connection of the profile, each finishing one and each with
         payments ``stranded`` for ``/health``: its state and its errors in a
         row; no secret. ``stranded`` -- the payments started on it that no
-        adapter can finish (DM-285), only when there are any."""
+        adapter can finish (DM-285); ``odd`` -- the payments past their term
+        whose last answer of the agent was odd (DM-314); each only when there
+        are any, a number, no order and no amount."""
         found: dict[str, JsonValue] = {}
-        named = {*self._configured, *self._finishing, *self._stranded}
+        named = {*self._configured, *self._finishing, *self._stranded, *self._odd}
         for ident in sorted(named):
             health = self._health.get(ident)
             entry: dict[str, JsonValue]
@@ -364,6 +420,9 @@ class Connections:
             stranded = self._stranded.get(ident)
             if stranded is not None:
                 entry["stranded"] = stranded
+            odd = self._odd.get(ident)
+            if odd is not None:
+                entry["odd"] = odd
             found[ident] = entry
         return found
 
@@ -377,10 +436,11 @@ class Connections:
         return health if health is not None else self._finishing.get(ident)
 
     def _failed(
-        self, ident: str, call: Call, kind: str, event: str, counted: bool = True
+        self, ident: str, call: Call, kind: str, event: str, reason: str | None
     ) -> None:
         """Logged for every connection; counted only for an offered one, and
-        only when ``counted``."""
+        only with no ``reason`` not to (``_not_counted_reason``). A refusal of
+        an order on ``create_payment`` marks the connection for a probe."""
         logger.warning(
             "%s: %s failed (%s)",
             ident,
@@ -392,9 +452,14 @@ class Connections:
             },
         )
         health = self._health.get(ident)
-        if health is None or not counted:
-            reason = "finishing" if health is None else "blocked_unconfirmed"
+        if health is None:
+            self._not_counted(ident, call, kind, "finishing")
+            return
+        if reason is not None:
             self._not_counted(ident, call, kind, reason)
+            wanted = call == "create_payment" and reason == "order_answer"
+            if wanted and health.probe_wanted_since is None:
+                health.probe_wanted_since = self._clock()
             return
         health.failures += 1
         self._line(
@@ -418,9 +483,10 @@ class Connections:
 
     def _not_counted(self, ident: str, call: Call, verdict: str, reason: str) -> None:
         """An answer that might look like an error and is not counted on
-        purpose, and why (TZ 10.8, 10.13)."""
+        purpose, and why (TZ 10.8, 10.13); an address off the agent's hosts
+        is an error of the log all the same: somebody must look (DM-314)."""
         self._line(
-            logging.INFO,
+            logging.ERROR if reason == "off_host" else logging.INFO,
             "connection.health",
             {
                 "connection": ident,
@@ -524,7 +590,7 @@ class Connections:
         token = TRACE.set(trace)
         try:
             try:
-                result, blocked = await self._guarded(ident, call, make, in_form)
+                result, blocked = await self._guarded(ident, call, make, in_form, trace)
             except ConnectionFailedError as failed:
                 self._outcome(ident, call, order, trace, "error", failed.kind)
                 raise
@@ -540,9 +606,11 @@ class Connections:
         call: Call,
         make: Callable[[Adapter], Awaitable[T]],
         in_form: Callable[[object], bool],
+        trace: Trace,
     ) -> tuple[T, bool]:
         """The trap itself (TZ 10.8): the result, and whether the loop stood
-        still past the limit over an unconfirmed callback (DM-287)."""
+        still past the limit over an unconfirmed callback (DM-287); a failure
+        counted or not by ``trace`` (DM-314)."""
         health = self._adapter(ident)
         if health is None:
             raise ConnectionFailedError(ident, call)
@@ -552,19 +620,24 @@ class Connections:
             result = await asyncio.wait_for(make(health.adapter), limit)
         except Exception as error:  # the trap of the boundary (TZ 10.8)
             kind = type(error).__name__
-            self._failed(ident, call, kind, "connection.error")
+            reason = _not_counted_reason(call, trace, False)
+            self._failed(ident, call, kind, "connection.error", reason)
             raise ConnectionFailedError(ident, call, kind) from None
         if time.monotonic() - started > limit:
             if _unconfirmed(result):
                 # The loop stood still -- a fact to see in the log -- but over
                 # a request nothing confirms: anyone may send it, so it never
                 # counts (DM-287). It is answered as any unconfirmed one.
-                self._failed(ident, call, "blocked", "connection.blocked", False)
+                self._failed(
+                    ident, call, "blocked", "connection.blocked", "blocked_unconfirmed"
+                )
                 return result, True
-            self._failed(ident, call, "blocked", "connection.blocked")
+            reason = _not_counted_reason(call, trace, False)
+            self._failed(ident, call, "blocked", "connection.blocked", reason)
             raise ConnectionFailedError(ident, call, "blocked")
         if not in_form(result):
-            self._failed(ident, call, "form", "connection.error")
+            reason = _not_counted_reason(call, trace, True)
+            self._failed(ident, call, "form", "connection.error", reason)
             raise ConnectionFailedError(ident, call, "form")
         return result, False
 
@@ -631,10 +704,12 @@ class Connections:
     ) -> Verified | CallbackRefused:
         """A request not confirmed (``unconfirmed``: no signature that
         holds, whatever the body) is not the connection's error -- anyone may
-        send it, and it must not take a merchant down; a confirmed request
-        not of the agent's form (``form``) is (DM-278). Not even a parse that
-        blocked the loop counts when it is unconfirmed: it is logged
-        (``connection.blocked``) and answered as unconfirmed (DM-287)."""
+        send it, and it must not take a merchant down. Nor, since DM-314, is
+        a confirmed request not of the agent's form (``form``): on the test
+        server the signing key is public, and the agent does not send it
+        again on our 503 -- the reconciliation finishes the payment. A parse
+        that blocked the loop is logged (``connection.blocked``); unconfirmed,
+        it is answered as such (DM-287)."""
         verdict = await self._call(
             ident,
             "parse_callback",
@@ -643,12 +718,8 @@ class Connections:
             body=request.body,
         )
         if isinstance(verdict, CallbackRefused):
-            if verdict.reason == "form":
-                self._failed(ident, "parse_callback", "form", "connection.error")
-            else:
-                self._not_counted(
-                    ident, "parse_callback", "refused:unconfirmed", "unconfirmed"
-                )
+            reason = "form" if verdict.reason == "form" else "unconfirmed"
+            self._not_counted(ident, "parse_callback", f"refused:{reason}", reason)
             return verdict
         self._succeeded(ident, "parse_callback")
         return verdict
@@ -678,12 +749,19 @@ class Connections:
 
     async def probe_due(self) -> None:
         """One ``probe()`` of every unhealthy connection whose ``retry_s``
-        has passed."""
+        has passed, and of every healthy one a refusal of an order marked
+        ``retry_s`` ago or more (DM-314); the mark is taken off by the
+        probe."""
         now = self._clock()
         for ident, health in sorted(self._health.items()):
             since = health.unhealthy_since
-            if since is None or now - since < health.retry_s:
+            wanted = health.probe_wanted_since
+            if since is not None:
+                if now - since < health.retry_s:
+                    continue
+            elif wanted is None or now - wanted < health.retry_s:
                 continue
+            health.probe_wanted_since = None
             try:
                 await self._call(ident, "probe", lambda a: a.probe(), _none)
             except ConnectionFailedError:
@@ -701,6 +779,23 @@ def _unconfirmed(result: object) -> bool:
     """A callback no signature confirms (DM-278): it says nothing of the
     agent, and nothing of it -- its form, its time -- counts (DM-287)."""
     return isinstance(result, CallbackRefused) and result.reason == "unconfirmed"
+
+
+def _not_counted_reason(call: Call, trace: Trace, out_of_form: bool) -> str | None:
+    """Why a failure of ``call`` is not counted, or ``None``: counted (TZ
+    10.8, DM-314; the module's docstring). ``out_of_form`` -- the adapter's
+    result is not in form, an action of the page off the agent's hosts."""
+    reason = NEVER_COUNTED.get(call)
+    if reason is not None:
+        return reason
+    status = trace.http_status
+    if status == TOO_MANY:
+        return "rate_limited"
+    if call in ANSWERED and status is not None and status < 500:
+        return (
+            "off_host" if out_of_form and call == "create_payment" else "order_answer"
+        )
+    return None
 
 
 def _none(result: object) -> bool:
