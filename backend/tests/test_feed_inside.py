@@ -65,7 +65,15 @@ def same(response: Response, nothing: Response) -> None:
     assert response.content == nothing.content == NOT_FOUND
     left = {k: v for k, v in response.headers.items() if k != "x-request-id"}
     right = {k: v for k, v in nothing.headers.items() if k != "x-request-id"}
-    assert left == right == {"content-length": "22", "content-type": "application/json"}
+    assert (
+        left
+        == right
+        == {
+            "content-length": "22",
+            "content-type": "application/json",
+            "connection": "close",  # DM-316: one connection, one request from outside
+        }
+    )
     assert "x-request-id" in response.headers
 
 

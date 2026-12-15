@@ -50,12 +50,19 @@ names ``VELPAY_CONFIG_DIR`` and ``VELPAY_PAYMENTS_DIR``, the variables of
 import json
 import re
 from pathlib import PurePosixPath
+from typing import Final
 from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # A minted value is 43 characters (token_urlsafe(32)); a shorter key is not one.
+MAX_BODY_BYTES: Final = 65_536
+"""The largest body of a request velpay reads, on any path (DM-316, owner
+2026-12-15: a token and an agent's callback are a few kilobytes). One number
+for every instance -- not a variable of the environment, no data of an
+instance: a new number is a new release."""
+
 MIN_KEY_LENGTH = 32
 
 PROFILE_LABEL = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}")

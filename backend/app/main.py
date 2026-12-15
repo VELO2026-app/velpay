@@ -55,9 +55,10 @@ from starlette.types import ASGIApp
 from app.agents.boundary import TIMEOUTS, Connections
 from app.agents.interface import HttpClient
 from app.agents.registry import Known, discover
+from app.body_limit import BodyLimit, CloseOutside
 from app.brand import NEUTRAL_BRAND, Brand
 from app.brand import read as read_brand
-from app.config import Settings
+from app.config import MAX_BODY_BYTES, Settings
 from app.configuration.loader import ActiveProfile, ConfigError, load
 from app.database import at_head, database_url, make_pool, read_revision, script_head
 from app.feed import FeedState
@@ -79,7 +80,10 @@ SERVICE = "velpay"
 EDITION = "core"
 MODULES: tuple[str, ...] = ()
 
-# The largest request body the backend accepts, reported in /health.limits.
+# limits.max_upload_mb of /health: a field of the machine's protocol, in whole
+# MiB. velpay's own bound is MAX_BODY_BYTES (app.config, DM-316), in
+# details.max_body_bytes; 64 KiB is no whole MiB, so this is that bound rounded
+# up to one.
 MAX_UPLOAD_MB = 1
 
 # What velpay gives the product (primer.yaml provides): the seam names, each
@@ -230,6 +234,9 @@ def create_app(
         files=files,
     )
     app.include_router(page_view_router)
+    # Added first, so inside PageHeaders: a refusal by size has the page's
+    # headers too (DM-316); both inside the middleware of the request id.
+    app.add_middleware(BodyLimit, limit=MAX_BODY_BYTES)
     app.add_middleware(PageHeaders)
     install_feed(
         app,
@@ -240,6 +247,9 @@ def create_app(
             profile=lambda: body(active, connections.available(), known),
         ),
     )
+    # Outermost of the app's own: every answer to a request from outside --
+    # the wall of the feed's too -- closes its connection (DM-316).
+    app.add_middleware(CloseOutside)
     report = PrimerReport(
         service=SERVICE,
         release=settings.release,
@@ -257,6 +267,7 @@ def create_app(
             "config": config,
             "brand": taken,
             "connections": connections.details(),
+            "max_body_bytes": MAX_BODY_BYTES,
         },
     )
     return report.install(app)

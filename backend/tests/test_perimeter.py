@@ -32,8 +32,11 @@ from tests.test_callback import BODY, attempt
 from tests.test_feed import AUTH
 from tests.test_invoice_page import CHANNELS, NOW_S, make_app, token
 
-DEEP = 200_000
-"""Deeper than the recursion of ``json.loads``: it raises ``RecursionError``."""
+DEEP = 60_000
+"""Deeper than the recursion of ``json.loads``: it raises ``RecursionError``.
+Changed by DM-316: was 200 000 -- a body over ``MAX_BODY_BYTES`` (65 536) is
+refused by size before it is read (``tests/test_body_limit.py``); 60 000
+levels with their prefix stay under it and still reach the parser."""
 
 REFUSED = (422, {"code": "bad_signature"})
 
