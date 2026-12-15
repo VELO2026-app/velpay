@@ -56,7 +56,7 @@ def client(
                 "enabled": True,
                 "params": params(),
                 "health": {"failures": FAILURES, "retry_s": 30},
-                "attempt": {"lifetime_s": 900},
+                "attempt": {"lifetime_s": 900, "per_minute": 60},
             }
         },
         {"p1": {"currency": "UAH", "channels": channels}},

@@ -14,15 +14,19 @@ takes, in its own transaction, only what it needs, and always in this order:
 
     1. the invoice   -- SELECT ... FOR UPDATE (from a payment: through its
                         invoice_id, before the payment itself);
-    2. the payment   -- SELECT ... FOR UPDATE;
-    3. the action    -- INSERT only (``payment_actions``, DM-281): the
+    2. the orders    -- ``pg_advisory_xact_lock`` of a connection's new
+                        orders (DM-315): only the first transaction of an
+                        attempt, the invoice held, right before the payment
+                        is written; held to its end;
+    3. the payment   -- SELECT ... FOR UPDATE;
+    4. the action    -- INSERT only (``payment_actions``, DM-281): the
                         second transaction of an attempt, the payment held;
-    4. the asks      -- INSERT and the one UPDATE that ends a row
+    5. the asks      -- INSERT and the one UPDATE that ends a row
                         (``payment_asks``, DM-319): only under the lock of
                         their payment;
-    5. the journal   -- INSERT only; its foreign keys take KEY SHARE on the
+    6. the journal   -- INSERT only; its foreign keys take KEY SHARE on the
                         rows already held;
-    6. the feed      -- UPDATE feed ... RETURNING (a fact's number), last.
+    7. the feed      -- UPDATE feed ... RETURNING (a fact's number), last.
 
 Reading and acknowledging the feed take the feed alone. Publishing the
 profile (DM-259) takes the row ``published`` and then the feed:
@@ -198,6 +202,9 @@ class Payment(Base):
             "id",
             postgresql_where=text("status IN ('created', 'pending')"),
         ),
+        # The new orders of a connection in the last minute (migration 0007,
+        # DM-315).
+        Index(None, "connection", "created_at"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True)

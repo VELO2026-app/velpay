@@ -142,7 +142,7 @@ def build(tmp_path: Path) -> tuple[World, httpx.AsyncClient]:
                 "enabled": True,
                 "params": params(),
                 "health": {"failures": FAILURES, "retry_s": int(RETRY_S)},
-                "attempt": {"lifetime_s": 900},
+                "attempt": {"lifetime_s": 900, "per_minute": 60},
             }
         },
         {

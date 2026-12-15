@@ -85,7 +85,7 @@ def package(root: Path) -> Path:
                 "enabled": True,
                 "params": params(),
                 "health": {"failures": FAILURES, "retry_s": 60},
-                "attempt": {"lifetime_s": 900},
+                "attempt": {"lifetime_s": 900, "per_minute": 60},
             }
         },
         {

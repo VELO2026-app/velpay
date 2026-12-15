@@ -153,7 +153,7 @@ def _add_connection(root: Path) -> None:
         "enabled": False,
         "params": {},
         "health": {"failures": 3, "retry_s": 60},
-        "attempt": {"lifetime_s": 900},
+        "attempt": {"lifetime_s": 900, "per_minute": 60},
     }
     path.write_text(yaml.safe_dump(document), encoding="utf-8")
 
@@ -167,10 +167,26 @@ def _add_connection_without(field: str) -> Callable[[Path], None]:
             "enabled": False,
             "params": {},
             "health": {"failures": 3, "retry_s": 60},
-            "attempt": {"lifetime_s": 900},
+            "attempt": {"lifetime_s": 900, "per_minute": 60},
         }
         del planted[field]
         document["connections"]["zz-planted"] = planted
+        path.write_text(yaml.safe_dump(document), encoding="utf-8")
+
+    return plant
+
+
+def _add_connection_attempt(attempt: dict[str, int]) -> Callable[[Path], None]:
+    def plant(root: Path) -> None:
+        path = root / CONNECTIONS
+        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        document["connections"]["zz-planted"] = {
+            "type": "zz-planted-type",
+            "enabled": False,
+            "params": {},
+            "health": {"failures": 3, "retry_s": 60},
+            "attempt": attempt,
+        }
         path.write_text(yaml.safe_dump(document), encoding="utf-8")
 
     return plant
@@ -268,6 +284,10 @@ DEFECTS: dict[str, tuple[Callable[[Path], None], str]] = {
     "a connection without its attempt": (
         _add_connection_without("attempt"),
         "connections.zz-planted.attempt: Field required",
+    ),
+    "a connection without its orders a minute": (
+        _add_connection_attempt({"lifetime_s": 900}),
+        "connections.zz-planted.attempt.per_minute: Field required",
     ),
     "a contract this velpay does not read": (_contract, f"{MANIFEST}: contract"),
     "no manifest": (_remove(MANIFEST), f"{MANIFEST}: no such file"),

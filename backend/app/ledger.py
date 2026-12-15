@@ -5,8 +5,9 @@ the writers of DM-259 and DM-260 take the same functions).
 Each function writes within the transaction of the connection it is given and
 never commits: the caller commits, once, everything of one request. The order
 of locks is the header of ``app/models.py``: the invoice (its insertion or
-``SELECT ... FOR UPDATE``) -> the payment -> the action (DM-281) -> the
-asks (DM-319) -> the journal -> the feed, last.
+``SELECT ... FOR UPDATE``) -> the orders of a connection (DM-315) -> the
+payment -> the action (DM-281) -> the asks (DM-319) -> the journal -> the
+feed, last.
 
 The database holds the rules too (migration 0002): a status without its
 journal row, a fact numbered otherwise than by the feed, a money field
@@ -18,7 +19,8 @@ before anything is written.
 import json
 import uuid
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import datetime, timedelta
+from typing import Final
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -252,6 +254,31 @@ async def append_fact(
     )
     await conn.execute(_NOTIFY)
     return seq
+
+
+ORDERS_WINDOW: Final = timedelta(seconds=60)
+"""The window of a connection's new orders (DM-315): sliding, a payment made
+exactly this long ago is out of it."""
+_ORDERS_LOCK = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
+_ORDERS = text(
+    "SELECT count(*) FROM payments WHERE connection = :connection"
+    " AND created_at > :since"
+)
+
+
+async def orders_of(conn: AsyncConnection, connection: str, at: datetime) -> int:
+    """The new orders of ``connection`` in the window before ``at`` -- the
+    payments made after ``at`` - ``ORDERS_WINDOW`` (migration 0007) --
+    counted under the connection's lock of orders, held to the end of the
+    caller's transaction (DM-315): the next new order of the connection, in
+    any process, counts after this transaction ends, its payment too. Two
+    connections whose keys hash alike share the lock: a wait, never a wrong
+    count."""
+    await conn.execute(_ORDERS_LOCK, {"key": f"velpay.orders.{connection}"})
+    found = await conn.execute(
+        _ORDERS, {"connection": connection, "since": at - ORDERS_WINDOW}
+    )
+    return int(found.scalar_one())
 
 
 _OPEN_ASK = text(

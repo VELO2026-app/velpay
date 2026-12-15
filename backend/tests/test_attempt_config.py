@@ -1,6 +1,10 @@
 """A connection's ``attempt`` (DM-260, TZ 13.13): how long an attempt lives
 at the agent -- required, whole, at least one second; no default. The
-adapter gets the same number in ``PaymentRequest.lifetime_s``."""
+adapter gets the same number in ``PaymentRequest.lifetime_s``.
+
+Changed by DM-315: ``attempt.per_minute`` -- the new orders at the agent the
+connection takes in any 60 seconds -- required too, whole, at least one; no
+default (TZ 3.6)."""
 
 from pathlib import Path
 
@@ -45,3 +49,28 @@ def test_a_whole_lifetime_is_taken(tmp_path: Path, lifetime_s: int) -> None:
     write_set(tmp_path, {"c1": connection(lifetime_s=lifetime_s)})
     taken = read_set(tmp_path, AGENTS)
     assert taken.connections["c1"].attempt.lifetime_s == lifetime_s
+
+
+@pytest.mark.parametrize(
+    "per_minute",
+    [None, 0, -1, "60", 1.5, True],
+    ids=["missing", "zero", "negative", "a string", "a fraction", "a boolean"],
+)
+def test_orders_a_minute_out_of_form_are_refused(
+    tmp_path: Path, per_minute: object
+) -> None:
+    bad = dict(connection())
+    attempt: dict[str, object] = {"lifetime_s": 900}
+    if per_minute is not None:
+        attempt["per_minute"] = per_minute
+    bad["attempt"] = attempt
+    write_set(tmp_path, {"c1": bad})
+    found = [p for p in problems(tmp_path) if "connections.c1.attempt.per_minute" in p]
+    assert len(found) == 1, problems(tmp_path)
+
+
+@pytest.mark.parametrize("per_minute", [1, 60, 10_000])
+def test_whole_orders_a_minute_are_taken(tmp_path: Path, per_minute: int) -> None:
+    write_set(tmp_path, {"c1": connection(per_minute=per_minute)})
+    taken = read_set(tmp_path, AGENTS)
+    assert taken.connections["c1"].attempt.per_minute == per_minute

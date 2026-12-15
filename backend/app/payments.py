@@ -14,7 +14,11 @@ page (DM-261), not the contract's for products:
   attempt of the same channel is being opened at the agent,
   ``too_many_attempts`` when the invoice has ``MAX_ACTIVE_ATTEMPTS`` live
   attempts already (contract 6, v0.15; DM-278, DM-281), and
-  ``agent_unavailable`` when the agent could not be reached.
+  ``agent_unavailable`` when the agent could not be reached -- or, the page's
+  alone (contract 6, v0.17; DM-315), when the connection has taken its
+  ``attempt.per_minute`` new orders in the last 60 seconds: no payment, no
+  call, no fact, the counter of health untouched, a line
+  ``connection.throttled`` (``app.state.ThrottleLog``).
 
 A live attempt (DM-281) is one ``created`` or ``pending``, on a connection
 available now, whose order still lives at the agent: until its action's
@@ -45,7 +49,11 @@ Two transactions and the agent's call between them, never under a lock:
    live attempts are read with their actions: one of the channel answers as
    above; ``MAX_ACTIVE_ATTEMPTS`` live already is ``too_many_attempts``,
    nothing written -- an attempt is a call to the merchant's agent, and the
-   page is open to anyone holding the token; the payment is written
+   page is open to anyone holding the token; then the new orders of the
+   connection in the last 60 seconds are counted under its lock of orders
+   (``app.ledger.orders_of``, DM-315) -- as many as its ``per_minute`` is
+   ``agent_unavailable``, nothing written: a token is cheap, the merchant's
+   standing with its agent is not; the payment is written
    ``created`` with the amount charged, the fee and the currency of now --
    committed, so a callback that comes at once finds it;
 2. ``create_payment`` through the boundary -- the item's name is the
@@ -138,6 +146,7 @@ from app.ledger import (
     append_fact,
     create_payment,
     open_ask,
+    orders_of,
     transition,
     write_action,
 )
@@ -268,6 +277,12 @@ async def page_payment(request: Request) -> JSONResponse:
                     return refused("attempt_open")
             if len(live) >= MAX_ACTIVE_ATTEMPTS:
                 return refused("too_many_attempts")
+            through = quote.channel.connection
+            orders = await orders_of(conn, through, at)
+            limit = state.per_minute(through)
+            if orders >= limit:
+                state.throttle.refused(through, orders, limit, at)
+                return refused("agent_unavailable")
             payment_id = await create_payment(
                 conn,
                 invoice_id=invoice_id,

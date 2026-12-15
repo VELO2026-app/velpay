@@ -8,7 +8,8 @@ a connection and a profile are data, the files of the package ``velpay-config``
   health, attempt}}``: a merchant account of an agent; ``params`` is checked
   by the schema of the agent's type, never here; ``health`` -- when it is
   unhealthy and tried again; ``attempt`` -- how long an attempt to pay lives
-  at the agent; no secret is in it (TZ 3.7);
+  at the agent and how many new ones it takes a minute; no secret is in it
+  (TZ 3.7);
 * ``profiles/<label>.yaml`` -- the money rules of one jurisdiction: its
   ``currency`` and its ``channels``. A channel is a method of payment, not an
   agent (contract 4.7): an opaque ``id``, a ``kind`` of a closed list, its
@@ -75,10 +76,15 @@ class Health(_Closed):
 class Attempt(_Closed):
     """How long an attempt to pay lives at the agent (TZ 13.13, DM-260): the
     adapter gives the agent this number with the payment, and the core
-    expires a pending attempt the agent does not know after it. A property
-    of the merchant account -- no default."""
+    expires a pending attempt the agent does not know after it. How many new
+    attempts -- orders at the agent -- the connection takes in any 60
+    seconds (DM-315): over it the page is refused before the agent is
+    called. Properties of the merchant account -- no default (TZ 3.6)."""
 
     lifetime_s: int = Field(ge=1, description="seconds an attempt lives at the agent")
+    per_minute: int = Field(
+        ge=1, description="new orders at the agent in any 60 seconds, at most"
+    )
 
 
 class Connection(_Closed):

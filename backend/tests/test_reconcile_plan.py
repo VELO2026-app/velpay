@@ -27,12 +27,16 @@ payments at their end, written as ended (the way a row looks after its
 answer), and ``LIVE`` open, of the ``pending`` payments (``c1`` and ``c2``
 alike); ``_DUE_ASKS`` walks the open ones by ``ix_payment_asks_due_at``,
 ``_ASKS_DUE`` counts them by a partial index of the open rows.
+
+Changed by DM-315: the page counts the new orders of a connection in the
+last minute (``app.ledger._ORDERS``) by ``ix_payments_connection`` (migration
+0007) -- a range of one connection's payments by their moment, never a pass.
 """
 
 import asyncio
 import uuid
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Final
 
 import pytest
@@ -40,6 +44,7 @@ from alembic import command
 from sqlalchemy import TextClause, text
 
 from app.database import make_engine
+from app.ledger import _ORDERS
 from app.reconcile import (
     _ASKS_DUE,
     _DUE_ASKS,
@@ -63,6 +68,7 @@ BASE_EXP: Final = 1_765_086_400
 """The ``exp`` of invoice ``g`` is ``BASE_EXP + g``."""
 
 FAR: Final = datetime(2027, 1, 1, tzinfo=UTC)
+_SECOND: Final = timedelta(seconds=1)
 START: Final = (datetime.min.replace(tzinfo=UTC), uuid.UUID(int=0))
 
 FILL: Final = (
@@ -323,6 +329,21 @@ def test_the_asks_due_use_their_index(year: str) -> None:
     assert rows == [("c1", 5), ("c2", 5)]
 
 
+ORDERS: Final = {
+    "connection": "c1",
+    "since": datetime(2026, 12, 1, tzinfo=UTC) + (N - 60) * _SECOND,
+}
+"""The orders of ``c1`` in the minute before the last payment: payments
+``N`` - 59 .. ``N``, the even ones -- 30."""
+
+
+def test_the_orders_of_a_connection_use_their_index(year: str) -> None:
+    plan, rows = plan_and_rows(year, _ORDERS, ORDERS)
+    assert "ix_payments_connection" in plan, plan
+    assert "Seq Scan" not in plan, plan
+    assert rows == [(30,)]
+
+
 def test_stranded_uses_the_index(year: str) -> None:
     plan, rows = plan_and_rows(year, _STRANDED, {"adapters": ["c1"]})
     assert PAYMENTS_INDEX in plan, plan
@@ -342,6 +363,7 @@ def test_stranded_uses_the_index(year: str) -> None:
         "asks-c1",
         "asks-cursor",
         "asks-due",
+        "orders",
     ],
 )
 def test_the_indexes_change_no_row_of_the_reconciliation(year: str, case: str) -> None:
@@ -357,6 +379,7 @@ def test_the_indexes_change_no_row_of_the_reconciliation(year: str, case: str) -
         "asks-c1": (_DUE_ASKS, _asks(["c1"])),
         "asks-cursor": (_DUE_ASKS, _asks(["c1", "c2"], _ask_cursor(year))),
         "asks-due": (_ASKS_DUE, {"now": FAR}),
+        "orders": (_ORDERS, ORDERS),
     }
     query, params = cases[case]
     indexed_plan, indexed = plan_and_rows(year, query, params)

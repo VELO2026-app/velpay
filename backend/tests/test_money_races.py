@@ -274,15 +274,17 @@ def test_paths_in_the_order_of_locks_do_not(migrated_db: str) -> None:
 def test_the_order_of_locks_is_written_in_the_model() -> None:
     """The order the next cards refer to: the header of app/models.py.
     Changed by DM-281: the action of an attempt is third. Changed by DM-319:
-    the asks of a payment are fourth."""
+    the asks of a payment are fourth. Changed by DM-315: the lock of a
+    connection's new orders is second."""
     doc = models.__doc__ or ""
     steps = (
         "1. the invoice",
-        "2. the payment",
-        "3. the action",
-        "4. the asks",
-        "5. the journal",
-        "6. the feed",
+        "2. the orders",
+        "3. the payment",
+        "4. the action",
+        "5. the asks",
+        "6. the journal",
+        "7. the feed",
     )
     at = [doc.index(step) for step in steps]
     assert at == sorted(at)

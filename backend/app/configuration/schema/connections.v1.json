@@ -2,17 +2,24 @@
   "$defs": {
     "Attempt": {
       "additionalProperties": false,
-      "description": "How long an attempt to pay lives at the agent (TZ 13.13, DM-260): the\nadapter gives the agent this number with the payment, and the core\nexpires a pending attempt the agent does not know after it. A property\nof the merchant account -- no default.",
+      "description": "How long an attempt to pay lives at the agent (TZ 13.13, DM-260): the\nadapter gives the agent this number with the payment, and the core\nexpires a pending attempt the agent does not know after it. How many new\nattempts -- orders at the agent -- the connection takes in any 60\nseconds (DM-315): over it the page is refused before the agent is\ncalled. Properties of the merchant account -- no default (TZ 3.6).",
       "properties": {
         "lifetime_s": {
           "description": "seconds an attempt lives at the agent",
           "minimum": 1,
           "title": "Lifetime S",
           "type": "integer"
+        },
+        "per_minute": {
+          "description": "new orders at the agent in any 60 seconds, at most",
+          "minimum": 1,
+          "title": "Per Minute",
+          "type": "integer"
         }
       },
       "required": [
-        "lifetime_s"
+        "lifetime_s",
+        "per_minute"
       ],
       "title": "Attempt",
       "type": "object"
