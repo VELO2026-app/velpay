@@ -16,8 +16,8 @@ every ``STEP_S``.
   its answer (``asked_at``, DM-288): an ``approved`` that finds the payment
   at an unpaid end written after the question -- a callback of a refund
   came between -- is an old picture and writes nothing
-  (``reconcile.stale``); a late payment that is real comes by the agent's
-  callback, which velpay checks by asking again. A finishing one (DM-285)
+  (``reconcile.stale``); a late payment that is real is found by the asks
+  of the payment (below). A finishing one (DM-285)
   -- switched off, or no longer named by the profile, its secrets still
   given (TZ 10.10) -- is asked as an available one is, its odd orders too:
   the switch stops new payments, the started ones are finished.
@@ -27,6 +27,19 @@ every ``STEP_S``.
   ``/health`` (``Connections.finished_by_nobody``) and to the log
   (``reconcile.stranded``, an error) on the first step and at most once in
   ``STRANDED_LOG_S`` for each connection.
+
+* The asks of payments at an unpaid end (DM-319, migration 0006) -- a signed
+  success not confirmed at once (``callback``), one more question after
+  every unpaid end (``control``) -- open and due, of a connection available
+  now or finishing and not resting, at most ``BATCH`` a step in the order of
+  ``(due_at, id)`` with a cursor of their own (``_DUE_ASKS``), after the
+  payments of the walk and with the same connections down: each payment
+  once, asked as the others and settled with the moment it was asked -- an
+  answer understood ends its asks (``app.settle``), any other leaves them
+  for the next round. The agent does not send a callback again (TZ 13.2):
+  this is how a late payment is never lost. Their number by connection, due
+  and open, goes to ``/health`` (``confirm``, ``Connections.asks_due``) on
+  every step, from the database -- a restart loses nothing.
 
 The walk is fair (DM-278): the connections available are a condition of the
 query, never a filter after its ``LIMIT`` -- payments of a connection that
@@ -121,6 +134,22 @@ _STRANDED = text(
     " WHERE status IN ('created', 'pending') AND NOT (connection = ANY(:adapters))"
     " GROUP BY connection ORDER BY connection"
 )
+_DUE_ASKS = text(
+    "SELECT a.payment_id, p.connection, a.due_at, a.id FROM payment_asks a"
+    " JOIN payments p ON p.id = a.payment_id"
+    " WHERE a.ended_at IS NULL AND a.due_at <= :now"
+    " AND p.connection = ANY(:available)"
+    " AND (a.due_at, a.id) > (:after_at, :after_id)"
+    " ORDER BY a.due_at, a.id LIMIT :n"
+)
+_ASKS_DUE = text(
+    "SELECT p.connection, count(*) AS n FROM payment_asks a"
+    " JOIN payments p ON p.id = a.payment_id"
+    " WHERE a.ended_at IS NULL AND a.due_at <= :now"
+    " GROUP BY p.connection ORDER BY p.connection"
+)
+_ASK_START: Final = (datetime.min.replace(tzinfo=UTC), 0)
+"""The cursor of the asks before every ask."""
 _STARTED = text(
     "SELECT id FROM payments WHERE id = ANY(:ids) AND status IN ('created', 'pending')"
 )
@@ -163,6 +192,7 @@ class Reconciler:
         connection (DM-314)."""
         self._stranded_logged: dict[str, float] = {}
         self._rest: dict[str, datetime] = {}
+        self._ask_cursor: tuple[datetime, int] = _ASK_START
         """A finishing connection whose agent failed -> until when it rests
         (DM-290)."""
 
@@ -240,10 +270,66 @@ class Reconciler:
                 odd.setdefault(connection, []).append(payment_id)
             else:
                 written += asked
+        written += await self._asks(now, available, down, odd)
         for connection, orders in sorted(odd.items()):
             if connection not in down:
                 await self._odd(connection, orders)
         return written
+
+    async def _asks(
+        self,
+        now: datetime,
+        available: list[str],
+        down: set[str],
+        odd: dict[str, list[uuid.UUID]],
+    ) -> int:
+        """The next ``BATCH`` open asks due after their cursor (DM-319):
+        each payment asked once, the connections down in this step skipped
+        -- their asks wait for the next round; how many outcomes were
+        written."""
+        after_at, after_id = self._ask_cursor
+        async with self._engine.connect() as conn:
+            due = (
+                await conn.execute(
+                    _DUE_ASKS,
+                    {
+                        "now": now,
+                        "available": available,
+                        "after_at": after_at,
+                        "after_id": after_id,
+                        "n": BATCH,
+                    },
+                )
+            ).all()
+        self._ask_cursor = (due[-1][2], due[-1][3]) if len(due) == BATCH else _ASK_START
+        written = 0
+        asked: set[uuid.UUID] = set()
+        for payment_id, connection, _, _ in due:
+            if connection in down or payment_id in asked:
+                continue
+            asked.add(payment_id)
+            try:
+                found = await self._ask(payment_id, connection)
+            except ConnectionFailedError:
+                down.add(connection)
+                self._rest_finishing(connection)
+                continue
+            except Exception as error:  # one payment's failure: the next goes on
+                _failed(error, "payment", payment_id)
+                continue
+            if found is None:
+                odd.setdefault(connection, []).append(payment_id)
+            else:
+                written += found
+        return written
+
+    async def asks_due(self) -> dict[str, int]:
+        """The open asks due by connection, to ``/health`` (DM-319)."""
+        async with self._engine.connect() as conn:
+            rows = (await conn.execute(_ASKS_DUE, {"now": self._clock()})).all()
+        found = {connection: int(n) for connection, n in rows}
+        self._connections.asks_due(found)
+        return found
 
     def _rest_finishing(self, connection: str) -> None:
         """A finishing connection whose call failed is not asked again until
@@ -396,13 +482,15 @@ class Reconciler:
         return found
 
     async def step(self) -> None:
-        """One step: the terms of invoices, the payments, the payments
-        nobody can finish, then the odd ones past their term."""
+        """One step: the terms of invoices, the payments and the asks, the
+        payments nobody can finish, the odd ones past their term, then the
+        asks due."""
         try:
             await self.expire_invoices()
             await self.reconcile()
             await self.stranded()
             await self.overdue()
+            await self.asks_due()
         except Exception as error:  # logged; the next step tries again
             _failed(error)
 

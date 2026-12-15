@@ -6,7 +6,7 @@ Each function writes within the transaction of the connection it is given and
 never commits: the caller commits, once, everything of one request. The order
 of locks is the header of ``app/models.py``: the invoice (its insertion or
 ``SELECT ... FOR UPDATE``) -> the payment -> the action (DM-281) -> the
-journal -> the feed, last.
+asks (DM-319) -> the journal -> the feed, last.
 
 The database holds the rules too (migration 0002): a status without its
 journal row, a fact numbered otherwise than by the feed, a money field
@@ -252,3 +252,60 @@ async def append_fact(
     )
     await conn.execute(_NOTIFY)
     return seq
+
+
+_OPEN_ASK = text(
+    "INSERT INTO payment_asks (payment_id, invoice_id, kind, due_at, created_at)"
+    " SELECT id, invoice_id, :kind, :due_at, :at FROM payments WHERE id = :id"
+    " ON CONFLICT (payment_id, kind) WHERE ended_at IS NULL DO NOTHING"
+    " RETURNING id"
+)
+_END_ASKS = text(
+    "UPDATE payment_asks SET ended_at = :at, ended_by = :by"
+    " WHERE payment_id = :id AND ended_at IS NULL AND kind = ANY(:kinds)"
+    " AND (CAST(:asked_at AS timestamptz) IS NULL OR created_at < :asked_at)"
+    " RETURNING kind"
+)
+
+
+async def open_ask(
+    conn: AsyncConnection,
+    *,
+    payment_id: uuid.UUID,
+    kind: str,
+    due_at: datetime,
+    at: datetime,
+) -> bool:
+    """An ask of ``kind`` of the payment the caller holds locked, due at
+    ``due_at`` (DM-319, migration 0006); ``False`` when one of that kind is
+    open already -- one row, whatever the number of callbacks."""
+    opened = await conn.execute(
+        _OPEN_ASK, {"id": payment_id, "kind": kind, "due_at": due_at, "at": at}
+    )
+    return opened.scalar_one_or_none() is not None
+
+
+async def end_asks(
+    conn: AsyncConnection,
+    *,
+    payment_id: uuid.UUID,
+    by: str,
+    kinds: tuple[str, ...],
+    asked_at: datetime | None,
+    at: datetime,
+) -> list[str]:
+    """Ends the open asks of ``kinds`` of the payment the caller holds
+    locked, ``by`` the agent's answer asked at ``asked_at`` -- only those
+    opened before it (the gate of DM-319, fork 6); ``None`` -- every one
+    (the payment is paid). The kinds ended."""
+    ended = await conn.execute(
+        _END_ASKS,
+        {
+            "id": payment_id,
+            "by": by,
+            "kinds": list(kinds),
+            "asked_at": asked_at,
+            "at": at,
+        },
+    )
+    return sorted(ended.scalars().all())

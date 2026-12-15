@@ -17,19 +17,29 @@ invoice's (the grid of the gate of DM-260):
   ``approved`` -- the money was taken (DM-256) -- but only by the agent's
   status asked after that end was written (DM-288): ``asked_at``, the moment
   the agent's status was asked, later than the payment's
-  ``status_changed_at``. A callback is a message of a past event, kept and
-  repeated by the agent for days; a refund or a void after it changes the
-  present, not the message. So an ``approved`` over an unpaid end with no
-  such ``asked_at`` -- a callback, or an answer of the reconciliation asked
-  before the end -- writes nothing and is ``confirm``: the caller asks the
-  agent now (``app.payments``) or lets it go (``app.reconcile``).
+  ``status_changed_at``. A callback is a message of a past event, sent once
+  (TZ 13.2, v0.16); a refund or a void after it changes the present, not the
+  message. So an ``approved`` over an unpaid end with no such ``asked_at``
+  -- a callback, or an answer of the reconciliation asked before the end --
+  writes nothing and is ``confirm``: the callback opens an ask and asks the
+  agent now (``app.payments``); the reconciliation lets it go -- the asks
+  of the payment are asked in their turn. Paid, by any path, every open ask
+  of the payment ends (``approved``).
 * ``declined``, ``cancelled``, ``expired``, ``failed`` -- the payment to it
-  with ``invoice.attempt_failed`` and its code (``CODES``).
+  with ``invoice.attempt_failed`` and its code (``CODES``), and a ``control``
+  ask opened (``open_control``).
+* the asks (DM-319, migration 0006): an answer of the agent asked after an
+  ask was opened ends it -- an unpaid end of a payment already at an unpaid
+  end ends every one (``unpaid``); ``Unknown`` of such a payment ends the
+  ``control`` ones (``unknown``) and leaves a ``callback`` one open, logged
+  as an error (``payment.ask_contradicted``): a signed success and "no such
+  order" contradict. ``pending``, ``OrderOdd``, a mismatch end none.
 * ``pending`` -- a payment still ``created`` to ``pending``; else nothing.
 * ``Unknown`` (the agent has no such order) -- nothing before the order's
   term at the agent has passed; after it a ``pending`` payment is
   ``expired`` (``attempt_expired``), one still ``created`` ``failed``
-  (``agent_unavailable``). The term is the one given to the agent (DM-282):
+  (``agent_unavailable``), a ``control`` ask opened. The term is the one
+  given to the agent (DM-282):
   the action's ``expires_at``, or with no action, ``created_at`` and the
   connection's ``attempt.lifetime_s`` of now -- one term for one notion, as
   the page's live attempt (DM-281).
@@ -62,8 +72,8 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.agents.interface import OrderOdd, Unknown, Verified
-from app.ledger import append_fact, transition
-from app.models import UNPAID, allowed
+from app.ledger import append_fact, end_asks, open_ask, transition
+from app.models import ASK_KINDS, UNPAID, allowed
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +107,79 @@ _PAYMENT = text(
     " FROM payments WHERE id = :id FOR UPDATE"
 )
 _EXPIRES = text("SELECT expires_at FROM payment_actions WHERE payment_id = :id")
+_CALLBACK_OPEN = text(
+    "SELECT count(*) FROM payment_asks WHERE payment_id = :id"
+    " AND kind = 'callback' AND ended_at IS NULL AND created_at < :asked_at"
+)
+
+
+async def _term(
+    conn: AsyncConnection, payment_id: uuid.UUID, created_at: datetime, lifetime_s: int
+) -> datetime:
+    """The order's term at the agent (DM-282): the action's ``expires_at``,
+    or with no action, ``created_at`` and ``lifetime_s`` of now."""
+    found = await conn.execute(_EXPIRES, {"id": payment_id})
+    expires: datetime | None = found.scalar_one_or_none()
+    return expires or created_at + timedelta(seconds=lifetime_s)
+
+
+async def open_control(
+    conn: AsyncConnection,
+    payment_id: uuid.UUID,
+    created_at: datetime,
+    lifetime_s: int,
+    at: datetime,
+) -> None:
+    """The ``control`` ask of a payment the caller holds locked and moves to
+    an unpaid end at ``at`` (DM-319, the gate's fork 4): due when the agent's
+    form of the attempt is surely over -- the order's term, or ``at`` if
+    later, plus the length of that term (the term given to the agent, from
+    the payment's ``created_at``): no key of its own, the connection's
+    ``attempt.lifetime_s`` gives both."""
+    term = await _term(conn, payment_id, created_at, lifetime_s)
+    due = max(term, at) + (term - created_at)
+    if await open_ask(conn, payment_id=payment_id, kind="control", due_at=due, at=at):
+        _opened(payment_id, "control")
+
+
+def opened_callback(payment_id: uuid.UUID) -> None:
+    """The line of a ``callback`` ask opened (``app.payments``)."""
+    _opened(payment_id, "callback")
+
+
+def _opened(payment_id: uuid.UUID, kind: str) -> None:
+    logger.info(
+        "payment %s: an ask (%s) is open",
+        payment_id,
+        kind,
+        extra={
+            "event": "payment.ask_opened",
+            "ctx": {"payment": str(payment_id), "kind": kind},
+        },
+    )
+
+
+async def _end(
+    conn: AsyncConnection,
+    payment_id: uuid.UUID,
+    by: str,
+    kinds: tuple[str, ...],
+    asked_at: datetime | None,
+    at: datetime,
+) -> None:
+    for kind in await end_asks(
+        conn, payment_id=payment_id, by=by, kinds=kinds, asked_at=asked_at, at=at
+    ):
+        logger.info(
+            "payment %s: an ask (%s) ended: %s",
+            payment_id,
+            kind,
+            by,
+            extra={
+                "event": "payment.ask_ended",
+                "ctx": {"payment": str(payment_id), "kind": kind, "by": by},
+            },
+        )
 
 
 async def settle(
@@ -127,23 +210,35 @@ async def settle(
         await transition(conn, "payment", payment_id, invoice_id, status, after, at)
         status = after
 
+    if isinstance(outcome, Unknown) and asked_at is not None and status in UNPAID:
+        await _end(conn, payment_id, "unknown", ("control",), asked_at, at)
+        found = await conn.execute(
+            _CALLBACK_OPEN, {"id": payment_id, "asked_at": asked_at}
+        )
+        if found.scalar_one():
+            logger.error(
+                "payment %s: a signed success, and the agent has no such order",
+                payment_id,
+                extra={
+                    "event": "payment.ask_contradicted",
+                    "ctx": {"payment": str(payment_id), "connection": connection},
+                },
+            )
+        return "kept"
     if isinstance(outcome, (Unknown, OrderOdd)):
-        found = await conn.execute(_EXPIRES, {"id": payment_id})
-        expires = found.scalar_one_or_none()
-        if expires is None:
-            expires = payment.created_at + timedelta(seconds=lifetime_s)
+        expires = await _term(conn, payment_id, payment.created_at, lifetime_s)
         if expires > at:
             return "kept"
         if isinstance(outcome, OrderOdd):
             return "overdue" if status in ("created", "pending") else "kept"
         if status == "pending":
-            await move("expired")
-            code = "attempt_expired"
+            after, code = "expired", "attempt_expired"
         elif status == "created":
-            await move("failed")
-            code = "agent_unavailable"
+            after, code = "failed", "agent_unavailable"
         else:
             return "kept"
+        await open_control(conn, payment_id, payment.created_at, lifetime_s, at)
+        await move(after)
         await append_fact(
             conn, "invoice.attempt_failed", invoice.key, {"code": code}, at
         )
@@ -152,6 +247,8 @@ async def settle(
     if outcome.amount != payment.charge or outcome.currency != payment.currency:
         return "mismatch"
     result = outcome.result
+    if asked_at is not None and status in UNPAID and result in UNPAID:
+        await _end(conn, payment_id, "unpaid", ASK_KINDS, asked_at, at)
     if result == "pending":
         if status != "created":
             return "kept"
@@ -178,6 +275,10 @@ async def settle(
         and (asked_at is None or asked_at <= payment.status_changed_at)
     ):
         return "confirm"
+    if result == "approved":
+        await _end(conn, payment_id, "approved", ASK_KINDS, None, at)
+    else:
+        await open_control(conn, payment_id, payment.created_at, lifetime_s, at)
     if status == "created":
         await move("pending")
     await move(result)

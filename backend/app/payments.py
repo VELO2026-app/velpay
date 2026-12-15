@@ -55,8 +55,9 @@ Two transactions and the agent's call between them, never under a lock:
    payment, held: the action is written whatever the status by then (a
    callback may have come first: the action is still what the page was
    told; DM-281); still ``created`` -- ``pending``, or ``failed`` with
-   ``invoice.attempt_failed agent_unavailable`` when the call failed; no
-   longer ``created`` -- no transition.
+   ``invoice.attempt_failed agent_unavailable`` and a ``control`` ask
+   (``app.settle.open_control``, DM-319) when the call failed; no longer
+   ``created`` -- no transition.
 
 The page never moves a payment to an end of the agent's or an invoice to
 ``paid`` or ``expired``: only ``created``, ``pending`` and ``failed`` of its
@@ -74,27 +75,34 @@ signature that holds, whatever the body; ``form`` -- confirmed, not of the
 agent's form: DM-278), a verdict whose amount, currency or connection is
 not the payment's (``callback.mismatch``, an error), a failure of the database or no
 connection left in the pool -- velpay answers itself ``503`` with no
-body: not taken, the agent sends it again (TZ 10.9). A verified callback of
-no payment of velpay is taken (``callback.unknown_payment``): a payment
-deleted after its term or an order of another site of the merchant -- the
-agent need not send it again.
+body: not taken. The agent does not send a callback again, on a ``503`` nor
+after ``accept`` (TZ 13.2, v0.16): a started payment is finished by the
+reconciliation (TZ 10.9). A verified callback of no payment of velpay is
+taken (``callback.unknown_payment``): a payment deleted after its term or an
+order of another site of the merchant.
 
 An ``approved`` over an unpaid end of the payment (``settle`` answers
-``confirm``, nothing written: DM-288) is a message of the past -- the agent
-repeats a callback for days, and a refund or a void may have come after it.
-velpay asks the agent's present status (``status``, through the boundary,
-outside any transaction) and settles that answer, asked after the end was
-written:
+``confirm``, nothing written: DM-288) is a message of the past -- a refund
+or a void may have come after it. In the same transaction velpay opens the
+payment's ``callback`` ask (DM-319, migration 0006): the promise to ask the
+agent until it answers in a way velpay understands -- the reconciliation
+asks it every step it is due (``app.reconcile``), so the money is not lost
+when the agent does not send the callback again. The ask committed, velpay
+asks the agent's present status (``status``, through the boundary, outside
+any transaction) and settles that answer, asked after the end was written:
 
-* ``approved`` -- a late payment, paid (TZ 9.6): taken;
+* ``approved`` -- a late payment, paid (TZ 9.6), the ask ended: taken;
 * an unpaid end -- the payment is not paid now (refunded, voided, declined):
-  the outcome is what was written already, the callback is taken and logged
-  (``callback.superseded``) -- the agent need not send an old message again;
-* anything else -- the call failed, ``pending``, ``Unknown``, ``OrderOdd``,
-  an amount or a currency not the payment's, a question not later than the
-  end by velpay's clock (a clock set back) -- ``503``: not taken, the agent
-  sends it again and velpay asks again. Another callback's question that
-  paid the payment meanwhile leaves this one ``kept``: taken.
+  the outcome is what was written already, the ask ended, the callback taken
+  and logged (``callback.superseded``);
+* anything else -- the call failed, ``pending``, ``Unknown`` (a
+  contradiction, an error: ``app.settle``), ``OrderOdd``, an amount or a
+  currency not the payment's, a question not later than the end by velpay's
+  clock (a clock set back), a failure of the database -- the ask stays and
+  the callback is taken all the same (the gate of DM-319, fork 3): velpay
+  has promised to finish it. Only an ask that could not be written is
+  ``503``: the ``control`` ask of the unpaid end (``app.settle``) asks the
+  agent once more after the term, whatever came of the callback.
 
 Each callback is one line of the log (``callback.received``): the
 connection, the verdict and the sha256 of the body (TZ 10.13). The body
@@ -119,14 +127,21 @@ from app import strict_json
 from app.agents.boundary import NOT_TAKEN, ConnectionFailedError
 from app.agents.interface import (
     CallbackRefused,
+    OrderOdd,
     PaymentRequest,
     RawReply,
     RawRequest,
     Verified,
 )
 from app.invoices import RefusalError, accept, check
-from app.ledger import append_fact, create_payment, transition, write_action
-from app.settle import settle
+from app.ledger import (
+    append_fact,
+    create_payment,
+    open_ask,
+    transition,
+    write_action,
+)
+from app.settle import open_control, opened_callback, settle
 from app.state import PageState, refused
 
 logger = logging.getLogger(__name__)
@@ -306,6 +321,9 @@ async def page_payment(request: Request) -> JSONResponse:
                 conn, "payment", payment_id, invoice_id, "created", after, done
             )
             if action is None:
+                await open_control(
+                    conn, payment_id, at, payment_request.lifetime_s, done
+                )
                 await append_fact(
                     conn,
                     "invoice.attempt_failed",
@@ -391,9 +409,18 @@ async def callback(connection: str, request: Request) -> Response:
                 state.lifetime_s(connection),
                 state.clock(),
             )
+            opened = outcome == "confirm" and await open_ask(
+                conn,
+                payment_id=verdict.payment_id,
+                kind="callback",
+                due_at=state.clock(),
+                at=state.clock(),
+            )
     except (DBAPIError, OSError, PoolTimeoutError) as error:
         _log(connection, body, verdict.result, f"db:{type(error).__name__}")
         return _reply(NOT_TAKEN)
+    if opened:
+        opened_callback(verdict.payment_id)
     _log(connection, body, verdict.result, outcome)
     if outcome == "mismatch":
         logger.error(
@@ -422,18 +449,23 @@ async def callback(connection: str, request: Request) -> Response:
 async def _confirm(
     state: PageState, connection: str, body: bytes, verdict: Verified
 ) -> Response:
-    """An ``approved`` callback over an unpaid end (the module's docstring):
-    the agent's status asked now and settled with the moment it was asked."""
+    """An ``approved`` callback over an unpaid end, its ask committed (the
+    module's docstring): the agent's status asked now and settled with the
+    moment it was asked; whatever comes of it, the callback is taken -- the
+    ask stays until the agent answers in a way velpay understands."""
     asked_at = state.clock()
     try:
         answer = await state.connections.status(connection, verdict.payment_id)
     except ConnectionFailedError:
         _log(connection, body, "checked:error")
-        return _reply(NOT_TAKEN)
-    if not isinstance(answer, Verified) or answer.result == "pending":
-        found = answer.result if isinstance(answer, Verified) else "odd"
-        _log(connection, body, f"checked:{found}")
-        return _reply(NOT_TAKEN)
+        return await _taken(state, connection, verdict)
+    if isinstance(answer, OrderOdd) or (
+        isinstance(answer, Verified) and answer.result == "pending"
+    ):
+        word = answer.result if isinstance(answer, Verified) else "odd"
+        _log(connection, body, f"checked:{word}")
+        return await _taken(state, connection, verdict)
+    found = answer.result if isinstance(answer, Verified) else "unknown"
     try:
         async with state.engine.begin() as conn:
             outcome = await settle(
@@ -446,9 +478,9 @@ async def _confirm(
                 asked_at=asked_at,
             )
     except (DBAPIError, OSError, PoolTimeoutError) as error:
-        _log(connection, body, f"checked:{answer.result}", f"db:{type(error).__name__}")
-        return _reply(NOT_TAKEN)
-    _log(connection, body, f"checked:{answer.result}", outcome)
+        _log(connection, body, f"checked:{found}", f"db:{type(error).__name__}")
+        return await _taken(state, connection, verdict)
+    _log(connection, body, f"checked:{found}", outcome)
     if outcome == "mismatch":
         logger.error(
             "the agent's status of payment %s does not match it",
@@ -458,8 +490,8 @@ async def _confirm(
                 "ctx": {"connection": connection, "payment": str(verdict.payment_id)},
             },
         )
-    if outcome not in ("applied", "kept"):
-        return _reply(NOT_TAKEN)
+    if not isinstance(answer, Verified) or outcome not in ("applied", "kept"):
+        return await _taken(state, connection, verdict)
     if answer.result != "approved":
         logger.warning(
             "a callback of %s says approved, the agent says %s now",
@@ -474,4 +506,11 @@ async def _confirm(
                 },
             },
         )
+    return _reply(await state.connections.callback_reply(connection, verdict))
+
+
+async def _taken(state: PageState, connection: str, verdict: Verified) -> Response:
+    """The callback taken with its ask kept open (the gate of DM-319, fork
+    3): the agent does not send it again on any answer, and the ask is
+    velpay's promise to finish it."""
     return _reply(await state.connections.callback_reply(connection, verdict))

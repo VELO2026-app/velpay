@@ -20,6 +20,13 @@ plan, no ``Seq Scan`` of the table.
 The rows the queries give do not change: each is compared with the same
 query in a transaction that may not use an index (``SET LOCAL``), whose plan
 is a pass -- two ways to one answer, measured apart.
+
+Changed by DM-319: the asks of payments at an unpaid end (migration 0006).
+The base of a year has an ask ended for each of the ``N`` - 2 ``LIVE``
+payments at their end, written as ended (the way a row looks after its
+answer), and ``LIVE`` open, of the ``pending`` payments (``c1`` and ``c2``
+alike); ``_DUE_ASKS`` walks the open ones by ``ix_payment_asks_due_at``,
+``_ASKS_DUE`` counts them by a partial index of the open rows.
 """
 
 import asyncio
@@ -33,7 +40,14 @@ from alembic import command
 from sqlalchemy import TextClause, text
 
 from app.database import make_engine
-from app.reconcile import _DUE_INVOICES, _DUE_PAYMENTS, _STRANDED, BATCH
+from app.reconcile import (
+    _ASKS_DUE,
+    _DUE_ASKS,
+    _DUE_INVOICES,
+    _DUE_PAYMENTS,
+    _STRANDED,
+    BATCH,
+)
 from tests.conftest import alembic_config, execute, query_scalar
 
 N: Final = 5000
@@ -90,7 +104,19 @@ FILL: Final = (
     " WHERE status = 'paid'",
 )
 
+ASKS: Final = (
+    "INSERT INTO payment_asks (payment_id, invoice_id, kind, due_at, created_at,"
+    " ended_at, ended_by) SELECT id, invoice_id, 'control', status_changed_at,"
+    " status_changed_at, status_changed_at, 'approved' FROM payments"
+    " WHERE status = 'approved'",
+    "INSERT INTO payment_asks (payment_id, invoice_id, kind, due_at, created_at)"
+    " SELECT id, invoice_id, 'control', status_changed_at, status_changed_at"
+    " FROM payments WHERE status = 'pending'",
+)
+"""After the head (0006): the asks of the year, ended and open."""
+
 PAYMENTS_INDEX: Final = "ix_payments_status_changed_at"
+ASKS_INDEX: Final = "ix_payment_asks_due_at"
 INVOICES_INDEX: Final = "ix_invoices_exp"
 
 
@@ -101,6 +127,7 @@ async def _vacuum(url: str) -> None:
             conn = await conn.execution_options(isolation_level="AUTOCOMMIT")
             await conn.execute(text("VACUUM ANALYZE payments"))
             await conn.execute(text("VACUUM ANALYZE invoices"))
+            await conn.execute(text("VACUUM ANALYZE payment_asks"))
     finally:
         await engine.dispose()
 
@@ -112,6 +139,7 @@ def year(test_url: str) -> str:
     command.upgrade(alembic_config(), "0004")
     execute(test_url, *FILL)
     command.upgrade(alembic_config(), "head")
+    execute(test_url, *ASKS)
     asyncio.run(_vacuum(test_url))
     return test_url
 
@@ -151,6 +179,21 @@ def test_the_indexes_of_the_reconciliation_are_in_the_schema(year: str) -> None:
         " | CREATE INDEX ix_payments_status_changed_at ON public.payments"
         " USING btree (status_changed_at, id)"
         " WHERE (status = ANY (ARRAY['created'::text, 'pending'::text]))"
+    )
+
+
+def test_the_indexes_of_the_asks_are_in_the_schema(year: str) -> None:
+    """DM-319: both partial, of the open asks; one of them unique."""
+    found = query_scalar(
+        year,
+        "SELECT string_agg(indexdef, ' | ' ORDER BY indexname) FROM pg_indexes"
+        " WHERE indexname IN ('ix_payment_asks_due_at', 'ix_payment_asks_payment_id')",
+    )
+    assert found == (
+        "CREATE INDEX ix_payment_asks_due_at ON public.payment_asks"
+        " USING btree (due_at, id) WHERE (ended_at IS NULL)"
+        " | CREATE UNIQUE INDEX ix_payment_asks_payment_id ON public.payment_asks"
+        " USING btree (payment_id, kind) WHERE (ended_at IS NULL)"
     )
 
 
@@ -227,6 +270,59 @@ def test_due_payments_use_their_index(
     assert len(rows) == count
 
 
+def _asks(
+    available: Sequence[str], after: tuple[datetime, int] = (START[0], 0)
+) -> dict[str, object]:
+    return {
+        "now": FAR,
+        "available": list(available),
+        "after_at": after[0],
+        "after_id": after[1],
+        "n": BATCH,
+    }
+
+
+def _ask_cursor(url: str) -> tuple[datetime, int]:
+    """The 5th ask of the walk: the cursor in the middle."""
+    _, rows = plan_and_rows(url, _DUE_ASKS, _asks(["c1", "c2"]))
+    at, ident = rows[4][2], rows[4][3]
+    assert isinstance(at, datetime) and isinstance(ident, int)
+    return at, ident
+
+
+def test_the_asks_of_the_year_are_as_planned(year: str) -> None:
+    assert (
+        query_scalar(
+            year,
+            "SELECT count(*) || ',' || count(ended_at) FROM payment_asks",
+        )
+        == "4990,4980"
+    )
+
+
+@pytest.mark.parametrize(
+    ("available", "cursor", "count"),
+    [(["c1", "c2"], False, 10), (["c1"], False, 5), (["c1", "c2"], True, 5)],
+)
+def test_due_asks_use_their_index(
+    year: str, available: list[str], cursor: bool, count: int
+) -> None:
+    after = _ask_cursor(year) if cursor else (START[0], 0)
+    plan, rows = plan_and_rows(year, _DUE_ASKS, _asks(available, after))
+    assert ASKS_INDEX in plan, plan
+    assert "Seq Scan on payment_asks" not in plan, plan
+    assert len(rows) == count
+
+
+def test_the_asks_due_use_their_index(year: str) -> None:
+    """A count, not a walk: either partial index of the open asks will do
+    (the planner takes the smaller); never a pass over the table."""
+    plan, rows = plan_and_rows(year, _ASKS_DUE, {"now": FAR})
+    assert ASKS_INDEX in plan or "ix_payment_asks_payment_id" in plan, plan
+    assert "Seq Scan on payment_asks" not in plan, plan
+    assert rows == [("c1", 5), ("c2", 5)]
+
+
 def test_stranded_uses_the_index(year: str) -> None:
     plan, rows = plan_and_rows(year, _STRANDED, {"adapters": ["c1"]})
     assert PAYMENTS_INDEX in plan, plan
@@ -236,7 +332,17 @@ def test_stranded_uses_the_index(year: str) -> None:
 
 @pytest.mark.parametrize(
     "case",
-    ["invoices", "payments-both", "payments-c1", "payments-cursor", "stranded"],
+    [
+        "invoices",
+        "payments-both",
+        "payments-c1",
+        "payments-cursor",
+        "stranded",
+        "asks-both",
+        "asks-c1",
+        "asks-cursor",
+        "asks-due",
+    ],
 )
 def test_the_indexes_change_no_row_of_the_reconciliation(year: str, case: str) -> None:
     """Each query by its index and by a pass over the table: the same rows,
@@ -247,6 +353,10 @@ def test_the_indexes_change_no_row_of_the_reconciliation(year: str, case: str) -
         "payments-c1": (_DUE_PAYMENTS, _due(["c1"])),
         "payments-cursor": (_DUE_PAYMENTS, _due(["c1", "c2"], _cursor(year))),
         "stranded": (_STRANDED, {"adapters": ["c1"]}),
+        "asks-both": (_DUE_ASKS, _asks(["c1", "c2"])),
+        "asks-c1": (_DUE_ASKS, _asks(["c1"])),
+        "asks-cursor": (_DUE_ASKS, _asks(["c1", "c2"], _ask_cursor(year))),
+        "asks-due": (_ASKS_DUE, {"now": FAR}),
     }
     query, params = cases[case]
     indexed_plan, indexed = plan_and_rows(year, query, params)

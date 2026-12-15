@@ -2,9 +2,9 @@
 
 An agent's refund, void or refund in progress comes to velpay as the unpaid
 end ``declined``; an unpaid end may still become ``approved`` -- money the
-agent took is never lost (DM-256, TZ 9.6). The agent keeps a callback and
-sends it again for days (TZ 13.2), so a success it could not deliver before
-the merchant refunded comes after the refund: a message of the past. The
+agent took is never lost (DM-256, TZ 9.6). A success the agent could not
+deliver before the merchant refunded comes after the refund: a message of
+the past. The
 finding of the audit (velpay@5ef7cec, finding 2): that old success made
 ``invoice.paid`` of money given back.
 
@@ -14,6 +14,13 @@ from the agent's status asked after that end was written --
 ``status_changed_at``; else ``confirm``, nothing written. The callback asks
 the agent's present status (``status``, through the boundary) and settles
 that; the reconciliation gives the moment it asked.
+
+Changed by DM-319: the agent sends a callback once (TZ 13.2, v0.16), on a
+``503`` as after ``accept``. An ``approved`` over an unpaid end opens the
+payment's ``callback`` ask before the agent is asked; whatever the agent
+answers, the callback is taken, and the ask stays until an answer velpay
+understands (``tests/test_late_ask.py``). The tests below that said "not
+taken, the agent sends it again" now say "taken, the ask open".
 
 The agent is the strict fake: a ``status`` the test did not plan is red, and
 one planned and not made is red too. The fake's verdicts are the core's
@@ -41,7 +48,7 @@ from app.agents.interface import OrderOdd, Unknown, Verified
 from app.database import make_engine
 from app.main import create_app
 from app.settle import settle
-from tests.conftest import TEST_ENV, client_for, make_settings
+from tests.conftest import TEST_ENV, client_for, make_settings, query_scalar
 from tests.fakes import AGENTS, connection, profile, script, write_set
 from tests.test_callback import REPLY, attempt, call, verified
 from tests.test_invoice_page import CHANNELS, NOW, SECRETS, make_app
@@ -99,6 +106,16 @@ def ended(client: TestClient) -> uuid.UUID:
     ident = attempt(client)
     assert callback(client, verified(ident, "declined")) == (200, b"accept")
     return ident
+
+
+def open_asks(url: str) -> list[str]:
+    """The kinds of the open asks, in order (DM-319)."""
+    found = query_scalar(
+        url,
+        "SELECT coalesce(string_agg(kind, ',' ORDER BY kind), '')"
+        " FROM payment_asks WHERE ended_at IS NULL",
+    )
+    return [kind for kind in str(found).split(",") if kind]
 
 
 def events(caplog: pytest.LogCaptureFixture, event: str) -> list[object]:
@@ -243,11 +260,11 @@ def test_approved_over_pending_needs_no_asking(migrated_db: str) -> None:
     "now",
     ["pending", "unknown", "odd"],
 )
-def test_check_failing_or_odd_is_not_taken(
+def test_check_failing_or_odd_is_taken_and_asked_on(
     client: TestClient, migrated_db: str, now: str
 ) -> None:
-    """The agent's present is not an end: not taken, the agent sends it
-    again; nothing written."""
+    """The agent's present is not an end: taken, nothing of the payment
+    written, the ask open (DM-319)."""
     ident = ended(client)
     answers: dict[str, Verified | Unknown | OrderOdd] = {
         "pending": verified(ident, "pending"),
@@ -255,8 +272,11 @@ def test_check_failing_or_odd_is_not_taken(
         "odd": OrderOdd(payment_id=ident),
     }
     answer = answers[now]
-    assert callback(client, verified(ident), now=answer, reply=False) == (503, b"")
+    assert callback(client, verified(ident), now=answer) == (200, b"accept")
     assert rows(migrated_db)["facts"] == [ATTEMPT_FAILED]
+    assert open_asks(migrated_db) == ["callback"] + (
+        [] if now == "unknown" else ["control"]
+    )
     assert rows(migrated_db)["journal"] == [
         "->created",
         "created>pending",
@@ -264,24 +284,31 @@ def test_check_failing_or_odd_is_not_taken(
     ]
 
 
-def test_check_raising_is_not_taken(client: TestClient, migrated_db: str) -> None:
+def test_check_raising_is_taken_and_asked_on(
+    client: TestClient, migrated_db: str
+) -> None:
     ident = ended(client)
-    failed = callback(client, verified(ident), raises=RuntimeError("down"), reply=False)
-    assert failed == (503, b"")
+    taken = callback(client, verified(ident), raises=RuntimeError("down"))
+    assert taken == (200, b"accept")
     assert rows(migrated_db)["facts"] == [ATTEMPT_FAILED]
+    assert open_asks(migrated_db) == ["callback", "control"]
 
 
-def test_check_timing_out_is_not_taken(client: TestClient, migrated_db: str) -> None:
-    """The boundary's timeout of ``status`` (the fake's 0.3 s): not taken."""
+def test_check_timing_out_is_taken_and_asked_on(
+    client: TestClient, migrated_db: str
+) -> None:
+    """The boundary's timeout of ``status`` (the fake's 0.3 s): taken, the
+    ask open."""
     ident = ended(client)
-    assert callback(client, verified(ident), hangs=True, reply=False) == (503, b"")
+    assert callback(client, verified(ident), hangs=True) == (200, b"accept")
     assert rows(migrated_db)["facts"] == [ATTEMPT_FAILED]
+    assert open_asks(migrated_db) == ["callback", "control"]
 
 
 @pytest.mark.parametrize(
     ("amount", "currency"), [(50_000, "EUR"), (50_751, "EUR"), (50_750, "USD")]
 )
-def test_a_check_not_of_its_payment_is_not_taken(
+def test_a_check_not_of_its_payment_is_taken_and_asked_on(
     client: TestClient,
     migrated_db: str,
     caplog: pytest.LogCaptureFixture,
@@ -291,28 +318,30 @@ def test_a_check_not_of_its_payment_is_not_taken(
     ident = ended(client)
     odd = verified(ident, "approved", amount, currency)
     with caplog.at_level(logging.ERROR):
-        answer = callback(client, verified(ident), now=odd, reply=False)
-    assert answer == (503, b"")
+        answer = callback(client, verified(ident), now=odd)
+    assert answer == (200, b"accept")
     assert rows(migrated_db)["facts"] == [ATTEMPT_FAILED]
+    assert open_asks(migrated_db) == ["callback", "control"]
     assert events(caplog, "callback.mismatch") == [
         {"connection": "c1", "payment": str(ident)}
     ]
 
 
-def test_status_changed_after_asking_is_not_taken(
+def test_status_changed_after_asking_is_taken_and_asked_on(
     tmp_path: Path, migrated_db: str
 ) -> None:
     """The question is not after the end: the clock of the app stands
     (``NOW`` at every reading), so the end and the question are one moment
-    -- as a clock set back would make them. Not taken: the agent sends it
-    again, and velpay asks again when its clock is past the end."""
+    -- as a clock set back would make them. Nothing written; taken, the ask
+    open: the reconciliation asks again when its clock is past the end."""
     app = make_app(tmp_path / "set", migrated_db, CHANNELS)
     for fixed in client_for(app):
         ident = ended(fixed)
         told = verified(ident)
-        answer = callback(fixed, told, now=verified(ident, "approved"), reply=False)
-        assert answer == (503, b"")
+        answer = callback(fixed, told, now=verified(ident, "approved"))
+        assert answer == (200, b"accept")
         assert rows(migrated_db)["facts"] == [ATTEMPT_FAILED]
+        assert open_asks(migrated_db) == ["callback", "control"]
 
 
 def test_another_approval_while_asking_is_taken_once(

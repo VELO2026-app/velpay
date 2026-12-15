@@ -89,6 +89,16 @@ COLUMNS = {
         "expires_at",
         "created_at",
     ],
+    "payment_asks": [  # DM-319: the asks of a payment at an unpaid end
+        "id",
+        "payment_id",
+        "invoice_id",
+        "kind",
+        "due_at",
+        "created_at",
+        "ended_at",
+        "ended_by",
+    ],
     "published": ["id", "body_hash"],  # DM-259: the hash of the last profile told
     "status_log": [
         "id",

@@ -345,6 +345,7 @@ class Connections:
         self._finishing: dict[str, _Health] = {}
         self._stranded: dict[str, int] = {}
         self._odd: dict[str, int] = {}
+        self._asks: dict[str, int] = {}
         for ident, given in sorted(adapters.items()):
             named = connections.get(ident)
             config = named if named is not None else elsewhere[ident]
@@ -387,6 +388,12 @@ class Connections:
         closed, asked on."""
         self._odd = {ident: n for ident, n in odd.items() if n > 0}
 
+    def asks_due(self, asks: Mapping[str, int]) -> None:
+        """The open asks due -- payments at an unpaid end velpay must still
+        ask the agent of -- by connection, as the reconciliation counted
+        them in the database (DM-319)."""
+        self._asks = {ident: n for ident, n in asks.items() if n > 0}
+
     def hosts(self) -> frozenset[str]:
         """The ``external_hosts`` of the agents of the available connections:
         the hosts an action of the page may lead to now (DM-261)."""
@@ -402,10 +409,17 @@ class Connections:
         payments ``stranded`` for ``/health``: its state and its errors in a
         row; no secret. ``stranded`` -- the payments started on it that no
         adapter can finish (DM-285); ``odd`` -- the payments past their term
-        whose last answer of the agent was odd (DM-314); each only when there
-        are any, a number, no order and no amount."""
+        whose last answer of the agent was odd (DM-314); ``confirm`` -- the
+        open asks due (DM-319); each only when there are any, a number, no
+        order and no amount."""
         found: dict[str, JsonValue] = {}
-        named = {*self._configured, *self._finishing, *self._stranded, *self._odd}
+        named = {
+            *self._configured,
+            *self._finishing,
+            *self._stranded,
+            *self._odd,
+            *self._asks,
+        }
         for ident in sorted(named):
             health = self._health.get(ident)
             entry: dict[str, JsonValue]
@@ -423,6 +437,9 @@ class Connections:
             odd = self._odd.get(ident)
             if odd is not None:
                 entry["odd"] = odd
+            asks = self._asks.get(ident)
+            if asks is not None:
+                entry["confirm"] = asks
             found[ident] = entry
         return found
 

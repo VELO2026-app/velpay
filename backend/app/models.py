@@ -17,9 +17,12 @@ takes, in its own transaction, only what it needs, and always in this order:
     2. the payment   -- SELECT ... FOR UPDATE;
     3. the action    -- INSERT only (``payment_actions``, DM-281): the
                         second transaction of an attempt, the payment held;
-    4. the journal   -- INSERT only; its foreign keys take KEY SHARE on the
+    4. the asks      -- INSERT and the one UPDATE that ends a row
+                        (``payment_asks``, DM-319): only under the lock of
+                        their payment;
+    5. the journal   -- INSERT only; its foreign keys take KEY SHARE on the
                         rows already held;
-    5. the feed      -- UPDATE feed ... RETURNING (a fact's number), last.
+    6. the feed      -- UPDATE feed ... RETURNING (a fact's number), last.
 
 Reading and acknowledging the feed take the feed alone. Publishing the
 profile (DM-259) takes the row ``published`` and then the feed:
@@ -35,7 +38,10 @@ publication that takes the feed before ``published``
 The writers of each table and the card that writes them: the acceptance of
 an invoice from the page (DM-257), the payment at the agent (DM-257/258), the
 agent's callback and the reconciliation (DM-260), the action of an attempt
-(DM-281: the payment at the agent, insert only), the feed's reading and
+(DM-281: the payment at the agent, insert only), the asks of a payment at
+an unpaid end (DM-319: the agent's callback opens one, the function of every
+outcome -- callback, reconciliation, the page's own failure -- opens the
+control one and ends them), the feed's reading and
 acknowledgement and the facts of the profile (DM-259; ``published`` is the
 publisher's alone), the deletion by the term of keeping (its own card), the
 migrations.
@@ -241,6 +247,42 @@ class PaymentAction(Base):
     params: Mapped[dict[str, object]] = mapped_column(JSONB)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+ASK_KINDS: Final = ("callback", "control")
+"""``callback`` -- a signed success over an unpaid end not confirmed at once;
+``control`` -- one more question after every unpaid end (DM-319)."""
+ASK_ENDS: Final = ("approved", "unpaid", "unknown")
+"""How an ask ended: by the agent's status asked after it was opened."""
+
+
+class PaymentAsk(Base):
+    """A payment at an unpaid end that velpay must still ask the agent of,
+    and from when (DM-319, migration 0006): ends once, by an answer the
+    agent gave after it was opened; never deleted before the term."""
+
+    __tablename__ = "payment_asks"
+    __table_args__ = (
+        Index(
+            None,
+            "payment_id",
+            "kind",
+            unique=True,
+            postgresql_where=text("ended_at IS NULL"),
+        ),
+        # The reconciliation's open asks in the order of its walk.
+        Index(None, "due_at", "id", postgresql_where=text("ended_at IS NULL")),
+        Index(None, "invoice_id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    payment_id: Mapped[uuid.UUID] = mapped_column(UUID, ForeignKey("payments.id"))
+    invoice_id: Mapped[uuid.UUID] = mapped_column(UUID, ForeignKey("invoices.id"))
+    kind: Mapped[str] = mapped_column(Text)
+    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ended_by: Mapped[str | None] = mapped_column(Text)
 
 
 class Fact(Base):
