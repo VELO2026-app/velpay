@@ -35,6 +35,10 @@ VARIABLES = {
 # The one variable that may not come (ci/check_config.py OPTIONAL).
 OPTIONAL = {"VELPAY_PAYMENTS_DIR"}
 REQUIRED = VARIABLES - OPTIONAL
+# The one variable no value of which stops the start (DM-327): absent, empty
+# or of a wrong form, the secrets of the connections are "not readable" --
+# judged by the start (app.connection_secrets), never refused here.
+NEVER_REFUSED = {"VELPAY_CONNECTION_SECRETS"}
 
 # Garbage of a wrong form for every variable: read from the environment, each
 # one is refused.
@@ -84,7 +88,9 @@ def test_the_tests_settings_ignore_garbage_in_the_environment(
 ) -> None:
     """The dispatcher's pair to the conftest: with garbage in every variable of
     the environment the tests' settings are still exactly ``TEST_ENV`` -- and
-    the garbage is real: ``Settings()`` reading that environment refuses."""
+    the garbage is real: ``Settings()`` reading that environment refuses.
+    Changed by DM-327: every variable but the secrets of the connections,
+    whose garbage the start takes as "not readable"."""
     for name, value in GARBAGE.items():
         monkeypatch.setenv(name, value)
     given = make_settings(TEST_ENV)
@@ -101,13 +107,14 @@ def test_the_tests_settings_ignore_garbage_in_the_environment(
     assert given.payments_dir == TEST_ENV["VELPAY_PAYMENTS_DIR"]
     with pytest.raises(ValidationError) as caught:
         Settings()
-    assert _names(caught.value) == VARIABLES
+    assert _names(caught.value) == VARIABLES - NEVER_REFUSED
 
 
 @pytest.mark.usefixtures("no_env")
-@pytest.mark.parametrize("name", sorted(REQUIRED))
+@pytest.mark.parametrize("name", sorted(REQUIRED - NEVER_REFUSED))
 def test_a_missing_variable_stops_the_start_with_its_name(name: str) -> None:
-    """Twin LACK: absent -- refused, named."""
+    """Twin LACK: absent -- refused, named. Changed by DM-327: the secrets of
+    the connections aside (``test_no_secrets_variable_is_the_empty_text``)."""
     values = {k: v for k, v in TEST_ENV.items() if k != name}
     assert _names(_refused(values)) == {name}
 
@@ -128,17 +135,30 @@ def test_the_payments_dir_is_an_absolute_path(value: str) -> None:
 
 
 @pytest.mark.usefixtures("no_env")
-@pytest.mark.parametrize("name", sorted(VARIABLES))
+def test_no_secrets_variable_is_the_empty_text() -> None:
+    """DM-327: no ``VELPAY_CONNECTION_SECRETS`` at all is not a refusal --
+    the start reads it as the empty text, "not readable" (the field stays
+    declared, with no default: ``ci/check_config.py``)."""
+    values = {k: v for k, v in TEST_ENV.items() if k != "VELPAY_CONNECTION_SECRETS"}
+    assert make_settings(values).connection_secrets.get_secret_value() == ""
+    field = Settings.model_fields["connection_secrets"]
+    assert field.is_required()
+
+
+@pytest.mark.usefixtures("no_env")
+@pytest.mark.parametrize("name", sorted(VARIABLES - NEVER_REFUSED))
 def test_an_empty_variable_stops_the_start_with_its_name(name: str) -> None:
-    """Twin EMPTY: present and empty -- refused, named."""
+    """Twin EMPTY: present and empty -- refused, named. Changed by DM-327:
+    the secrets of the connections aside, kept as they are."""
     assert _names(_refused({**TEST_ENV, name: ""})) == {name}
 
 
 @pytest.mark.usefixtures("no_env")
 def test_every_bad_variable_is_named_at_once() -> None:
-    """Several at once: one refusal names them all."""
+    """Several at once: one refusal names them all. Changed by DM-327: all
+    but the secrets of the connections."""
     error = _refused({**TEST_ENV, **GARBAGE})
-    assert _names(error) == VARIABLES
+    assert _names(error) == VARIABLES - NEVER_REFUSED
 
 
 @pytest.mark.usefixtures("no_env")
@@ -207,6 +227,7 @@ def test_the_product_origin_is_an_origin_its_path_is_slash(value: str) -> None:
 @pytest.mark.parametrize(
     "value",
     [
+        "",
         "[not, json",
         "[]",
         '"a string"',
@@ -216,9 +237,13 @@ def test_the_product_origin_is_an_origin_its_path_is_slash(value: str) -> None:
         '{"conn-1": {"secret": "x"}, "conn-2": []}',
     ],
 )
-def test_connection_secrets_are_a_json_object_of_objects(value: str) -> None:
+def test_connection_secrets_of_any_form_are_kept_for_the_start(value: str) -> None:
+    """Changed by DM-327 (was: refused unless a JSON object of objects): a
+    fault of one connection never takes the instance down (TZ 10.4) --
+    the text is kept as it came and judged by the start, connection by
+    connection (tests/test_connection_secrets.py)."""
     values = {**TEST_ENV, "VELPAY_CONNECTION_SECRETS": value}
-    assert _names(_refused(values)) == {"VELPAY_CONNECTION_SECRETS"}
+    assert make_settings(values).connection_secrets.get_secret_value() == value
 
 
 @pytest.mark.usefixtures("no_env")
@@ -264,9 +289,6 @@ def test_the_profile_label_is_opaque_and_plain(value: str, accepted: bool) -> No
     [
         ("VELPAY_INVOICE_KEY", f"{MARKER}-short"),
         ("VELPAY_API_KEY", f"{MARKER}-short"),
-        ("VELPAY_CONNECTION_SECRETS", f'{{"conn-1": "{MARKER}"}}'),
-        ("VELPAY_CONNECTION_SECRETS", f"{MARKER} not json"),
-        ("VELPAY_CONNECTION_SECRETS", f'["{MARKER}"]'),
     ],
 )
 def test_a_refusal_never_carries_the_value(name: str, value: str) -> None:
@@ -275,6 +297,22 @@ def test_a_refusal_never_carries_the_value(name: str, value: str) -> None:
     error = _refused({**TEST_ENV, name: value})
     assert _names(error) == {name}
     assert name in str(error)
+    assert MARKER not in str(error)
+
+
+@pytest.mark.usefixtures("no_env")
+@pytest.mark.parametrize(
+    "secrets",
+    [f'{{"conn-1": "{MARKER}"}}', f"{MARKER} not json", f'["{MARKER}"]'],
+)
+def test_a_refusal_carries_nothing_of_the_connection_secrets(secrets: str) -> None:
+    """Changed by DM-327 (the secrets of the connections are refused no
+    more): with them of a wrong form and another variable refused, the text
+    of the refusal carries nothing of them either."""
+    error = _refused(
+        {**TEST_ENV, "VELPAY_CONNECTION_SECRETS": secrets, "VELPAY_PROFILE": "BAD!"}
+    )
+    assert _names(error) == {"VELPAY_PROFILE"}
     assert MARKER not in str(error)
 
 

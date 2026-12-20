@@ -63,7 +63,11 @@ kept of it: its errors are logged as any, never counted, never tried by
 does not change what is offered when its agent fails. ``details`` tells it
 ``disabled``; and for a connection with no adapter, the payments started on
 it that nobody can finish (``stranded``, counted by the reconciliation):
-``disabled`` if the package still has it, ``absent`` if not.
+``disabled`` if the package still has it, ``absent`` if not. An enabled
+connection of the profile with no adapter has no key of its form in the
+passport (DM-327, ``app.connection_secrets``): ``no_secret``. A finishing
+connection with no payment started is let go by the reconciliation
+(``let_go``): its adapter and the key in it leave the memory.
 
 The state lives in the memory of the process: there is one (``--workers 1``,
 backend/Dockerfile). A restart starts every connection healthy.
@@ -214,7 +218,7 @@ make: not 2xx, not taken. The agent does not send it again on it (TZ 13.2,
 v0.16): a started payment is finished by the reconciliation (TZ 10.9)."""
 
 T = TypeVar("T")
-State = Literal["healthy", "unhealthy", "disabled", "absent"]
+State = Literal["healthy", "unhealthy", "disabled", "absent", "no_secret"]
 
 
 class ConnectionFailedError(Exception):
@@ -393,6 +397,11 @@ class Connections:
         on them, never offered."""
         return frozenset(self._finishing)
 
+    def let_go(self, ident: str) -> None:
+        """A finishing connection with no payment started (DM-327): its
+        adapter -- and the key it holds -- leaves the boundary."""
+        del self._finishing[ident]
+
     def finished_by_nobody(self, stranded: Mapping[str, int]) -> None:
         """The payments started on connections with no adapter, by connection,
         as the last step of the reconciliation counted them (DM-285)."""
@@ -440,7 +449,16 @@ class Connections:
             health = self._health.get(ident)
             entry: dict[str, JsonValue]
             if health is None:
-                gone: State = "disabled" if ident in self._package else "absent"
+                configured = self._configured.get(ident)
+                gone: State = (
+                    "no_secret"
+                    if configured is not None
+                    and configured.enabled
+                    and ident not in self._finishing
+                    else "disabled"
+                    if ident in self._package
+                    else "absent"
+                )
                 entry = {"state": gone, "failures": 0}
             else:
                 state: State = (

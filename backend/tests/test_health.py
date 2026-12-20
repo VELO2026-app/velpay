@@ -79,6 +79,11 @@ def test_health_has_the_eleven_fields_of_protocol_9_1(
     Changed by DM-261: ``details`` carries ``brand`` -- what was taken of the
     Brand of the page; the tests' Brand (tests/fixtures/payments) has its own
     skin, a logo and two languages.
+
+    Changed by DM-327: ``details`` carries ``secrets`` -- what was found in
+    the secrets of the connections; the tests' ``conn-1`` is of no
+    connection of their package (it has none): an extra key, named, never
+    its value.
     """
     client: TestClient = request.getfixturevalue(state)
     response = client.get("/health")
@@ -91,6 +96,12 @@ def test_health_has_the_eleven_fields_of_protocol_9_1(
         "config": CONFIG_DETAILS,
         "brand": BRAND_DETAILS,
         "connections": {},
+        "secrets": {
+            "unreadable": False,
+            "extra": ["conn-1"],
+            "missing": [],
+            "malformed": [],
+        },
         "max_body_bytes": 65536,  # DM-316: the bound velpay holds
     }
     Health.model_validate(body)

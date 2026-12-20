@@ -21,15 +21,27 @@ with no network and no environment of the instance but the path):
   agent, and its ``id`` holds no word of any adapter's dictionary.
 
 ``resolve`` -- the instance's part, at the start: the profile of
-``VELPAY_PROFILE`` is in the set, and every enabled connection a channel of
-it names has its entry in ``VELPAY_CONNECTION_SECRETS`` passing its agent's
-schema of secrets. Such a connection is offered: new payments go to it.
-Every other connection of the package whose entry is there -- switched off,
-or no longer named by the profile (TZ 10.10) -- gets an adapter too, its
-entry checked the same way: it is finishing (DM-285), it takes no new
-payment, but the callbacks and the reconciliation of the payments started on
-it go on until they end. Entries of connections not in the package are not
-read. Its fingerprint is the sha256 of the canonical JSON of the profile with the
+``VELPAY_PROFILE`` is in the set (or the start is refused), and the entries
+of ``VELPAY_CONNECTION_SECRETS`` are judged connection by connection -- a
+fault of one never refuses the start (TZ 10.4, DM-327; the state of what was
+found is ``ActiveProfile.secrets``, ``app.connection_secrets``):
+
+* an enabled connection a channel of the profile names, with an entry that
+  is an object of strings passing its agent's schema of secrets, is offered:
+  new payments go to it;
+* such a connection with no entry is ``missing``, with an entry of another
+  form ``malformed``: it gets no adapter -- its payments wait as any with no
+  adapter (DM-285, ``stranded``), every other connection works;
+* every other connection of the package whose entry is there and of the
+  form -- switched off, or no longer named by the profile (TZ 10.10) -- gets
+  an adapter too: it is finishing (DM-285), it takes no new payment, but the
+  callbacks and the reconciliation of the payments started on it go on
+  until they end. The first step of the reconciliation lets go of the
+  adapter of one with no payment started (``ActiveProfile.let_go``,
+  ``app.reconcile``); of a wrong form, it is ``malformed`` too;
+* an entry of a connection not in the package is ``extra``: never read.
+
+Its fingerprint is the sha256 of the canonical JSON of the profile with the
 connections it names, the label with it: comments, the order of keys and the
 other profiles do not change it.
 
@@ -49,6 +61,7 @@ from app.agents.interface import Connection as AdapterConnection
 from app.agents.registry import Known
 from app.config import PROFILE_LABEL
 from app.configuration.models import Connection, Connections, PackageManifest, Profile
+from app.connection_secrets import SecretsState
 
 MANIFEST = "primer-package.yaml"
 CONNECTIONS = "connections.yaml"
@@ -80,10 +93,10 @@ class ActiveProfile:
     profile: Profile
     connections: Mapping[str, Connection]
     """Every connection a channel of the profile names, enabled or not."""
-    adapters: Mapping[str, AdapterConnection]
+    adapters: dict[str, AdapterConnection]
     """What each connection's adapter gets: its own secrets only. An offered
-    connection's, and a finishing one's (DM-285)."""
-    finishing: Mapping[str, Connection]
+    connection's, and a finishing one's (DM-285) until it is let go."""
+    finishing: dict[str, Connection]
     """The connections of the package with an adapter that are not offered:
     switched off, or not named by the profile (TZ 10.10, DM-285). Their
     started payments are finished; no new one goes to them."""
@@ -91,11 +104,22 @@ class ActiveProfile:
     """The identifiers of every connection of the package: what is not here
     is gone from it."""
     fingerprint: str
+    secrets: SecretsState
+    """What was found in ``VELPAY_CONNECTION_SECRETS`` (DM-327)."""
 
     def connection(self, ident: str) -> Connection:
         """The settings of a connection of the profile or a finishing one."""
         found = self.connections.get(ident)
         return found if found is not None else self.finishing[ident]
+
+    def let_go(self, ident: str) -> None:
+        """A finishing connection with no payment started (DM-327): its entry
+        -- the key -- leaves the memory; a key of a connection the profile
+        does not name is ``extra``, one the profile names (switched off) is
+        kept in the passport for when it is switched on: no alarm."""
+        del self.adapters[ident]
+        del self.finishing[ident]
+        self.secrets.let_go(ident, extra=ident not in self.connections)
 
 
 def _twice(node: object) -> list[str]:
@@ -309,37 +333,55 @@ def fingerprint(
     return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def _of_form(entry: object, schema: type[BaseModel]) -> BaseModel | list[str]:
+    """The entry as its agent's secrets, or its problems: an object of
+    strings (TZ 10.4), then the agent's schema; a problem is the path of a
+    field and its kind, never a value."""
+    if not isinstance(entry, dict) or not all(
+        isinstance(value, str) for value in entry.values()
+    ):
+        return ["(the entry): not an object of strings"]
+    try:
+        return schema.model_validate(entry)
+    except ValidationError as error:
+        return [
+            f"{'.'.join(str(part) for part in item['loc']) or '(the entry)'}:"
+            f" {item['type']}"
+            for item in error.errors(include_input=False, include_url=False)
+        ]
+
+
 def resolve(
     config: ConfigSet,
     label: str,
     secrets: Mapping[str, object],
     agents: Mapping[str, Known],
+    *,
+    unreadable: bool = False,
 ) -> ActiveProfile:
     """The profile of ``label`` with the connections it names; ``secrets`` is
-    ``VELPAY_CONNECTION_SECRETS`` parsed. ``ConfigError`` with every
-    problem; a problem names a connection and a field, never a value."""
+    ``VELPAY_CONNECTION_SECRETS`` read (``app.connection_secrets.read``),
+    ``unreadable`` -- it was not JSON of an object, and no entry came. A
+    profile not in the set is ``ConfigError``; whatever the entries are, the
+    start goes on, what was found in ``ActiveProfile.secrets``."""
     profile = config.profiles.get(label)
     if profile is None:
         raise ConfigError([f"VELPAY_PROFILE: no profile {label!r} in the package"])
     named = {channel.connection for channel in profile.channels}
     connections = {ident: config.connections[ident] for ident in sorted(named)}
-    problems: list[str] = []
+    state = SecretsState(unreadable=unreadable)
     adapters: dict[str, AdapterConnection] = {}
     finishing: dict[str, Connection] = {}
     for ident, connection in sorted(config.connections.items()):
         offered = ident in connections and connection.enabled
-        where = f"VELPAY_CONNECTION_SECRETS: {ident}"
         if ident not in secrets:
             if offered:
-                problems.append(f"{where}: no entry for an enabled connection")
+                state.missing.add(ident)
             continue
         known = agents[connection.type]
-        try:
-            given = known.agent.secrets.model_validate(secrets[ident])
-        except ValidationError as error:
-            for item in error.errors(include_input=False, include_url=False):
-                at = ".".join(str(part) for part in item["loc"]) or "(the entry)"
-                problems.append(f"{where}: {at}: {item['type']}")
+        given = _of_form(secrets[ident], known.agent.secrets)
+        if isinstance(given, list):
+            state.malformed[ident] = given
             continue
         adapters[ident] = AdapterConnection(
             id=ident,
@@ -348,8 +390,7 @@ def resolve(
         )
         if not offered:
             finishing[ident] = connection
-    if problems:
-        raise ConfigError(problems)
+    state.extra.update(ident for ident in secrets if ident not in config.connections)
     return ActiveProfile(
         label=label,
         profile=profile,
@@ -358,6 +399,7 @@ def resolve(
         finishing=finishing,
         package=frozenset(config.connections),
         fingerprint=fingerprint(label, profile, connections),
+        secrets=state,
     )
 
 
@@ -366,6 +408,9 @@ def load(
     label: str,
     secrets: Mapping[str, object],
     agents: Mapping[str, Known],
+    *,
+    unreadable: bool = False,
 ) -> ActiveProfile:
     """The start's whole reading: the set's form, then the instance's part."""
-    return resolve(read_set(directory, agents), label, secrets, agents)
+    config = read_set(directory, agents)
+    return resolve(config, label, secrets, agents, unreadable=unreadable)

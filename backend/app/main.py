@@ -24,10 +24,18 @@ invoices and attempts by their terms.
 
 The factory reads the configuration package before it returns
 (``app.configuration``): a package of a wrong form, a label it does not
-hold, a missing secret of an enabled connection -- the factory raises, the
-server does not start and ``/ready`` is never green (TZ 7.3, 10.12). The
-profile's label and the fingerprint of what was taken are in
-``/health.details.config``.
+hold -- the factory raises, the server does not start and ``/ready`` is
+never green (TZ 7.3, 10.12). The profile's label and the fingerprint of what
+was taken are in ``/health.details.config``.
+
+The secrets of the connections (DM-327, ``app.connection_secrets``) never
+stop the start: read once, ``VELPAY_CONNECTION_SECRETS`` leaves the
+environment of the process (``os.environ``) and the factory's ``Settings``;
+each key lives only in the adapter of its connection. What was found --
+not readable, keys extra, missing or of a wrong form -- is a line ``error``
+each at every start and ``/health.details.secrets``, names alone; never a
+check: a key in the wrong passport is a fault of security, not of payment,
+and must not make ``/ready`` red nor fail a deploy.
 
 The page itself (``app.page_view``, DM-261) is served from the root, its
 Brand read before the factory returns by the same reading as ``python -m
@@ -40,8 +48,8 @@ stays strict. What was taken and how many problems -- in
 """
 
 import asyncio
-import json
 import logging
+import os
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime
@@ -49,7 +57,7 @@ from functools import partial
 from pathlib import Path
 
 from fastapi import FastAPI
-from pydantic import JsonValue
+from pydantic import JsonValue, SecretStr
 from starlette.types import ASGIApp
 
 from app.agents.boundary import TIMEOUTS, Connections
@@ -60,6 +68,7 @@ from app.brand import NEUTRAL_BRAND, Brand
 from app.brand import read as read_brand
 from app.config import MAX_BODY_BYTES, Settings
 from app.configuration.loader import ActiveProfile, ConfigError, load
+from app.connection_secrets import read as read_secrets
 from app.database import at_head, database_url, make_pool, read_revision, script_head
 from app.feed import FeedState
 from app.feed import install as install_feed
@@ -103,14 +112,23 @@ def requires_satisfied(settings: Settings) -> bool:
 logger = logging.getLogger(__name__)
 
 
+SECRETS_VARIABLE = "VELPAY_CONNECTION_SECRETS"
+
+
 def take_profile(settings: Settings, agents: Mapping[str, Known]) -> ActiveProfile:
     """The instance's profile from the package; ``ConfigError`` is logged
-    with every problem (none carries a secret's value) and raised."""
-    secrets: dict[str, object] = json.loads(
-        settings.connection_secrets.get_secret_value()
-    )
+    with every problem (none carries a secret's value) and raised. What was
+    found in the secrets of the connections is logged, each an ``error``
+    (DM-327)."""
+    given = read_secrets(settings.connection_secrets.get_secret_value())
     try:
-        return load(Path(settings.config_dir), settings.profile, secrets, agents)
+        active = load(
+            Path(settings.config_dir),
+            settings.profile,
+            given.entries,
+            agents,
+            unreadable=given.unreadable,
+        )
     except ConfigError as refused:
         logger.error(
             "the configuration is refused: %d problems",
@@ -118,6 +136,8 @@ def take_profile(settings: Settings, agents: Mapping[str, Known]) -> ActiveProfi
             extra={"event": "config.refused", "ctx": {"problems": refused.problems}},
         )
         raise
+    active.secrets.log()
+    return active
 
 
 def take_brand(settings: Settings) -> tuple[Brand, int]:
@@ -147,6 +167,10 @@ def create_app(
     settings = settings or Settings()
     known = discover() if agents is None else agents
     active = take_profile(settings, known)
+    # The keys live in the adapters alone from here (DM-327): neither the
+    # environment of the process nor the factory's settings keep the text.
+    os.environ.pop(SECRETS_VARIABLE, None)
+    settings = settings.model_copy(update={"connection_secrets": SecretStr("")})
     brand, problems = take_brand(settings)
     index, files = read_page()
     taken: dict[str, JsonValue] = {
@@ -267,6 +291,7 @@ def create_app(
             "config": config,
             "brand": taken,
             "connections": connections.details(),
+            "secrets": active.secrets.details(),
             "max_body_bytes": MAX_BODY_BYTES,
         },
     )

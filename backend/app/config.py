@@ -1,11 +1,19 @@
 """Settings of the running backend, read from the environment at start.
 
-Every variable is required but one; a missing, empty or malformed one stops
-the start with its name (refusal by default, par0 3). The one is
+Every variable is required but two; a missing, empty or malformed one stops
+the start with its name (refusal by default, par0 3). The first is
 ``VELPAY_PAYMENTS_DIR``: the product connects its Brand to the page or does
 not (contract for products 1.5), and with no Brand the page shows its neutral
 look -- the owner's decision (TZ 8.3), not a default of money. Given, it is
-checked as strictly as the others. The text of the refusal never
+checked as strictly as the others. The second is
+``VELPAY_CONNECTION_SECRETS``: a fault of one connection never takes the
+instance down (TZ 10.4, DM-327), so neither a text of a wrong form nor no
+variable at all stops the start -- both are "the secrets are not readable",
+an alarm of ``/health`` and a line ``error`` of the start
+(``app.connection_secrets``). Not given, it is read as the empty text; the
+field stays declared, with no default, where ``ci/check_config.py`` checks
+that every place names the variable: that is its form, not its value on a
+server. The text of the refusal never
 carries the value given (``hide_input_in_errors``, par0 15): two of the
 variables are keys and one holds the secrets of the agents' connections.
 
@@ -18,8 +26,8 @@ Where each variable comes from is ``env`` of ``primer.yaml``:
 * ``VELPAY_PRODUCT_ORIGIN`` -- the seam from the product: the origin of its
   frontend, the only one the page may be framed in and signal to;
 * ``VELPAY_CONNECTION_SECRETS`` -- asked in the instance's passport: a JSON
-  object by connection identifier (TZ 10.4); its inner form is each
-  adapter's, so here only the outer one is checked;
+  object by connection identifier (TZ 10.4); read and judged at the start by
+  ``app.connection_secrets`` and the loader, never here (DM-327);
 * ``VELPAY_PROFILE`` -- a parameter of the passport: the opaque label of the
   instance's profile (TZ 7.1);
 * ``VELPAY_SERVER_ROLE`` -- the role of the server in the instance's passport
@@ -47,13 +55,12 @@ names ``VELPAY_CONFIG_DIR`` and ``VELPAY_PAYMENTS_DIR``, the variables of
 ``accepts``, as the ones compose does not give).
 """
 
-import json
 import re
 from pathlib import PurePosixPath
 from typing import Final
 from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # A minted value is 43 characters (token_urlsafe(32)); a shorter key is not one.
@@ -121,20 +128,18 @@ class Settings(BaseSettings):
             raise ValueError("VELPAY_PRODUCT_ORIGIN is an origin: its path is /")
         return value
 
-    @field_validator("connection_secrets")
+    @model_validator(mode="before")
     @classmethod
-    def _connection_secrets(cls, value: SecretStr) -> SecretStr:
-        try:
-            parsed = json.loads(value.get_secret_value())
-        except json.JSONDecodeError:
-            raise ValueError("VELPAY_CONNECTION_SECRETS is not JSON") from None
-        if not isinstance(parsed, dict):
-            raise ValueError("VELPAY_CONNECTION_SECRETS is not a JSON object")
-        if not all(isinstance(item, dict) for item in parsed.values()):
-            raise ValueError(
-                "VELPAY_CONNECTION_SECRETS: a connection's secrets are not an object"
-            )
-        return value
+    def _secrets_given_or_empty(cls, values: object) -> object:
+        """No ``VELPAY_CONNECTION_SECRETS`` at all is read as the empty
+        text: "not readable", the start goes on (DM-327, the module's
+        docstring)."""
+        names = {"velpay_connection_secrets", "connection_secrets"}
+        if isinstance(values, dict) and not any(
+            str(name).lower() in names for name in values
+        ):
+            return {**values, "VELPAY_CONNECTION_SECRETS": ""}
+        return values
 
     @field_validator("profile")
     @classmethod

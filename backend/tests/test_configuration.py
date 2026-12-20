@@ -485,23 +485,45 @@ def test_a_switched_off_connection_needs_no_secret_and_gets_no_adapter(
     assert sorted(active.adapters) == ["c1"]
 
 
-def test_an_enabled_connection_without_its_secret_is_refused(tmp_path: Path) -> None:
-    assert _resolve_refused(_two(tmp_path), "p1", {"c1": SECRETS["c1"]}) == [
-        "VELPAY_CONNECTION_SECRETS: c2: no entry for an enabled connection"
-    ]
+def test_an_enabled_connection_without_its_secret_is_missing(tmp_path: Path) -> None:
+    """Changed by DM-327 (was: refused): the connection gets no adapter and
+    is ``missing``; the other is offered."""
+    active = resolve(
+        read_set(_two(tmp_path), AGENTS), "p1", {"c1": SECRETS["c1"]}, AGENTS
+    )
+    assert sorted(active.adapters) == ["c1"]
+    assert active.secrets.missing == {"c2"}
+    assert active.secrets.malformed == {}
 
 
 @pytest.mark.parametrize(
-    "entry",
-    [{}, {"key": 5}, {"key": f"{MARKER}-x", "other": f"{MARKER}-y"}, f"{MARKER}-z"],
+    ("entry", "problems"),
+    [
+        ({}, ["key: missing"]),
+        ({"key": 5}, ["(the entry): not an object of strings"]),
+        (
+            {"key": f"{MARKER}-x", "other": f"{MARKER}-y"},
+            ["other: extra_forbidden"],
+        ),
+        (f"{MARKER}-z", ["(the entry): not an object of strings"]),
+        ([f"{MARKER}-z"], ["(the entry): not an object of strings"]),
+        ({"key": None}, ["(the entry): not an object of strings"]),
+        ({"key": {"k": f"{MARKER}-n"}}, ["(the entry): not an object of strings"]),
+    ],
 )
-def test_secrets_of_another_form_are_refused_without_their_value(
-    tmp_path: Path, entry: object
+def test_secrets_of_another_form_are_malformed_without_their_value(
+    tmp_path: Path, entry: object, problems: list[str]
 ) -> None:
-    problems = _resolve_refused(_two(tmp_path), "p1", {**SECRETS, "c2": entry})
-    assert problems
-    assert all(p.startswith("VELPAY_CONNECTION_SECRETS: c2: ") for p in problems)
-    assert not any(MARKER in problem for problem in problems)
+    """Changed by DM-327 (was: refused): an entry that is not an object of
+    strings, or not of its agent's schema, gives the connection no adapter
+    -- ``malformed`` with the path and the kind of each problem, never a
+    value; the other connection is offered."""
+    config = read_set(_two(tmp_path), AGENTS)
+    active = resolve(config, "p1", {**SECRETS, "c2": entry}, AGENTS)
+    assert sorted(active.adapters) == ["c1"]
+    assert active.secrets.malformed == {"c2": problems}
+    assert active.secrets.missing == set()
+    assert MARKER not in str(active.secrets)
 
 
 # -- the fingerprint ----------------------------------------------------------

@@ -28,6 +28,16 @@ every ``STEP_S``.
   (``reconcile.stranded``, an error) on the first step and at most once in
   ``STRANDED_LOG_S`` for each connection.
 
+* The finishing connections with no payment started -- none ``created`` or
+  ``pending``, no ask open (DM-319: an ask is the agent still to be asked) --
+  are let go, first of every step (DM-327, ``let_go``): the adapter and the
+  key in it leave the memory; a key of a connection the profile does not
+  name is ``extra`` -- a line ``error`` and ``details.secrets`` -- one the
+  profile names, switched off, is no alarm (TZ 10.10). The first step that
+  reaches the database lets go of those of the start; any later one, of a
+  connection whose last payment ended while the process ran. Until the
+  database answers the keys stay: nothing is guessed.
+
 * The asks of payments at an unpaid end (DM-319, migration 0006) -- a signed
   success not confirmed at once (``callback``), one more question after
   every unpaid end (``control``) -- open and due, of a connection available
@@ -134,6 +144,15 @@ _STRANDED = text(
     " WHERE status IN ('created', 'pending') AND NOT (connection = ANY(:adapters))"
     " GROUP BY connection ORDER BY connection"
 )
+_STARTED_BY_CONNECTION = text(
+    "SELECT connection FROM payments"
+    " WHERE status IN ('created', 'pending') AND connection = ANY(:finishing)"
+    " UNION"
+    " SELECT p.connection FROM payment_asks a JOIN payments p ON p.id = a.payment_id"
+    " WHERE a.ended_at IS NULL AND p.connection = ANY(:finishing)"
+)
+"""The finishing connections with a payment started: ``created`` or
+``pending``, or an ask open (DM-327) -- one statement, one snapshot."""
 _DUE_ASKS = text(
     "SELECT a.payment_id, p.connection, a.due_at, a.id FROM payment_asks a"
     " JOIN payments p ON p.id = a.payment_id"
@@ -481,11 +500,27 @@ class Reconciler:
         self._connections.odd_overdue(found)
         return found
 
+    async def let_go(self) -> list[str]:
+        """The finishing connections with no payment started, let go (DM-327,
+        the module's docstring); their identifiers."""
+        finishing = sorted(self._connections.finishing())
+        if not finishing:
+            return []
+        async with self._engine.connect() as conn:
+            rows = await conn.execute(_STARTED_BY_CONNECTION, {"finishing": finishing})
+            started = set(rows.scalars().all())
+        gone = [ident for ident in finishing if ident not in started]
+        for ident in gone:
+            self._connections.let_go(ident)
+            self._active.let_go(ident)
+        return gone
+
     async def step(self) -> None:
-        """One step: the terms of invoices, the payments and the asks, the
-        payments nobody can finish, the odd ones past their term, then the
-        asks due."""
+        """One step: the finishing connections with nothing started let go,
+        the terms of invoices, the payments and the asks, the payments nobody
+        can finish, the odd ones past their term, then the asks due."""
         try:
+            await self.let_go()
             await self.expire_invoices()
             await self.reconcile()
             await self.stranded()

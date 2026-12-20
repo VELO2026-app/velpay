@@ -39,11 +39,15 @@ def _serve_and_log(
     requests: list[dict[str, str]],
     factory: str = "app.main:create_app",
     path: str = "/health",
+    secrets: str = TEST_ENV["VELPAY_CONNECTION_SECRETS"],
 ) -> tuple[list[str], str, list[str]]:
     """Run the image's server command, send ``requests`` to ``path``, stop it.
 
     ``factory`` is what ``uvicorn --factory`` builds: the image's, unless a
-    test needs a route the product does not have.
+    test needs a route the product does not have. ``secrets`` -- the
+    secrets of the connections (DM-327: the tests' own name ``conn-1``,
+    a connection of no package, an extra key and a line ``error`` at the
+    start).
 
     Returns stdout lines, stderr and the response request ids. Output is read
     only after the process exits, so buffering cannot reorder or lose it; the
@@ -52,6 +56,7 @@ def _serve_and_log(
     port = _free_port()
     env = {k: v for k, v in os.environ.items() if k != "PYTHONUNBUFFERED"}
     env.update(TEST_ENV, DATABASE_URL=database_url)
+    env["VELPAY_CONNECTION_SECRETS"] = secrets
     proc = subprocess.Popen(
         [
             sys.executable,
@@ -255,6 +260,10 @@ def test_a_500_carries_the_request_id_and_its_failure_line(
     line of the failure is written outside the request (``request_id: null``
     at level error). Twins: a well-formed id is kept, a malformed one and none
     get fresh ids; two failing requests get two lines.
+
+    Changed by DM-327: the server is given secrets of no connection (``{}``)
+    -- the tests' ``conn-1`` would be an extra key, a line ``error`` of the
+    start that is not a failure of a request.
     """
     sent = [
         {"X-Request-ID": "probe-74.a_b"},
@@ -262,7 +271,7 @@ def test_a_500_carries_the_request_id_and_its_failure_line(
         {},
     ]
     lines, err, ids = _serve_and_log(
-        unreachable_url, sent, factory=FAILING_FACTORY, path=FAILING_PATH
+        unreachable_url, sent, factory=FAILING_FACTORY, path=FAILING_PATH, secrets="{}"
     )
 
     assert err == ""

@@ -5,6 +5,7 @@ the package with nothing of the instance but its path; the registry finds the
 adapters by walking its package and names none."""
 
 import json
+import logging
 import os
 import re
 import shlex
@@ -22,7 +23,14 @@ from app.agents.interface import AgentType
 from app.agents.registry import discover, find
 from app.configuration.loader import ConfigError
 from app.main import create_app
-from tests.conftest import BACKEND, CONFIG_SET, MARKER, TEST_ENV, make_settings
+from tests.conftest import (
+    BACKEND,
+    CONFIG_SET,
+    MARKER,
+    TEST_ENV,
+    client_for,
+    make_settings,
+)
 from tests.fakes import AGENTS, channel, connection, profile, write_set
 
 ROOT = BACKEND.parent
@@ -72,9 +80,14 @@ def test_the_app_takes_the_agents_it_is_given(tmp_path: Path, test_url: str) -> 
         create_app(settings, test_url)
 
 
-def test_a_missing_secret_stops_the_build_without_any_secret_shown(
+def test_a_missing_secret_takes_down_its_connection_alone(
     tmp_path: Path, test_url: str, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """Changed by DM-327 (was: a missing secret stops the build): a fault of
+    one connection never takes the instance down (TZ 10.4) -- the app is
+    built, ``c2`` with no key is ``no_secret``, ``c1`` works; the extra
+    ``zz`` and the missing ``c2`` are lines ``error`` and
+    ``details.secrets``; no value of a key anywhere."""
     write_set(
         tmp_path,
         {"c1": connection(), "c2": connection()},
@@ -92,16 +105,33 @@ def test_a_missing_secret_stops_the_build_without_any_secret_shown(
             "VELPAY_CONNECTION_SECRETS": secrets,
         }
     )
-    with pytest.raises(ConfigError) as caught:
-        create_app(settings, test_url, AGENTS)
-    assert caught.value.problems == [
-        "VELPAY_CONNECTION_SECRETS: c2: no entry for an enabled connection"
+    with caplog.at_level(logging.INFO):
+        for client in client_for(create_app(settings, test_url, AGENTS)):
+            details = client.get("/health").json()["details"]
+    assert details["secrets"] == {
+        "unreadable": False,
+        "extra": ["zz"],
+        "missing": ["c2"],
+        "malformed": [],
+    }
+    assert details["connections"] == {
+        "c1": {"state": "healthy", "failures": 0},
+        "c2": {"state": "no_secret", "failures": 0},
+    }
+    events = [
+        (r.levelname, getattr(r, "event", ""), r.ctx)  # type: ignore[attr-defined]
+        for r in caplog.records
+        if getattr(r, "event", "").startswith("secrets.")
     ]
-    refused = [r for r in caplog.records if getattr(r, "event", "") == "config.refused"]
-    assert len(refused) == 1
-    assert MARKER not in str(caught.value)
+    assert events == [
+        ("ERROR", "secrets.extra", {"connection": "zz"}),
+        ("ERROR", "secrets.missing", {"connection": "c2"}),
+    ]
+    assert not [
+        r for r in caplog.records if getattr(r, "event", "") == "config.refused"
+    ]
     assert MARKER not in caplog.text
-    assert MARKER not in json.dumps(refused[0].__dict__.get("ctx"))
+    assert MARKER not in json.dumps(details)
 
 
 def _free_port() -> int:

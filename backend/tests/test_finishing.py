@@ -28,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from app import reconcile
 from app.agents.boundary import ConnectionFailedError, Connections
 from app.agents.interface import CallbackRefused, OrderOdd, PageAction, RawRequest
-from app.configuration.loader import ConfigError, read_set, resolve
+from app.configuration.loader import read_set, resolve
 from app.database import make_engine
 from app.reconcile import STRANDED_LOG_S, Reconciler
 from app.state import PageState
@@ -120,20 +120,19 @@ def test_a_finishing_connection_without_its_secrets_needs_none(
 
 
 @pytest.mark.parametrize("ident", ["c2", "c3"])
-def test_secrets_of_a_wrong_form_refuse_the_start_for_any_connection(
+def test_secrets_of_a_wrong_form_are_malformed_for_any_connection(
     tmp_path: Path, ident: str
 ) -> None:
     """Off or not named by the profile, an entry given is checked as an
-    enabled one's: a wrong form is a refused start, never an adapter with
-    half a secret."""
+    enabled one's: never an adapter with half a secret. Changed by DM-327
+    (was: a refused start): ``malformed``, the start goes on."""
     given = {**secrets("c1", "c2", "c3"), ident: {"nokey": MARKER}}
-    with pytest.raises(ConfigError) as caught:
-        resolve(read_set(_package(tmp_path), AGENTS), "p1", given, AGENTS)
-    assert caught.value.problems == [
-        f"VELPAY_CONNECTION_SECRETS: {ident}: key: missing",
-        f"VELPAY_CONNECTION_SECRETS: {ident}: nokey: extra_forbidden",
-    ]
-    assert MARKER not in str(caught.value)
+    active = resolve(read_set(_package(tmp_path), AGENTS), "p1", given, AGENTS)
+    assert ident not in active.adapters
+    assert active.secrets.malformed == {
+        ident: ["key: missing", "nokey: extra_forbidden"]
+    }
+    assert MARKER not in str(active.secrets)
 
 
 # -- the boundary ---------------------------------------------------------------
