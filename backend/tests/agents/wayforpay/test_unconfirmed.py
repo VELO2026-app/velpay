@@ -26,7 +26,7 @@ from app.agents.interface import CallbackRefused, RawRequest, Verified
 from app.agents.registry import discover
 from app.configuration.loader import read_set, resolve
 from tests.agents.wayforpay.test_adapter import KEY, callback, params, raw
-from tests.fakes import write_set
+from tests.fakes import tariffs_of, write_set
 
 FAILURES = 3
 """The connection's ``health.failures``: errors in a row before it is down."""
@@ -67,7 +67,9 @@ def connections(tmp_path: Path) -> Iterator[Connections]:
         },
     )
     secrets = {"c1": {"merchantSecretKey": KEY}}
-    active = resolve(read_set(root, known), "p1", secrets, known)
+    active = resolve(
+        read_set(root, known), "p1", secrets, known, tariffs=tariffs_of(root)
+    )
     client = httpx.AsyncClient(transport=httpx.MockTransport(_no_agent))
     yield Connections(active.connections, active.adapters, known, client)
     asyncio.run(client.aclose())

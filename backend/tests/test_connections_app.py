@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from app.agents.boundary import ConnectionFailedError, Connections
 from app.main import create_app
 from app.state import PageState
-from tests.conftest import MARKER, TEST_ENV, client_for, make_settings
+from tests.conftest import MARKER, TEST_ENV, client_for, make_settings, package_tariffs
 from tests.fakes import AGENTS, connection, profile, script, write_set
 from tests.test_invoice_page import (
     CARD,
@@ -47,6 +47,7 @@ def two(tmp_path: Path, migrated_db: str) -> Iterator[TestClient]:
         {
             **TEST_ENV,
             "VELPAY_CONFIG_DIR": str(root),
+            "VELPAY_CHANNEL_TARIFFS": package_tariffs(root),
             "VELPAY_CONNECTION_SECRETS": json.dumps(secrets),
         }
     )

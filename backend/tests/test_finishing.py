@@ -33,7 +33,15 @@ from app.database import make_engine
 from app.reconcile import STRANDED_LOG_S, Reconciler
 from app.state import PageState
 from tests.conftest import MARKER, query_scalar
-from tests.fakes import AGENTS, channel, connection, profile, script, write_set
+from tests.fakes import (
+    AGENTS,
+    channel,
+    connection,
+    profile,
+    script,
+    tariffs_of,
+    write_set,
+)
 from tests.test_boundary import REQUEST
 from tests.test_callback import REPLY, attempt, call, facts, verified
 from tests.test_invoice_page import CARD, token
@@ -103,7 +111,11 @@ def test_a_switched_off_connection_with_its_secrets_is_finishing(
     entry -- each an adapter, finishing; ``c1`` offered. X is not:
     ``tests/test_configuration.py`` -- off without an entry, no adapter."""
     active = resolve(
-        read_set(_package(tmp_path), AGENTS), "p1", secrets("c1", "c2", "c3"), AGENTS
+        read_set(_package(tmp_path), AGENTS),
+        "p1",
+        secrets("c1", "c2", "c3"),
+        AGENTS,
+        tariffs=tariffs_of(tmp_path),
     )
     assert sorted(active.adapters) == ["c1", "c2", "c3"]
     assert sorted(active.finishing) == ["c2", "c3"]
@@ -114,7 +126,13 @@ def test_a_switched_off_connection_with_its_secrets_is_finishing(
 def test_a_finishing_connection_without_its_secrets_needs_none(
     tmp_path: Path,
 ) -> None:
-    active = resolve(read_set(_package(tmp_path), AGENTS), "p1", secrets("c1"), AGENTS)
+    active = resolve(
+        read_set(_package(tmp_path), AGENTS),
+        "p1",
+        secrets("c1"),
+        AGENTS,
+        tariffs=tariffs_of(tmp_path),
+    )
     assert sorted(active.adapters) == ["c1"]
     assert dict(active.finishing) == {}
 
@@ -127,7 +145,13 @@ def test_secrets_of_a_wrong_form_are_malformed_for_any_connection(
     enabled one's: never an adapter with half a secret. Changed by DM-327
     (was: a refused start): ``malformed``, the start goes on."""
     given = {**secrets("c1", "c2", "c3"), ident: {"nokey": MARKER}}
-    active = resolve(read_set(_package(tmp_path), AGENTS), "p1", given, AGENTS)
+    active = resolve(
+        read_set(_package(tmp_path), AGENTS),
+        "p1",
+        given,
+        AGENTS,
+        tariffs=tariffs_of(tmp_path),
+    )
     assert ident not in active.adapters
     assert active.secrets.malformed == {
         ident: ["key: missing", "nokey: extra_forbidden"]
@@ -152,7 +176,13 @@ class Boundary:
             },
             {"p1": profile(channel(), channel(id="qr", connection="c2"))},
         )
-        active = resolve(read_set(root, AGENTS), "p1", secrets("c1", "c2"), AGENTS)
+        active = resolve(
+            read_set(root, AGENTS),
+            "p1",
+            secrets("c1", "c2"),
+            AGENTS,
+            tariffs=tariffs_of(root),
+        )
         self.changes = 0
         self.client = httpx.AsyncClient()
         self.connections = Connections(
@@ -427,7 +457,13 @@ class World:
     ) -> None:
         channels = [channel(id=f"ch-{ident}", connection=ident) for ident in named]
         write_set(root, dict(connections), {"p1": profile(*channels)})
-        self.active = resolve(read_set(root, AGENTS), "p1", secrets(*given), AGENTS)
+        self.active = resolve(
+            read_set(root, AGENTS),
+            "p1",
+            secrets(*given),
+            AGENTS,
+            tariffs=tariffs_of(root),
+        )
         self.client = httpx.AsyncClient()
         self.changes = 0
         self.connections = Connections(

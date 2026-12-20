@@ -48,7 +48,13 @@ from app.agents.interface import OrderOdd, Unknown, Verified
 from app.database import make_engine
 from app.main import create_app
 from app.settle import settle
-from tests.conftest import TEST_ENV, client_for, make_settings, query_scalar
+from tests.conftest import (
+    TEST_ENV,
+    client_for,
+    make_settings,
+    package_tariffs,
+    query_scalar,
+)
 from tests.fakes import AGENTS, connection, profile, script, write_set
 from tests.test_callback import REPLY, attempt, call, verified
 from tests.test_invoice_page import CHANNELS, NOW, SECRETS, make_app
@@ -74,6 +80,7 @@ def client(tmp_path: Path, migrated_db: str) -> Iterator[TestClient]:
         {
             **TEST_ENV,
             "VELPAY_CONFIG_DIR": str(root),
+            "VELPAY_CHANNEL_TARIFFS": package_tariffs(root),
             "VELPAY_CONNECTION_SECRETS": SECRETS,
         }
     )

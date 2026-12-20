@@ -17,7 +17,15 @@ from app.agents.registry import Known
 from app.configuration.export import FILES, SCHEMA_DIR, rendered
 from app.configuration.loader import ConfigError, read_set, resolve
 from tests.conftest import CONFIG_SET, MARKER
-from tests.fakes import AGENTS, channel, connection, profile, write_set
+from tests.fakes import (
+    AGENTS,
+    TARIFFS_FILE,
+    channel,
+    connection,
+    profile,
+    tariffs_of,
+    write_set,
+)
 
 NO_AGENTS: dict[str, Known] = {}
 
@@ -245,91 +253,35 @@ def _channel_problems(tmp_path: Path, *channels: dict[str, object]) -> list[str]
 
 
 @pytest.mark.parametrize(
-    ("limits", "accepted"),
+    ("field", "value"),
     [
-        ({"min": 1, "max": None}, True),
-        ({"min": 100, "max": 100}, True),
-        ({"min": 100, "max": 101}, True),
-        ({"min": 100, "max": 99}, False),
-        ({"min": 0, "max": None}, False),
-        ({"min": -1, "max": None}, False),
-        ({"min": 1.5, "max": None}, False),
-        ({"min": True, "max": None}, False),
-        ({"min": "100", "max": None}, False),
-        ({"min": 100}, False),
-        ({"max": None}, False),
-        ({"min": 100, "max": None, "extra": 1}, False),
+        ("limits", {"min": 100, "max": None}),
+        ("fee", {"percent": "0", "fixed": 0, "payer": "person"}),
+        ("fee", {"percent": "0", "fixed": 0}),
     ],
 )
-def test_limits_are_whole_ordered_and_given(
-    tmp_path: Path, limits: dict[str, object], accepted: bool
+def test_a_tariff_in_the_package_is_refused(
+    tmp_path: Path, field: str, value: object
 ) -> None:
-    """No default for a money rule: a maximum left out is refused, ``null``
-    says there is none (TZ 6.6)."""
-    write_set(tmp_path, {"c1": connection()}, {"p1": profile(channel(limits=limits))})
-    if accepted:
-        assert read_set(tmp_path, AGENTS)
-    else:
-        one(refused(tmp_path), "channels.0.limits")
+    """Changed by DM-330 (were: the forms of ``limits`` and ``fee`` in the
+    package -- their rules live on in the rows of the passport,
+    ``tests/test_channel_tariffs.py``): the numbers of a channel are the
+    passport's (``VELPAY_CHANNEL_TARIFFS``); a package that still carries
+    them is of a wrong form -- one source of a tariff, never two (TZ 3.6)."""
+    write_set(
+        tmp_path, {"c1": connection()}, {"p1": profile(channel(fee=None, limits=None))}
+    )
+    path = tmp_path / "profiles" / "p1.yaml"
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    document["channels"][0][field] = value
+    path.write_text(yaml.safe_dump(document), encoding="utf-8")
+    one(refused(tmp_path), f"channels.0.{field}: Extra inputs are not permitted")
 
 
-@pytest.mark.parametrize(
-    ("percent", "accepted"),
-    [
-        ("0", True),
-        ("1.5", True),
-        ("1.50", True),
-        ("99.9999", True),
-        ("0.0001", True),
-        ("100", False),
-        ("-1", False),
-        ("01", False),
-        ("1.23456", False),
-        ("1,5", False),
-        (" 1", False),
-        ("", False),
-        (1.5, False),
-        (0, False),
-    ],
-)
-def test_the_percent_is_a_decimal_string_below_100(
-    tmp_path: Path, percent: object, accepted: bool
-) -> None:
-    fee = {"percent": percent, "fixed": 0, "payer": "person"}
-    write_set(tmp_path, {"c1": connection()}, {"p1": profile(channel(fee=fee))})
-    if accepted:
-        assert read_set(tmp_path, AGENTS)
-    else:
-        one(refused(tmp_path), "channels.0.fee.percent")
-
-
-@pytest.mark.parametrize(
-    ("fixed", "accepted"),
-    [(0, True), (250, True), (-1, False), (1.5, False), (False, False), ("5", False)],
-)
-def test_the_fixed_fee_is_whole_and_not_negative(
-    tmp_path: Path, fixed: object, accepted: bool
-) -> None:
-    fee = {"percent": "0", "fixed": fixed, "payer": "person"}
-    write_set(tmp_path, {"c1": connection()}, {"p1": profile(channel(fee=fee))})
-    if accepted:
-        assert read_set(tmp_path, AGENTS)
-    else:
-        one(refused(tmp_path), "channels.0.fee.fixed")
-
-
-@pytest.mark.parametrize("field", ["percent", "fixed", "payer"])
-def test_no_part_of_the_fee_has_a_default(tmp_path: Path, field: str) -> None:
-    """A zero fee is written, never assumed (TZ 6.3)."""
-    fee = {"percent": "0", "fixed": 0, "payer": "person"}
-    del fee[field]
-    one(_channel_problems(tmp_path, channel(fee=fee)), f"channels.0.fee.{field}")
-
-
-@pytest.mark.parametrize(
-    "field", ["id", "kind", "direction", "connection", "method", "limits", "fee"]
-)
+@pytest.mark.parametrize("field", ["id", "kind", "direction", "connection", "method"])
 def test_every_field_of_a_channel_is_required(tmp_path: Path, field: str) -> None:
+    """Changed by DM-330: ``limits`` and ``fee`` are no fields of the
+    package's channel any more (the passport's tariff)."""
     problems = _channel_problems(tmp_path, channel(**{field: None}))
     one(problems, f"channels.0.{field}: Field required")
 
@@ -339,7 +291,6 @@ def test_every_field_of_a_channel_is_required(tmp_path: Path, field: str) -> Non
     [
         ({"direction": "withdraw"}, "direction"),
         ({"kind": "cash"}, "kind"),
-        ({"fee": {"percent": "0", "fixed": 0, "payer": "instance"}}, "fee.payer"),
         ({"id": "Card"}, "id"),
         ({"extra": 1}, "extra"),
     ],
@@ -439,7 +390,7 @@ def _resolve_refused(
 ) -> list[str]:
     config = read_set(directory, AGENTS)
     with pytest.raises(ConfigError) as caught:
-        resolve(config, label, secrets, AGENTS)
+        resolve(config, label, secrets, AGENTS, tariffs=tariffs_of(directory))
     return caught.value.problems
 
 
@@ -459,7 +410,13 @@ def test_each_adapter_gets_its_own_connection_and_secrets_only(tmp_path: Path) -
     payments started on it (TZ 10.10); before, it was not read. ``zz``, not
     in the package, is still not read."""
     secrets = {**SECRETS, "c3": {"key": f"{MARKER}-c3"}, "zz": {"any": 1}}
-    active = resolve(read_set(_two(tmp_path), AGENTS), "p1", secrets, AGENTS)
+    active = resolve(
+        read_set(_two(tmp_path), AGENTS),
+        "p1",
+        secrets,
+        AGENTS,
+        tariffs=tariffs_of(tmp_path),
+    )
     assert sorted(active.connections) == ["c1", "c2"]
     assert sorted(active.adapters) == ["c1", "c2", "c3"]
     assert sorted(active.finishing) == ["c3"]
@@ -480,6 +437,7 @@ def test_a_switched_off_connection_needs_no_secret_and_gets_no_adapter(
         "p1",
         {"c1": SECRETS["c1"]},
         AGENTS,
+        tariffs=tariffs_of(tmp_path),
     )
     assert sorted(active.connections) == ["c1", "c2"]
     assert sorted(active.adapters) == ["c1"]
@@ -489,7 +447,11 @@ def test_an_enabled_connection_without_its_secret_is_missing(tmp_path: Path) -> 
     """Changed by DM-327 (was: refused): the connection gets no adapter and
     is ``missing``; the other is offered."""
     active = resolve(
-        read_set(_two(tmp_path), AGENTS), "p1", {"c1": SECRETS["c1"]}, AGENTS
+        read_set(_two(tmp_path), AGENTS),
+        "p1",
+        {"c1": SECRETS["c1"]},
+        AGENTS,
+        tariffs=tariffs_of(tmp_path),
     )
     assert sorted(active.adapters) == ["c1"]
     assert active.secrets.missing == {"c2"}
@@ -519,7 +481,8 @@ def test_secrets_of_another_form_are_malformed_without_their_value(
     -- ``malformed`` with the path and the kind of each problem, never a
     value; the other connection is offered."""
     config = read_set(_two(tmp_path), AGENTS)
-    active = resolve(config, "p1", {**SECRETS, "c2": entry}, AGENTS)
+    given = {**SECRETS, "c2": entry}
+    active = resolve(config, "p1", given, AGENTS, tariffs=tariffs_of(tmp_path))
     assert sorted(active.adapters) == ["c1"]
     assert active.secrets.malformed == {"c2": problems}
     assert active.secrets.missing == set()
@@ -532,7 +495,9 @@ def test_secrets_of_another_form_are_malformed_without_their_value(
 def test_the_fingerprint_is_the_sha256_of_the_canonical_json(tmp_path: Path) -> None:
     """Written out as the consumer would compute it, not by the loader."""
     write_set(tmp_path, {"c1": connection()}, {"p1": profile(channel())})
-    active = resolve(read_set(tmp_path, AGENTS), "p1", SECRETS, AGENTS)
+    active = resolve(
+        read_set(tmp_path, AGENTS), "p1", SECRETS, AGENTS, tariffs=tariffs_of(tmp_path)
+    )
     canonical = (
         '{"connections":{"c1":{"attempt":{"lifetime_s":900,"per_minute":60},'
         '"enabled":true,'
@@ -548,7 +513,13 @@ def test_the_fingerprint_is_the_sha256_of_the_canonical_json(tmp_path: Path) -> 
 
 
 def _fingerprint(directory: Path, label: str = "p1") -> str:
-    return resolve(read_set(directory, AGENTS), label, SECRETS, AGENTS).fingerprint
+    return resolve(
+        read_set(directory, AGENTS),
+        label,
+        SECRETS,
+        AGENTS,
+        tariffs=tariffs_of(directory),
+    ).fingerprint
 
 
 def test_the_fingerprint_keeps_through_comments_order_and_other_profiles(
@@ -565,8 +536,9 @@ def test_the_fingerprint_keeps_through_comments_order_and_other_profiles(
         dict(reversed(list(document.items()))), sort_keys=False
     )
     path.write_text(reordered, encoding="utf-8")
+    structure = channel(connection="c3", fee=None, limits=None)
     (other / "profiles" / "p2.yaml").write_text(
-        yaml.safe_dump(profile(channel(connection="c3"), currency="USD")),
+        yaml.safe_dump(profile(structure, currency="USD")),
         encoding="utf-8",
     )
     assert _fingerprint(other) == first
@@ -580,10 +552,11 @@ def test_the_fingerprint_follows_what_the_instance_takes(
     other = _two(tmp_path / "b", enabled2=change != "enabled")
     label = "p1"
     if change == "fee":
-        path = other / "profiles" / "p1.yaml"
-        document = yaml.safe_load(path.read_text(encoding="utf-8"))
-        document["channels"][0]["fee"]["fixed"] = 1
-        path.write_text(yaml.safe_dump(document), encoding="utf-8")
+        # Changed by DM-330: the fee is the passport's tariff of the channel.
+        path = other / TARIFFS_FILE
+        rows = json.loads(path.read_text(encoding="utf-8"))
+        rows["card"]["fixed"] = "0.01"
+        path.write_text(json.dumps(rows), encoding="utf-8")
     if change == "params":
         path = other / "connections.yaml"
         document = yaml.safe_load(path.read_text(encoding="utf-8"))

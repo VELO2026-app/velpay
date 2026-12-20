@@ -1,7 +1,7 @@
 """Settings of the running backend, read from the environment at start.
 
-Every variable is required but two; a missing, empty or malformed one stops
-the start with its name (refusal by default, par0 3). The first is
+Every variable is required but three; a missing, empty or malformed one
+stops the start with its name (refusal by default, par0 3). The first is
 ``VELPAY_PAYMENTS_DIR``: the product connects its Brand to the page or does
 not (contract for products 1.5), and with no Brand the page shows its neutral
 look -- the owner's decision (TZ 8.3), not a default of money. Given, it is
@@ -13,9 +13,14 @@ an alarm of ``/health`` and a line ``error`` of the start
 (``app.connection_secrets``). Not given, it is read as the empty text; the
 field stays declared, with no default, where ``ci/check_config.py`` checks
 that every place names the variable: that is its form, not its value on a
-server. The text of the refusal never
-carries the value given (``hide_input_in_errors``, par0 15): two of the
-variables are keys and one holds the secrets of the agents' connections.
+server. The third is ``VELPAY_CHANNEL_TARIFFS`` (DM-330), the same way: a
+fault of one channel's tariff, or of the whole parameter, never stops the
+start (``app.channel_tariffs``). Through compose (``${VAR:?}``) neither a
+variable absent nor an empty one reaches the app -- the machine's plan is
+refused first; the app's own reading of them is for a direct run. The text
+of the refusal never carries the value given (``hide_input_in_errors``,
+par0 15): two of the variables are keys and one holds the secrets of the
+agents' connections.
 
 Where each variable comes from is ``env`` of ``primer.yaml``:
 
@@ -30,6 +35,11 @@ Where each variable comes from is ``env`` of ``primer.yaml``:
   ``app.connection_secrets`` and the loader, never here (DM-327);
 * ``VELPAY_PROFILE`` -- a parameter of the passport: the opaque label of the
   instance's profile (TZ 7.1);
+* ``VELPAY_CHANNEL_TARIFFS`` -- a parameter of the passport
+  (``params.velpay.VELPAY_CHANNEL_TARIFFS``): the fee and the limits of each
+  channel of the profile by its ``id``, a JSON object (DM-330); not a
+  secret; read and judged at the start by ``app.channel_tariffs`` and the
+  loader, never here;
 * ``VELPAY_SERVER_ROLE`` -- the role of the server in the instance's passport
   (``server.role``: ``test``, ``prod`` or ``preview`` at the machine v0.1.21);
   taken as any non-empty word, never narrowed here: a new role of the machine
@@ -109,6 +119,7 @@ class Settings(BaseSettings):
     product_origin: str = Field(validation_alias="VELPAY_PRODUCT_ORIGIN")
     connection_secrets: SecretStr = Field(validation_alias="VELPAY_CONNECTION_SECRETS")
     profile: str = Field(validation_alias="VELPAY_PROFILE")
+    channel_tariffs: str = Field(validation_alias="VELPAY_CHANNEL_TARIFFS")
     server_role: str = Field(validation_alias="VELPAY_SERVER_ROLE", min_length=1)
     config_dir: str = Field(validation_alias="VELPAY_CONFIG_DIR")
     payments_dir: str | None = Field(
@@ -130,16 +141,21 @@ class Settings(BaseSettings):
 
     @model_validator(mode="before")
     @classmethod
-    def _secrets_given_or_empty(cls, values: object) -> object:
-        """No ``VELPAY_CONNECTION_SECRETS`` at all is read as the empty
-        text: "not readable", the start goes on (DM-327, the module's
-        docstring)."""
-        names = {"velpay_connection_secrets", "connection_secrets"}
-        if isinstance(values, dict) and not any(
-            str(name).lower() in names for name in values
+    def _given_or_empty(cls, values: object) -> object:
+        """No ``VELPAY_CONNECTION_SECRETS`` (DM-327) or no
+        ``VELPAY_CHANNEL_TARIFFS`` (DM-330) at all is read as the empty
+        text: "not readable", the start goes on (the module's docstring)."""
+        if not isinstance(values, dict):
+            return values
+        given = {str(name).lower() for name in values}
+        found = dict(values)
+        for variable, name in (
+            ("VELPAY_CONNECTION_SECRETS", "connection_secrets"),
+            ("VELPAY_CHANNEL_TARIFFS", "channel_tariffs"),
         ):
-            return {**values, "VELPAY_CONNECTION_SECRETS": ""}
-        return values
+            if variable.lower() not in given and name not in given:
+                found[variable] = ""
+        return found
 
     @field_validator("profile")
     @classmethod

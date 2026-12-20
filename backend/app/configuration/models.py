@@ -10,19 +10,27 @@ a connection and a profile are data, the files of the package ``velpay-config``
   unhealthy and tried again; ``attempt`` -- how long an attempt to pay lives
   at the agent and how many new ones it takes a minute; no secret is in it
   (TZ 3.7);
-* ``profiles/<label>.yaml`` -- the money rules of one jurisdiction: its
-  ``currency`` and its ``channels``. A channel is a method of payment, not an
+* ``profiles/<label>.yaml`` -- one jurisdiction: its ``currency`` and its
+  ``channels`` (``PackageProfile``). A channel is a method of payment, not an
   agent (contract 4.7): an opaque ``id``, a ``kind`` of a closed list, its
   ``direction``, the ``connection`` and the agent's ``method`` it goes
-  through, its ``limits`` and its ``fee`` (contract 4.8).
+  through (``PackageChannel``). Its numbers -- the fee and the limits -- are
+  not the package's: they are the instance's passport's, the parameter
+  ``VELPAY_CHANNEL_TARIFFS`` by channel ``id`` (the owner, 2026-12-20;
+  DM-330, ``app.channel_tariffs``). A package that still carries ``limits``
+  or ``fee`` is of a wrong form: one source of a tariff, never two (TZ 3.6).
 
-Every field is required and no money rule has a default (par0 3, TZ 6.3,
-6.6): a zero fee is written ``percent: "0"``, ``fixed: 0``; no maximum is
-written ``max: null``. ``limits`` bound the amount charged -- the invoice's
-amount with its fee, what the agent sees (TZ 6.6); the limits of the
-contract's ``GET /v1/profile``, by the invoice's amount, are computed from
-them. The models are strict: ``1.5`` is not the string ``"1.5"`` and ``true``
-is not ``1``. An unknown field is refused.
+The models of the start (``Channel``, ``Profile``) are a channel of the
+package with its tariff, built by ``app.configuration.loader.resolve`` for
+each channel whose tariff is of the form: what the price, the page and
+``GET /v1/profile`` read. No money rule has a default (par0 3, TZ 6.3,
+6.6): a zero fee is ``percent "0"``, ``fixed 0``; no maximum is ``max
+None``. ``limits`` bound the amount charged -- the invoice's amount with its
+fee, what the agent sees (TZ 6.6); the limits of the contract's ``GET
+/v1/profile``, by the invoice's amount, are computed from them. ``payer`` is
+``person`` -- a rule of the code, the owner's decision (TZ 6.4), not data
+of an instance. The models are strict: ``1.5`` is not the string ``"1.5"``
+and ``true`` is not ``1``. An unknown field is refused.
 """
 
 from typing import Annotated, Literal, Self
@@ -112,7 +120,7 @@ class Connections(_Closed):
 
 class Limits(_Closed):
     """The amounts charged a channel takes, in minor units of the profile's
-    currency (TZ 6.6)."""
+    currency (TZ 6.6): of the start, from the channel's tariff."""
 
     min: int = Field(ge=1)
     max: int | None = Field(ge=1, description="null: no maximum")
@@ -126,46 +134,64 @@ class Limits(_Closed):
 
 class Fee(_Closed):
     """The fee of a channel (contract 4.8): amount x percent / 100 + fixed,
-    rounded up to a minor unit."""
+    rounded up to a minor unit; of the start, from the channel's tariff."""
 
     percent: Annotated[str, StringConstraints(pattern=PERCENT_PATTERN)]
     fixed: int = Field(ge=0, description="minor units of the profile's currency")
     payer: Literal["person"]
 
 
-class Channel(_Closed):
-    """A method of payment of a profile (contract 4.7)."""
+class PackageChannel(_Closed):
+    """A method of payment of a profile of the package (contract 4.7): its
+    structure; its numbers are the passport's (DM-330)."""
 
     id: Ident = Field(description="opaque and stable; no word of an agent")
     kind: Kind
     direction: Literal["topup"]
     connection: Ident = Field(description="a key of connections")
     method: Ident = Field(description="a method the connection's agent declares")
+
+
+class Channel(PackageChannel):
+    """A channel of the start: the package's with its tariff (DM-330)."""
+
     limits: Limits
     fee: Fee
 
 
-class Profile(_Closed):
+def _money(currency: str) -> str:
+    if not is_money(currency):
+        raise ValueError(f"{currency} is no money currency of ISO 4217")
+    return currency
+
+
+def _unique[T: PackageChannel](channels: list[T]) -> list[T]:
+    ids = [channel.id for channel in channels]
+    twice = sorted({i for i in ids if ids.count(i) > 1})
+    if twice:
+        raise ValueError(f"a channel id twice: {twice}")
+    return channels
+
+
+class PackageProfile(_Closed):
     """``profiles/<label>.yaml``: the label is the file's name."""
+
+    currency: Annotated[str, StringConstraints(pattern=CURRENCY_PATTERN)]
+    channels: list[PackageChannel]
+
+    _money = field_validator("currency")(staticmethod(_money))
+    _unique = field_validator("channels")(staticmethod(_unique))
+
+
+class Profile(_Closed):
+    """The profile of the start: the channels whose tariff is of the form,
+    in the package's order (DM-330)."""
 
     currency: Annotated[str, StringConstraints(pattern=CURRENCY_PATTERN)]
     channels: list[Channel]
 
-    @field_validator("currency")
-    @classmethod
-    def _money(cls, currency: str) -> str:
-        if not is_money(currency):
-            raise ValueError(f"{currency} is no money currency of ISO 4217")
-        return currency
-
-    @field_validator("channels")
-    @classmethod
-    def _unique(cls, channels: list[Channel]) -> list[Channel]:
-        ids = [channel.id for channel in channels]
-        twice = sorted({i for i in ids if ids.count(i) > 1})
-        if twice:
-            raise ValueError(f"a channel id twice: {twice}")
-        return channels
+    _money = field_validator("currency")(staticmethod(_money))
+    _unique = field_validator("channels")(staticmethod(_unique))
 
 
 class PackageManifest(_Closed):

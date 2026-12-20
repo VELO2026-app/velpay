@@ -22,7 +22,13 @@ from starlette.types import ASGIApp
 from app.brand import NEUTRAL
 from app.main import create_app
 from app.page_view import policy
-from tests.conftest import BRAND_SET, TEST_ENV, client_for, make_settings
+from tests.conftest import (
+    BRAND_SET,
+    TEST_ENV,
+    client_for,
+    make_settings,
+    package_tariffs,
+)
 from tests.fakes import AGENTS, connection, profile, write_set
 from tests.test_invoice_page import CHANNELS, NOW, SECRETS, make_app, token
 
@@ -57,6 +63,7 @@ def brand_app(root: Path, url: str, payments: str | None) -> ASGIApp:
     values = {
         **TEST_ENV,
         "VELPAY_CONFIG_DIR": str(root),
+        "VELPAY_CHANNEL_TARIFFS": package_tariffs(root),
         "VELPAY_CONNECTION_SECRETS": SECRETS,
     }
     del values["VELPAY_PAYMENTS_DIR"]

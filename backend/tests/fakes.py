@@ -11,11 +11,13 @@ gate, 10). Its adapter is a strict fake driven by a ``Script`` per connection
 """
 
 import asyncio
+import json
 import time
 import uuid
 from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from decimal import Decimal
 from pathlib import Path
 
 import yaml
@@ -35,6 +37,7 @@ from app.agents.interface import (
     Verified,
 )
 from app.agents.registry import Known
+from app.iso4217 import minor_units
 
 ANY = object()
 """An expectation that takes any input."""
@@ -208,21 +211,84 @@ def profile(*channels: dict[str, object], currency: str = "EUR") -> dict[str, ob
     return {"currency": currency, "channels": list(channels)}
 
 
+TARIFFS_FILE = ".tariffs.json"
+"""Where ``write_set`` keeps the tariffs of the channels it wrote: a name the
+package never reads (an entry starting with ``.``), read back by
+``tariffs_of`` and by ``tests.conftest.make_settings`` (DM-330)."""
+
+
+def _major(amount: int, currency: str) -> str:
+    """Minor units -> the major units of the parameter, every decimal of the
+    currency written (``750`` EUR -> ``"7.50"``)."""
+    digits = minor_units(currency)
+    assert digits is not None
+    return format(Decimal(amount).scaleb(-digits), f".{digits}f")
+
+
+def tariff_row(channel: dict[str, object], currency: str) -> dict[str, str]:
+    """The row of ``VELPAY_CHANNEL_TARIFFS`` of a channel of the tests'
+    form: its ``fee`` and ``limits`` in minor units, as the package carried
+    them before DM-330, written as the passport writes them."""
+    fee = channel["fee"]
+    limits = channel["limits"]
+    assert isinstance(fee, dict) and isinstance(limits, dict)
+    most = limits["max"]
+    return {
+        "percent": str(fee["percent"]),
+        "fixed": _major(int(fee["fixed"]), currency),
+        "min": _major(int(limits["min"]), currency),
+        "max": "" if most is None else _major(int(most), currency),
+    }
+
+
 def write_set(
     root: Path,
     connections: dict[str, object] | None = None,
     profiles: dict[str, object] | None = None,
 ) -> Path:
     """A package in ``root``: the manifest, ``connections`` (none by default)
-    and ``profiles`` by label (``p1`` with no channel by default)."""
+    and ``profiles`` by label (``p1`` with no channel by default).
+
+    Changed by DM-330: a channel of the tests carries its ``fee`` and
+    ``limits`` (``channel()``); the package gets the channel without them --
+    its structure -- and the tariffs of every channel of every profile go to
+    ``TARIFFS_FILE``, the rows of ``VELPAY_CHANNEL_TARIFFS``. A channel of
+    the tests without ``fee`` or ``limits`` gets no row: a channel with no
+    tariff."""
     root.mkdir(parents=True, exist_ok=True)
     (root / "primer-package.yaml").write_text(MANIFEST, encoding="utf-8")
     (root / "connections.yaml").write_text(
         yaml.safe_dump({"connections": connections or {}}), encoding="utf-8"
     )
     (root / "profiles").mkdir(exist_ok=True)
+    rows: dict[str, dict[str, str]] = {}
     for label, document in (profiles or {"p1": profile()}).items():
+        written = document
+        if isinstance(document, dict) and isinstance(document.get("channels"), list):
+            currency = str(document.get("currency"))
+            structure: list[object] = []
+            for each in document["channels"]:
+                tariffed = isinstance(each, dict) and {"id", "fee", "limits"} <= set(
+                    each
+                )
+                if tariffed and isinstance(each, dict):
+                    rows[str(each["id"])] = tariff_row(each, currency)
+                structure.append(
+                    {k: v for k, v in each.items() if k not in ("fee", "limits")}
+                    if isinstance(each, dict)
+                    else each
+                )
+            written = {**document, "channels": structure}
         (root / "profiles" / f"{label}.yaml").write_text(
-            yaml.safe_dump(document), encoding="utf-8"
+            yaml.safe_dump(written), encoding="utf-8"
         )
+    (root / TARIFFS_FILE).write_text(json.dumps(rows), encoding="utf-8")
     return root
+
+
+def tariffs_of(root: Path) -> dict[str, object]:
+    """The rows ``write_set`` wrote for the package in ``root``."""
+    found: dict[str, object] = json.loads(
+        (root / TARIFFS_FILE).read_text(encoding="utf-8")
+    )
+    return found

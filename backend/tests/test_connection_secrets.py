@@ -38,8 +38,8 @@ from app.ledger import open_ask, transition
 from app.main import create_app
 from app.reconcile import Reconciler
 from primer_report import JsonFormatter
-from tests.conftest import MARKER, TEST_ENV, client_for, make_settings
-from tests.fakes import AGENTS, channel, connection, profile, write_set
+from tests.conftest import MARKER, TEST_ENV, client_for, make_settings, package_tariffs
+from tests.fakes import AGENTS, channel, connection, profile, tariffs_of, write_set
 from tests.test_reconcile import due
 from tests.test_settle import make
 
@@ -113,7 +113,13 @@ def app_of(
 ) -> Iterator[TestClient]:
     """The app over a package of ``c1``, enabled and named by the profile."""
     write_set(root, {"c1": connection()}, {"p1": profile(channel())})
-    settings = make_settings({**values, "VELPAY_CONFIG_DIR": str(root)})
+    settings = make_settings(
+        {
+            **values,
+            "VELPAY_CONFIG_DIR": str(root),
+            "VELPAY_CHANNEL_TARIFFS": package_tariffs(root),
+        }
+    )
     yield from client_for(create_app(settings, url, AGENTS))
 
 
@@ -225,6 +231,7 @@ def test_a_key_of_a_wrong_form_takes_down_its_connection_alone(
         {
             **TEST_ENV,
             "VELPAY_CONFIG_DIR": str(tmp_path),
+            "VELPAY_CHANNEL_TARIFFS": package_tariffs(tmp_path),
             "VELPAY_CONNECTION_SECRETS": json.dumps(given),
         }
     )
@@ -288,7 +295,7 @@ class World:
             },
         )
         self.active: ActiveProfile = resolve(
-            read_set(root, AGENTS), "p1", given, AGENTS
+            read_set(root, AGENTS), "p1", given, AGENTS, tariffs=tariffs_of(root)
         )
         self.client = httpx.AsyncClient()
         self.connections = Connections(

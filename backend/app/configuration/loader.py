@@ -41,9 +41,19 @@ found is ``ActiveProfile.secrets``, ``app.connection_secrets``):
   ``app.reconcile``); of a wrong form, it is ``malformed`` too;
 * an entry of a connection not in the package is ``extra``: never read.
 
-Its fingerprint is the sha256 of the canonical JSON of the profile with the
-connections it names, the label with it: comments, the order of keys and the
-other profiles do not change it.
+The channels of the profile are priced by ``VELPAY_CHANNEL_TARIFFS`` (DM-330,
+``app.channel_tariffs``), channel by channel: a channel whose tariff is of
+the form is in ``ActiveProfile.profile`` with its fee and limits; one with
+no tariff on an enabled connection is ``missing``, one with a tariff of
+another form ``malformed`` -- neither is offered, every other channel is; a
+tariff of a channel the profile does not have is ``extra``, never read. The
+connections the profile names are those of every channel of the package,
+priced or not: a key of such a connection is never extra (DM-327).
+
+Its fingerprint is the sha256 of the canonical JSON of the profile of the
+start -- its channels with their tariffs -- with the connections it names,
+the label with it: comments, the order of keys and the other profiles do not
+change it; a tariff changed does.
 
 Every problem found is reported at once; none carries a secret's value.
 """
@@ -59,8 +69,16 @@ from pydantic import BaseModel, ValidationError
 
 from app.agents.interface import Connection as AdapterConnection
 from app.agents.registry import Known
+from app.channel_tariffs import TariffsState, priced
 from app.config import PROFILE_LABEL
-from app.configuration.models import Connection, Connections, PackageManifest, Profile
+from app.configuration.models import (
+    Channel,
+    Connection,
+    Connections,
+    PackageManifest,
+    PackageProfile,
+    Profile,
+)
 from app.connection_secrets import SecretsState
 
 MANIFEST = "primer-package.yaml"
@@ -82,7 +100,7 @@ class ConfigSet:
     """A checked package: connections by identifier, profiles by label."""
 
     connections: Mapping[str, Connection]
-    profiles: Mapping[str, Profile]
+    profiles: Mapping[str, PackageProfile]
 
 
 @dataclass(frozen=True)
@@ -91,6 +109,8 @@ class ActiveProfile:
 
     label: str
     profile: Profile
+    """The profile of the start: the channels whose tariff is of the form,
+    priced (DM-330)."""
     connections: Mapping[str, Connection]
     """Every connection a channel of the profile names, enabled or not."""
     adapters: dict[str, AdapterConnection]
@@ -106,6 +126,8 @@ class ActiveProfile:
     fingerprint: str
     secrets: SecretsState
     """What was found in ``VELPAY_CONNECTION_SECRETS`` (DM-327)."""
+    tariffs: TariffsState
+    """What was found in ``VELPAY_CHANNEL_TARIFFS`` (DM-330)."""
 
     def connection(self, ident: str) -> Connection:
         """The settings of a connection of the profile or a finishing one."""
@@ -201,12 +223,12 @@ def _entries(directory: Path, problems: list[str]) -> None:
         problems.append(f"{name}: not a file of the package")
 
 
-def _profiles(directory: Path, problems: list[str]) -> dict[str, Profile]:
+def _profiles(directory: Path, problems: list[str]) -> dict[str, PackageProfile]:
     folder = directory / PROFILES
     if not folder.is_dir():
         problems.append(f"{PROFILES}/: no such directory")
         return {}
-    found: dict[str, Profile] = {}
+    found: dict[str, PackageProfile] = {}
     files = sorted(folder.iterdir())
     if not files:
         problems.append(f"{PROFILES}/: no profile")
@@ -223,7 +245,7 @@ def _profiles(directory: Path, problems: list[str]) -> dict[str, Profile]:
         data = _load(entry, where, problems)
         if data is None:
             continue
-        profile = _validated(Profile, data, where, problems)
+        profile = _validated(PackageProfile, data, where, problems)
         if profile is not None:
             found[label] = profile
     return found
@@ -250,7 +272,7 @@ def _agent_problems(
 
 def _channel_problems(
     label: str,
-    profile: Profile,
+    profile: PackageProfile,
     connections: Mapping[str, Connection],
     agents: Mapping[str, Known],
 ) -> list[str]:
@@ -357,17 +379,22 @@ def resolve(
     secrets: Mapping[str, object],
     agents: Mapping[str, Known],
     *,
+    tariffs: Mapping[str, object],
     unreadable: bool = False,
+    tariffs_unreadable: bool = False,
 ) -> ActiveProfile:
     """The profile of ``label`` with the connections it names; ``secrets`` is
     ``VELPAY_CONNECTION_SECRETS`` read (``app.connection_secrets.read``),
-    ``unreadable`` -- it was not JSON of an object, and no entry came. A
+    ``unreadable`` -- it was not JSON of an object, and no entry came;
+    ``tariffs`` is ``VELPAY_CHANNEL_TARIFFS`` read
+    (``app.channel_tariffs.read``), ``tariffs_unreadable`` the same. A
     profile not in the set is ``ConfigError``; whatever the entries are, the
-    start goes on, what was found in ``ActiveProfile.secrets``."""
-    profile = config.profiles.get(label)
-    if profile is None:
+    start goes on, what was found in ``ActiveProfile.secrets`` and
+    ``ActiveProfile.tariffs``."""
+    package_profile = config.profiles.get(label)
+    if package_profile is None:
         raise ConfigError([f"VELPAY_PROFILE: no profile {label!r} in the package"])
-    named = {channel.connection for channel in profile.channels}
+    named = {channel.connection for channel in package_profile.channels}
     connections = {ident: config.connections[ident] for ident in sorted(named)}
     state = SecretsState(unreadable=unreadable)
     adapters: dict[str, AdapterConnection] = {}
@@ -391,6 +418,22 @@ def resolve(
         if not offered:
             finishing[ident] = connection
     state.extra.update(ident for ident in secrets if ident not in config.connections)
+    found = TariffsState(unreadable=tariffs_unreadable)
+    channels: list[Channel] = []
+    for channel in package_profile.channels:
+        if channel.id not in tariffs:
+            if connections[channel.connection].enabled:
+                found.missing.add(channel.id)
+            continue
+        tariff = priced(tariffs[channel.id], package_profile.currency)
+        if isinstance(tariff, list):
+            found.malformed[channel.id] = tariff
+            continue
+        fee, limits = tariff
+        channels.append(Channel(**dict(channel), limits=limits, fee=fee))
+    ids = {channel.id for channel in package_profile.channels}
+    found.extra.update(ident for ident in tariffs if ident not in ids)
+    profile = Profile(currency=package_profile.currency, channels=channels)
     return ActiveProfile(
         label=label,
         profile=profile,
@@ -400,6 +443,7 @@ def resolve(
         package=frozenset(config.connections),
         fingerprint=fingerprint(label, profile, connections),
         secrets=state,
+        tariffs=found,
     )
 
 
@@ -409,8 +453,18 @@ def load(
     secrets: Mapping[str, object],
     agents: Mapping[str, Known],
     *,
+    tariffs: Mapping[str, object],
     unreadable: bool = False,
+    tariffs_unreadable: bool = False,
 ) -> ActiveProfile:
     """The start's whole reading: the set's form, then the instance's part."""
     config = read_set(directory, agents)
-    return resolve(config, label, secrets, agents, unreadable=unreadable)
+    return resolve(
+        config,
+        label,
+        secrets,
+        agents,
+        tariffs=tariffs,
+        unreadable=unreadable,
+        tariffs_unreadable=tariffs_unreadable,
+    )

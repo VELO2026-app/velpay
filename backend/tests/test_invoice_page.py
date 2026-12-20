@@ -26,7 +26,14 @@ from app.database import make_engine
 from app.invoices import accept, check
 from app.ledger import append_fact, transition
 from app.main import create_app
-from tests.conftest import MARKER, TEST_ENV, client_for, make_settings, query_scalar
+from tests.conftest import (
+    MARKER,
+    TEST_ENV,
+    client_for,
+    make_settings,
+    package_tariffs,
+    query_scalar,
+)
 from tests.fakes import AGENTS, channel, connection, profile, write_set
 from tests.money import PROFILE_DATA
 
@@ -98,6 +105,7 @@ def make_app(
         {
             **TEST_ENV,
             "VELPAY_CONFIG_DIR": str(root),
+            "VELPAY_CHANNEL_TARIFFS": package_tariffs(root),
             "VELPAY_CONNECTION_SECRETS": SECRETS,
             "VELPAY_SERVER_ROLE": role,
         }

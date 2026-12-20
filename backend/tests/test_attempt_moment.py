@@ -24,7 +24,7 @@ from sqlalchemy import text
 
 from app.database import make_engine
 from app.main import create_app
-from tests.conftest import TEST_ENV, client_for, make_settings
+from tests.conftest import TEST_ENV, client_for, make_settings, package_tariffs
 from tests.fakes import AGENTS, connection, profile, script, write_set
 from tests.test_invoice_page import CHANNELS, SECRETS, token
 from tests.test_payment_page import ACTION, pay
@@ -64,6 +64,7 @@ def client(tmp_path: Path, migrated_db: str, clock: Ticking) -> Iterator[TestCli
         {
             **TEST_ENV,
             "VELPAY_CONFIG_DIR": str(root),
+            "VELPAY_CHANNEL_TARIFFS": package_tariffs(root),
             "VELPAY_CONNECTION_SECRETS": SECRETS,
         }
     )

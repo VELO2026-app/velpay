@@ -35,6 +35,7 @@ from tests.conftest import (
     alembic_config,
     client_for,
     make_settings,
+    package_tariffs,
     query_scalar,
 )
 from tests.fakes import (
@@ -46,6 +47,7 @@ from tests.fakes import (
     channel,
     connection,
     profile,
+    tariffs_of,
     write_set,
 )
 from tests.test_config_start import ADAPTER, _package
@@ -109,7 +111,9 @@ def active_of(
     known = agents or AGENTS
     write_set(root, connections, {"p1": profile(*channels)})
     secrets = {ident: {"key": f"{MARKER}-{ident}"} for ident in connections}
-    return resolve(read_set(root, known), "p1", secrets, known)
+    return resolve(
+        read_set(root, known), "p1", secrets, known, tariffs=tariffs_of(root)
+    )
 
 
 # -- the body --------------------------------------------------------------------
@@ -366,6 +370,7 @@ def app_on(
         {
             **TEST_ENV,
             "VELPAY_CONFIG_DIR": str(root),
+            "VELPAY_CHANNEL_TARIFFS": package_tariffs(root),
             "VELPAY_CONNECTION_SECRETS": json.dumps(secrets),
         }
     )

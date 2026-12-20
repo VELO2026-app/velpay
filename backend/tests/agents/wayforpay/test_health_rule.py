@@ -42,7 +42,7 @@ from tests.agents.wayforpay.test_adapter import (
     raw,
     request,
 )
-from tests.fakes import write_set
+from tests.fakes import tariffs_of, write_set
 
 FAILURES = 3
 RETRY_S = 30.0
@@ -163,7 +163,11 @@ def build(tmp_path: Path) -> tuple[World, httpx.AsyncClient]:
         },
     )
     active = resolve(
-        read_set(root, known), "p1", {"c1": {"merchantSecretKey": KEY}}, known
+        read_set(root, known),
+        "p1",
+        {"c1": {"merchantSecretKey": KEY}},
+        known,
+        tariffs=tariffs_of(root),
     )
     agent = Agent()
     client = httpx.AsyncClient(transport=httpx.MockTransport(agent))

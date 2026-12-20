@@ -117,8 +117,6 @@ def _channel(**changed: object) -> dict[str, object]:
         "direction": "topup",
         "connection": "planted-none",
         "method": "planted",
-        "limits": {"min": 100, "max": None},
-        "fee": {"percent": "0", "fixed": 0, "payer": "person"},
     }
     channel.update(changed)
     return {key: value for key, value in channel.items() if value is not None}
@@ -196,8 +194,6 @@ def _contract(root: Path) -> None:
     (root / MANIFEST).write_text('schema: 1\ncontract: "2.0"\n', encoding="utf-8")
 
 
-FEE = {"percent": "0", "fixed": 0, "payer": "person"}
-
 # defect -> (how to plant it, a text its problem must hold)
 DEFECTS: dict[str, tuple[Callable[[Path], None], str]] = {
     "a key twice": (
@@ -225,37 +221,19 @@ DEFECTS: dict[str, tuple[Callable[[Path], None], str]] = {
         _write(PLANTED, _profile(currency="ABC")),
         "ABC is no money currency of ISO 4217",
     ),
-    "min above max": (
-        _write(PLANTED, _profile(_channel(limits={"min": 10, "max": 5}))),
-        "max is less than min",
+    # DM-330: the numbers of a channel are the passport's
+    # (VELPAY_CHANNEL_TARIFFS); a package that still carries them is of a
+    # wrong form -- one source of a tariff, never two (TZ 3.6).
+    "limits in the package": (
+        _write(PLANTED, _profile(_channel(limits={"min": 100, "max": None}))),
+        "channels.0.limits: Extra inputs are not permitted",
     ),
-    "a maximum left out": (
-        _write(PLANTED, _profile(_channel(limits={"min": 10}))),
-        "channels.0.limits.max: Field required",
-    ),
-    "a fee left out": (
-        _write(PLANTED, _profile(_channel(fee=None))),
-        "channels.0.fee: Field required",
-    ),
-    "a percent of 100": (
-        _write(PLANTED, _profile(_channel(fee={**FEE, "percent": "100"}))),
-        "channels.0.fee.percent",
-    ),
-    "a percent as a number": (
-        _write(PLANTED, _profile(_channel(fee={**FEE, "percent": 1.5}))),
-        "channels.0.fee.percent",
-    ),
-    "a fixed fee not whole": (
-        _write(PLANTED, _profile(_channel(fee={**FEE, "fixed": 1.5}))),
-        "channels.0.fee.fixed",
-    ),
-    "a negative fixed fee": (
-        _write(PLANTED, _profile(_channel(fee={**FEE, "fixed": -1}))),
-        "channels.0.fee.fixed",
-    ),
-    "a payer other than person": (
-        _write(PLANTED, _profile(_channel(fee={**FEE, "payer": "instance"}))),
-        "channels.0.fee.payer",
+    "a fee in the package": (
+        _write(
+            PLANTED,
+            _profile(_channel(fee={"percent": "0", "fixed": 0, "payer": "person"})),
+        ),
+        "channels.0.fee: Extra inputs are not permitted",
     ),
     "a direction other than topup": (
         _write(PLANTED, _profile(_channel(direction="withdraw"))),

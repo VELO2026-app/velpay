@@ -11,7 +11,13 @@ from fastapi.testclient import TestClient
 import app.main as main
 from app.main import create_app
 from tests.agents.wayforpay.test_adapter import KEY, callback, params, raw
-from tests.conftest import TEST_ENV, client_for, make_settings, query_scalar
+from tests.conftest import (
+    TEST_ENV,
+    client_for,
+    make_settings,
+    package_tariffs,
+    query_scalar,
+)
 from tests.fakes import write_set
 from tests.test_invoice_page import NOW, token
 
@@ -65,6 +71,7 @@ def client(
         {
             **TEST_ENV,
             "VELPAY_CONFIG_DIR": str(root),
+            "VELPAY_CHANNEL_TARIFFS": package_tariffs(root),
             "VELPAY_CONNECTION_SECRETS": json.dumps({"c1": {"merchantSecretKey": KEY}}),
         }
     )

@@ -54,8 +54,8 @@ from tests.agents.wayforpay.test_adapter import (
     params,
     raw,
 )
-from tests.conftest import TEST_ENV, make_settings
-from tests.fakes import write_set
+from tests.conftest import TEST_ENV, make_settings, package_tariffs
+from tests.fakes import tariffs_of, write_set
 
 FAILURES = 3
 """The connection's ``health.failures``."""
@@ -116,7 +116,13 @@ class World:
 
     def __init__(self, root: Path) -> None:
         known = discover()
-        active = resolve(read_set(package(root), known), "p1", SECRETS, known)
+        active = resolve(
+            read_set(package(root), known),
+            "p1",
+            SECRETS,
+            known,
+            tariffs=tariffs_of(package(root)),
+        )
         self.answer = httpx.Response(500)
         self.client = httpx.AsyncClient(
             transport=httpx.MockTransport(lambda _: self.answer)
@@ -338,6 +344,7 @@ def app(
         {
             **TEST_ENV,
             "VELPAY_CONFIG_DIR": str(package(tmp_path / "set")),
+            "VELPAY_CHANNEL_TARIFFS": package_tariffs(package(tmp_path / "set")),
             "VELPAY_CONNECTION_SECRETS": json.dumps(SECRETS),
         }
     )

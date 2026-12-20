@@ -35,7 +35,10 @@ each key lives only in the adapter of its connection. What was found --
 not readable, keys extra, missing or of a wrong form -- is a line ``error``
 each at every start and ``/health.details.secrets``, names alone; never a
 check: a key in the wrong passport is a fault of security, not of payment,
-and must not make ``/ready`` red nor fail a deploy.
+and must not make ``/ready`` red nor fail a deploy. The tariffs of the
+channels (DM-330, ``app.channel_tariffs``) the same way: a channel with no
+tariff, or one of a wrong form, is not offered; each is a line ``error`` at
+every start and ``/health.details.tariffs``, identifiers alone.
 
 The page itself (``app.page_view``, DM-261) is served from the root, its
 Brand read before the factory returns by the same reading as ``python -m
@@ -66,6 +69,7 @@ from app.agents.registry import Known, discover
 from app.body_limit import BodyLimit, CloseOutside
 from app.brand import NEUTRAL_BRAND, Brand
 from app.brand import read as read_brand
+from app.channel_tariffs import read as read_tariffs
 from app.config import MAX_BODY_BYTES, Settings
 from app.configuration.loader import ActiveProfile, ConfigError, load
 from app.connection_secrets import read as read_secrets
@@ -121,13 +125,16 @@ def take_profile(settings: Settings, agents: Mapping[str, Known]) -> ActiveProfi
     found in the secrets of the connections is logged, each an ``error``
     (DM-327)."""
     given = read_secrets(settings.connection_secrets.get_secret_value())
+    tariffs = read_tariffs(settings.channel_tariffs)
     try:
         active = load(
             Path(settings.config_dir),
             settings.profile,
             given.entries,
             agents,
+            tariffs=tariffs.entries,
             unreadable=given.unreadable,
+            tariffs_unreadable=tariffs.unreadable,
         )
     except ConfigError as refused:
         logger.error(
@@ -137,6 +144,7 @@ def take_profile(settings: Settings, agents: Mapping[str, Known]) -> ActiveProfi
         )
         raise
     active.secrets.log()
+    active.tariffs.log()
     return active
 
 
@@ -292,6 +300,7 @@ def create_app(
             "brand": taken,
             "connections": connections.details(),
             "secrets": active.secrets.details(),
+            "tariffs": active.tariffs.details(),
             "max_body_bytes": MAX_BODY_BYTES,
         },
     )

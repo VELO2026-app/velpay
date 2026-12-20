@@ -84,6 +84,10 @@ def test_health_has_the_eleven_fields_of_protocol_9_1(
     the secrets of the connections; the tests' ``conn-1`` is of no
     connection of their package (it has none): an extra key, named, never
     its value.
+
+    Changed by DM-330: ``details`` carries ``tariffs`` -- what was found in
+    the tariffs of the channels; the tests' profile has no channel and the
+    tariffs are ``{}``: nothing to say.
     """
     client: TestClient = request.getfixturevalue(state)
     response = client.get("/health")
@@ -99,6 +103,12 @@ def test_health_has_the_eleven_fields_of_protocol_9_1(
         "secrets": {
             "unreadable": False,
             "extra": ["conn-1"],
+            "missing": [],
+            "malformed": [],
+        },
+        "tariffs": {
+            "unreadable": False,
+            "extra": [],
             "missing": [],
             "malformed": [],
         },

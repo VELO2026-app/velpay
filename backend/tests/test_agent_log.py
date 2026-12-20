@@ -47,7 +47,15 @@ from app.agents.interface import (
 from app.configuration.loader import read_set, resolve
 from primer_report import JsonFormatter
 from tests.conftest import MARKER, TEST_ENV, client_for
-from tests.fakes import AGENTS, channel, connection, profile, script, write_set
+from tests.fakes import (
+    AGENTS,
+    channel,
+    connection,
+    profile,
+    script,
+    tariffs_of,
+    write_set,
+)
 from tests.test_boundary import QR_ON_C2, SECRETS
 from tests.test_callback import attempt, verified
 from tests.test_invoice_page import CHANNELS, make_app
@@ -84,7 +92,9 @@ class Log:
             {"c1": connection(failures=3), "c2": connection(enabled=False)},
             {"p1": profile(channel(), QR_ON_C2)},
         )
-        active = resolve(read_set(root, AGENTS), "p1", SECRETS, AGENTS)
+        active = resolve(
+            read_set(root, AGENTS), "p1", SECRETS, AGENTS, tariffs=tariffs_of(root)
+        )
         self.client = httpx.AsyncClient(
             transport=httpx.MockTransport(lambda _: httpx.Response(200, content=ANSWER))
         )

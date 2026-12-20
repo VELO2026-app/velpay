@@ -30,6 +30,7 @@ from tests.conftest import (
     TEST_ENV,
     client_for,
     make_settings,
+    package_tariffs,
 )
 from tests.fakes import AGENTS, channel, connection, profile, write_set
 
@@ -72,6 +73,7 @@ def test_the_app_takes_the_agents_it_is_given(tmp_path: Path, test_url: str) -> 
         {
             **TEST_ENV,
             "VELPAY_CONFIG_DIR": str(tmp_path),
+            "VELPAY_CHANNEL_TARIFFS": package_tariffs(tmp_path),
             "VELPAY_CONNECTION_SECRETS": secrets,
         }
     )
@@ -102,6 +104,7 @@ def test_a_missing_secret_takes_down_its_connection_alone(
         {
             **TEST_ENV,
             "VELPAY_CONFIG_DIR": str(tmp_path),
+            "VELPAY_CHANNEL_TARIFFS": package_tariffs(tmp_path),
             "VELPAY_CONNECTION_SECRETS": secrets,
         }
     )
@@ -252,13 +255,15 @@ def test_the_command_passes_the_tests_package_with_no_environment() -> None:
 def test_the_command_refuses_a_wrong_package_with_every_problem(
     tmp_path: Path,
 ) -> None:
-    write_set(tmp_path, profiles={"p1": profile(channel(limits={"min": 5, "max": 1}))})
+    # Changed by DM-330: the second problem is a kind off the list -- the
+    # limits are no field of the package's channel any more.
+    write_set(tmp_path, profiles={"p1": profile(channel(kind="cash"))})
     (tmp_path / "stray").write_text("", encoding="utf-8")
     done = _run_validate(tmp_path)
     assert done.returncode == 1
     lines = done.stderr.splitlines()
     assert "velpay-config: stray: not a file of the package" in lines
-    assert any("channels.0.limits" in line for line in lines)
+    assert any("channels.0.kind" in line for line in lines)
     assert done.stdout == ""
 
 

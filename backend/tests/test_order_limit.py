@@ -33,7 +33,7 @@ from starlette.types import ASGIApp
 from app.database import make_engine
 from app.ledger import create_payment, orders_of
 from app.main import create_app
-from tests.conftest import MARKER, TEST_ENV, client_for, make_settings
+from tests.conftest import MARKER, TEST_ENV, client_for, make_settings, package_tariffs
 from tests.fakes import AGENTS, connection, profile, script, write_set
 from tests.test_attempt_reuse import ACTION, DOWN, Clock, counts
 from tests.test_invoice_page import CARD, NOW, token
@@ -56,6 +56,7 @@ def make(root: Path, url: str, clock: Clock) -> ASGIApp:
         {
             **TEST_ENV,
             "VELPAY_CONFIG_DIR": str(root),
+            "VELPAY_CHANNEL_TARIFFS": package_tariffs(root),
             "VELPAY_CONNECTION_SECRETS": json.dumps(secrets),
         }
     )

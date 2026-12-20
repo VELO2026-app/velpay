@@ -25,7 +25,15 @@ from app.ledger import create_invoice, create_payment, transition
 from app.models import THREE_YEARS_S
 from app.reconcile import AFTER_S, BATCH, STEP_S, Reconciler
 from tests.conftest import MARKER, execute, query_scalar
-from tests.fakes import AGENTS, channel, connection, profile, script, write_set
+from tests.fakes import (
+    AGENTS,
+    channel,
+    connection,
+    profile,
+    script,
+    tariffs_of,
+    write_set,
+)
 from tests.test_settle import AT, IAT, make, state
 
 PENDING_SINCE = AT + timedelta(seconds=1)
@@ -42,7 +50,9 @@ class World:
             {"p1": profile(channel(), channel(id="qr", kind="qr", connection="c2"))},
         )
         secrets = {"c1": {"key": f"{MARKER}-c1"}}
-        self.active = resolve(read_set(root, AGENTS), "p1", secrets, AGENTS)
+        self.active = resolve(
+            read_set(root, AGENTS), "p1", secrets, AGENTS, tariffs=tariffs_of(root)
+        )
         self.now = AT
         self.client = httpx.AsyncClient()
         self.connections = Connections(

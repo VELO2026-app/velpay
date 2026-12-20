@@ -26,7 +26,7 @@ from app.config import Settings
 from app.database import ALEMBIC_INI, at_head, make_engine
 from app.main import create_app
 from primer_report import Limits, PrimerReport, Seams
-from tests.fakes import SCRIPTS
+from tests.fakes import SCRIPTS, TARIFFS_FILE
 
 BACKEND = Path(__file__).resolve().parent.parent
 
@@ -188,6 +188,7 @@ TEST_ENV = {
     "VELPAY_PRODUCT_ORIGIN": "https://instance.test/",
     "VELPAY_CONNECTION_SECRETS": f'{{"conn-1": {{"secret": "{MARKER}-conn-1"}}}}',
     "VELPAY_PROFILE": "p1",
+    "VELPAY_CHANNEL_TARIFFS": "{}",
     "VELPAY_SERVER_ROLE": "test",
     "VELPAY_CONFIG_DIR": str(CONFIG_SET),
     "VELPAY_PAYMENTS_DIR": str(BRAND_SET),
@@ -196,8 +197,17 @@ TEST_ENV = {
 
 def make_settings(values: Mapping[str, str]) -> Settings:
     """``Settings`` of exactly ``values``: every field given, none from the
-    environment while ``values`` holds every one of them."""
+    environment while ``values`` holds every one of them. The tariffs of
+    the channels too (DM-330): a test that wants those ``write_set`` wrote
+    for its package says so -- ``package_tariffs(root)``; nothing is put in
+    its place here."""
     return Settings.model_validate(dict(values))
+
+
+def package_tariffs(root: Path) -> str:
+    """``VELPAY_CHANNEL_TARIFFS`` of the package ``write_set`` wrote in
+    ``root``: the rows of its channels, as the passport would give them."""
+    return (root / TARIFFS_FILE).read_text(encoding="utf-8")
 
 
 @pytest.fixture

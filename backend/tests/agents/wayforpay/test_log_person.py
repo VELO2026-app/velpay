@@ -28,7 +28,7 @@ from app.agents.interface import RawRequest, Verified
 from app.agents.registry import discover
 from app.configuration.loader import read_set, resolve
 from tests.agents.wayforpay.test_adapter import ACCOUNT, KEY, params, signed_by_hand
-from tests.fakes import write_set
+from tests.fakes import tariffs_of, write_set
 
 ORDER: Final = "f2762378-318a-4538-ac9d-22604c8c5013"
 PERSON: Final = {
@@ -142,7 +142,9 @@ class Log:
             },
         )
         secrets = {"c1": {"merchantSecretKey": KEY}}
-        active = resolve(read_set(root, agents), "p1", secrets, agents)
+        active = resolve(
+            read_set(root, agents), "p1", secrets, agents, tariffs=tariffs_of(root)
+        )
         self.client = httpx.AsyncClient(
             transport=httpx.MockTransport(
                 lambda _: httpx.Response(200, content=self.answer)

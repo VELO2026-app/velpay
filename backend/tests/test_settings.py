@@ -27,6 +27,7 @@ VARIABLES = {
     "VELPAY_PRODUCT_ORIGIN",
     "VELPAY_CONNECTION_SECRETS",
     "VELPAY_PROFILE",
+    "VELPAY_CHANNEL_TARIFFS",
     "VELPAY_SERVER_ROLE",
     "VELPAY_CONFIG_DIR",
     "VELPAY_PAYMENTS_DIR",
@@ -35,10 +36,11 @@ VARIABLES = {
 # The one variable that may not come (ci/check_config.py OPTIONAL).
 OPTIONAL = {"VELPAY_PAYMENTS_DIR"}
 REQUIRED = VARIABLES - OPTIONAL
-# The one variable no value of which stops the start (DM-327): absent, empty
-# or of a wrong form, the secrets of the connections are "not readable" --
-# judged by the start (app.connection_secrets), never refused here.
-NEVER_REFUSED = {"VELPAY_CONNECTION_SECRETS"}
+# The variables no value of which stops the start: absent, empty or of a
+# wrong form, the secrets of the connections (DM-327) and the tariffs of the
+# channels (DM-330) are "not readable" -- judged by the start
+# (app.connection_secrets, app.channel_tariffs), never refused here.
+NEVER_REFUSED = {"VELPAY_CONNECTION_SECRETS", "VELPAY_CHANNEL_TARIFFS"}
 
 # Garbage of a wrong form for every variable: read from the environment, each
 # one is refused.
@@ -51,6 +53,7 @@ GARBAGE = {
     "VELPAY_PRODUCT_ORIGIN": "garbage",
     "VELPAY_CONNECTION_SECRETS": "[not, json",
     "VELPAY_PROFILE": "GARBAGE!",
+    "VELPAY_CHANNEL_TARIFFS": "[not, json",
     "VELPAY_SERVER_ROLE": "",
     "VELPAY_CONFIG_DIR": "relative/garbage",
     "VELPAY_PAYMENTS_DIR": "relative/garbage",
@@ -143,6 +146,18 @@ def test_no_secrets_variable_is_the_empty_text() -> None:
     assert make_settings(values).connection_secrets.get_secret_value() == ""
     field = Settings.model_fields["connection_secrets"]
     assert field.is_required()
+
+
+@pytest.mark.usefixtures("no_env")
+def test_no_tariffs_variable_is_the_empty_text() -> None:
+    """DM-330: no ``VELPAY_CHANNEL_TARIFFS`` at all is not a refusal -- the
+    start reads it as the empty text, "not readable"; the pair: given, it is
+    taken as it is, and the field has no default."""
+    values = {k: v for k, v in TEST_ENV.items() if k != "VELPAY_CHANNEL_TARIFFS"}
+    assert make_settings(values).channel_tariffs == ""
+    given = {**TEST_ENV, "VELPAY_CHANNEL_TARIFFS": '{"card": "x"}'}
+    assert make_settings(given).channel_tariffs == '{"card": "x"}'
+    assert Settings.model_fields["channel_tariffs"].is_required()
 
 
 @pytest.mark.usefixtures("no_env")

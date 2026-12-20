@@ -16,13 +16,13 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-from app.configuration.models import Connections, Profile
+from app.configuration.models import Connections, PackageProfile
 
 SCHEMA_DIR = Path(__file__).resolve().parent / "schema"
 
 FILES: dict[str, tuple[type[BaseModel], str]] = {
     "connections.v1.json": (Connections, "connections.yaml of velpay-config"),
-    "profile.v1.json": (Profile, "profiles/<label>.yaml of velpay-config"),
+    "profile.v1.json": (PackageProfile, "profiles/<label>.yaml of velpay-config"),
 }
 
 

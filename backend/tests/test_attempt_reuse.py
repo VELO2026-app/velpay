@@ -28,7 +28,7 @@ from app.agents.interface import PageAction
 from app.database import make_engine
 from app.ledger import create_payment, transition
 from app.main import create_app
-from tests.conftest import MARKER, TEST_ENV, client_for, make_settings
+from tests.conftest import MARKER, TEST_ENV, client_for, make_settings, package_tariffs
 from tests.fakes import AGENTS, channel, connection, profile, script, write_set
 from tests.test_invoice_page import CARD, NOW, QR, token
 
@@ -74,6 +74,7 @@ def make(
         {
             **TEST_ENV,
             "VELPAY_CONFIG_DIR": str(root),
+            "VELPAY_CHANNEL_TARIFFS": package_tariffs(root),
             "VELPAY_CONNECTION_SECRETS": json.dumps(secrets),
         }
     )

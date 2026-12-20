@@ -39,6 +39,7 @@ from tests.fakes import (
     connection,
     profile,
     script,
+    tariffs_of,
     write_set,
 )
 
@@ -91,7 +92,9 @@ class Boundary:
             },
             {"p1": profile(channel(), QR_ON_C2)},
         )
-        active = resolve(read_set(root, known), "p1", SECRETS, known)
+        active = resolve(
+            read_set(root, known), "p1", SECRETS, known, tariffs=tariffs_of(root)
+        )
         self.clock = Clock()
         self.changes = 0
         self.client = httpx.AsyncClient()
@@ -168,7 +171,9 @@ def test_a_disabled_connection_has_no_adapter(tmp_path: Path) -> None:
         {"p1": profile(channel(), QR_ON_C2)},
     )
     given = {"c1": SECRETS["c1"]}
-    active = resolve(read_set(tmp_path, AGENTS), "p1", given, AGENTS)
+    active = resolve(
+        read_set(tmp_path, AGENTS), "p1", given, AGENTS, tariffs=tariffs_of(tmp_path)
+    )
     client = httpx.AsyncClient()
     connections = Connections(active.connections, active.adapters, AGENTS, client)
     with pytest.raises(ConnectionFailedError):

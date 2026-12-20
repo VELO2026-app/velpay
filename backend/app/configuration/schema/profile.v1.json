@@ -1,8 +1,8 @@
 {
   "$defs": {
-    "Channel": {
+    "PackageChannel": {
       "additionalProperties": false,
-      "description": "A method of payment of a profile (contract 4.7).",
+      "description": "A method of payment of a profile of the package (contract 4.7): its\nstructure; its numbers are the passport's (DM-330).",
       "properties": {
         "connection": {
           "description": "a key of connections",
@@ -14,9 +14,6 @@
           "const": "topup",
           "title": "Direction",
           "type": "string"
-        },
-        "fee": {
-          "$ref": "#/$defs/Fee"
         },
         "id": {
           "description": "opaque and stable; no word of an agent",
@@ -34,9 +31,6 @@
           "title": "Kind",
           "type": "string"
         },
-        "limits": {
-          "$ref": "#/$defs/Limits"
-        },
         "method": {
           "description": "a method the connection's agent declares",
           "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
@@ -49,70 +43,9 @@
         "kind",
         "direction",
         "connection",
-        "method",
-        "limits",
-        "fee"
+        "method"
       ],
-      "title": "Channel",
-      "type": "object"
-    },
-    "Fee": {
-      "additionalProperties": false,
-      "description": "The fee of a channel (contract 4.8): amount x percent / 100 + fixed,\nrounded up to a minor unit.",
-      "properties": {
-        "fixed": {
-          "description": "minor units of the profile's currency",
-          "minimum": 0,
-          "title": "Fixed",
-          "type": "integer"
-        },
-        "payer": {
-          "const": "person",
-          "title": "Payer",
-          "type": "string"
-        },
-        "percent": {
-          "pattern": "^(0|[1-9][0-9]?)(\\.[0-9]{1,4})?$",
-          "title": "Percent",
-          "type": "string"
-        }
-      },
-      "required": [
-        "percent",
-        "fixed",
-        "payer"
-      ],
-      "title": "Fee",
-      "type": "object"
-    },
-    "Limits": {
-      "additionalProperties": false,
-      "description": "The amounts charged a channel takes, in minor units of the profile's\ncurrency (TZ 6.6).",
-      "properties": {
-        "max": {
-          "anyOf": [
-            {
-              "minimum": 1,
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "null: no maximum",
-          "title": "Max"
-        },
-        "min": {
-          "minimum": 1,
-          "title": "Min",
-          "type": "integer"
-        }
-      },
-      "required": [
-        "min",
-        "max"
-      ],
-      "title": "Limits",
+      "title": "PackageChannel",
       "type": "object"
     }
   },
@@ -122,7 +55,7 @@
   "properties": {
     "channels": {
       "items": {
-        "$ref": "#/$defs/Channel"
+        "$ref": "#/$defs/PackageChannel"
       },
       "title": "Channels",
       "type": "array"

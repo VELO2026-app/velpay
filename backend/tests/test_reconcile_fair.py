@@ -35,7 +35,15 @@ from app.models import THREE_YEARS_S
 from app.reconcile import AFTER_S, BATCH, Reconciler
 from app.settle import settle
 from tests.conftest import MARKER
-from tests.fakes import AGENTS, channel, connection, profile, script, write_set
+from tests.fakes import (
+    AGENTS,
+    channel,
+    connection,
+    profile,
+    script,
+    tariffs_of,
+    write_set,
+)
 
 AT = datetime(2026, 12, 8, 10, 0, tzinfo=UTC)
 IAT = 1_765_000_000
@@ -60,7 +68,9 @@ class World:
             {"p1": profile(channel(), channel(id="qr", kind="qr", connection="c2"))},
         )
         secrets = {"c1": {"key": f"{MARKER}-c1"}}
-        active = resolve(read_set(root, AGENTS), "p1", secrets, AGENTS)
+        active = resolve(
+            read_set(root, AGENTS), "p1", secrets, AGENTS, tariffs=tariffs_of(root)
+        )
         self.client = httpx.AsyncClient()
         connections = Connections(
             active.connections,
