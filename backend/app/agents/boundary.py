@@ -72,7 +72,9 @@ The log sees each call and the counter (TZ 10.13, DM-313):
 
 * ``agent.call`` -- one line per call of an adapter, whatever came of it:
   the connection, the call, the order (velpay's payment; ``null`` for a
-  probe, whose order is the adapter's), the HTTP status of the agent's
+  probe, whose order is the adapter's; for a callback, the payment of a
+  ``Verified`` alone -- known once its signature holds -- and ``null`` for
+  one refused, thrown away or failed, DM-321), the HTTP status of the agent's
   answer (taken by a hook of the core's client), the agent's status and code
   of reason (``note`` of the adapter, from a signed answer alone), the
   verdict and the kind of the error, the amount and the currency of a
@@ -86,13 +88,20 @@ The log sees each call and the counter (TZ 10.13, DM-313):
 * ``connection.state`` -- healthy -> unhealthy and back.
 
 On the test server (``raw``: the role ``test`` of the passport, as for the
-stand's command, DM-263) a line of a call holds the raw body too: the
-agent's answer whole, a callback's body as it came, its bytes as UTF-8 with
-replacement, never parsed nor cut -- no person is there. Anywhere else the
-lines hold the fields of ``ALLOWED`` alone, by the list, never "all but":
-no card, mail, phone, name or address of a person, and no body read
-(TZ 13.11). No secret is in any line: the boundary never sees a request it
-sends, and a secret is in none of the agent's answers.
+stand's command, DM-263) a line of a call holds the raw body too -- the
+agent's answer, a callback's body -- but never as it came: a test with a
+real card is a living person (the stand, 2026-12-16). The body is read as
+JSON (``strict_json``, its numbers kept as the text they came in: the form
+of an amount is the stand's evidence, TZ 13.3), the values of the
+adapter's ``person_fields`` become ``***`` and its ``dropped_fields`` go
+whole, at any depth, and it is written back (``_redacted``; TZ 10.13,
+13.11, DM-321). A body that is not JSON to the strict reading -- not
+UTF-8, a key twice, too deep, empty -- or of a connection with no adapter,
+whose fields nobody declared, is never written: ``raw_bytes``, its length,
+alone. Anywhere else the lines hold the fields of ``ALLOWED`` alone, by the
+list, never "all but": no card, mail, phone, name or address of a person,
+and no body read (TZ 13.11). No secret is in any line: the boundary never
+sees a request it sends, and a secret is in none of the agent's answers.
 
 The timeouts are the core's, by kind of call (``TIMEOUTS``): a network call
 10 s -- the page waits for a person, an agent answers in seconds; a local one
@@ -118,6 +127,7 @@ KNOWN CEILING -- an adapter that blocks the loop synchronously.
 """
 
 import asyncio
+import json
 import logging
 import time
 import uuid
@@ -149,6 +159,8 @@ from app.agents.interface import Connection as AdapterConnection
 from app.agents.registry import Known
 from app.configuration.models import Connection
 from app.iso4217 import is_money
+from app.strict_json import Number
+from app.strict_json import loads as strict_loads
 
 logger = logging.getLogger(__name__)
 
@@ -226,6 +238,8 @@ class _Health:
     retry_s: float
     timeouts: Mapping[Call, float]
     hosts: frozenset[str]
+    person: frozenset[str]
+    dropped: frozenset[str]
     failures: int = 0
     unhealthy_since: float | None = None
     probe_wanted_since: float | None = None
@@ -362,6 +376,8 @@ class Connections:
                 retry_s=float(config.health.retry_s),
                 timeouts=timeouts,
                 hosts=agent.external_hosts,
+                person=agent.person_fields,
+                dropped=agent.dropped_fields,
             )
 
     # -- the state ------------------------------------------------------------
@@ -566,7 +582,11 @@ class Connections:
         error: str | None = None,
         result: object = None,
     ) -> None:
-        """The line of one call: ``agent.call`` (DM-313)."""
+        """The line of one call: ``agent.call`` (DM-313); a callback's order
+        is the payment of its ``Verified`` (DM-321); the raw body on the test
+        server by ``_written``."""
+        if order is None and isinstance(result, Verified):
+            order = result.payment_id
         ctx: dict[str, JsonValue] = {
             "connection": ident,
             "call": call,
@@ -581,7 +601,7 @@ class Connections:
             ctx["amount"] = result.amount
             ctx["currency"] = result.currency
         if self._raw:
-            ctx["raw"] = trace.raw
+            ctx.update(_written(trace.raw, self._adapter(ident)))
         self._line(
             logging.INFO if error is None else logging.WARNING, "agent.call", ctx
         )
@@ -603,7 +623,7 @@ class Connections:
         on the test server."""
         trace = Trace(keep_raw=self._raw)
         if self._raw and body is not None:
-            trace.raw = body.decode("utf-8", errors="replace")
+            trace.raw = body
         token = TRACE.set(trace)
         try:
             try:
@@ -845,7 +865,65 @@ async def _seen(response: httpx.Response) -> None:
     trace.http_status = response.status_code
     if trace.keep_raw:
         await response.aread()
-        trace.raw = response.content.decode("utf-8", errors="replace")
+        trace.raw = response.content
+
+
+def _written(body: bytes | None, health: _Health | None) -> dict[str, JsonValue]:
+    """What a line of the test server holds of a raw body (DM-321): ``raw``
+    -- the body with the fields of a person taken out (``_redacted``), or
+    ``null`` when no body came; ``raw_bytes`` alone -- its length -- for a
+    body the strict reading does not take, or of a connection with no
+    adapter: nobody declared its fields, so nothing of it is written."""
+    if body is None:
+        return {"raw": None}
+    if health is None:
+        return {"raw_bytes": len(body)}
+    try:
+        return {"raw": _redacted(body, health.person, health.dropped)}
+    except (ValueError, RecursionError):  # not JSON, a key twice, too deep
+        return {"raw_bytes": len(body)}
+
+
+def _redacted(body: bytes, person: frozenset[str], dropped: frozenset[str]) -> str:
+    """The body read as JSON, every value of a field of ``person`` ``***``,
+    every field of ``dropped`` gone, at any depth, and written back: compact,
+    the keys in their order, every number as the text it came in;
+    ``ValueError`` if the body is not JSON to the strict reading."""
+    document = strict_loads(body, numbers=True)
+    return _dump(_cleaned(document, person, dropped))
+
+
+def _cleaned(value: object, person: frozenset[str], dropped: frozenset[str]) -> object:
+    if isinstance(value, dict):
+        return {
+            key: "***" if key in person else _cleaned(item, person, dropped)
+            for key, item in value.items()
+            if key not in dropped
+        }
+    if isinstance(value, list):
+        return [_cleaned(item, person, dropped) for item in value]
+    return value
+
+
+def _dump(value: object) -> str:
+    """JSON of what ``strict_loads(..., numbers=True)`` gives, a ``Number``
+    as its own text."""
+    if isinstance(value, Number):
+        return str(value)
+    if isinstance(value, dict):
+        pairs = (f"{_dump(str(key))}:{_dump(item)}" for key, item in value.items())
+        return "{" + ",".join(pairs) + "}"
+    if isinstance(value, list):
+        return "[" + ",".join(_dump(item) for item in value) + "]"
+    if value is True:
+        return "true"
+    if value is False:
+        return "false"
+    if value is None:
+        return "null"
+    if isinstance(value, str):
+        return json.dumps(value)
+    raise ValueError(f"{type(value).__name__} is not of a JSON document")
 
 
 def _log_change() -> None:

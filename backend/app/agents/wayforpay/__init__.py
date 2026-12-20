@@ -8,7 +8,12 @@ or the product opens it, nothing else.
 """
 
 from app.agents.interface import AgentType
-from app.agents.wayforpay.adapter import PAGE_HOST, WayForPay
+from app.agents.wayforpay.adapter import (
+    DROPPED_FIELDS,
+    PAGE_HOST,
+    PERSON_FIELDS,
+    WayForPay,
+)
 from app.agents.wayforpay.config import METHODS, Params, Secrets
 
 AGENT_TYPE = AgentType(
@@ -18,4 +23,6 @@ AGENT_TYPE = AgentType(
     methods=METHODS,
     external_hosts=frozenset({PAGE_HOST}),
     factory=WayForPay,
+    person_fields=PERSON_FIELDS,
+    dropped_fields=DROPPED_FIELDS,
 )

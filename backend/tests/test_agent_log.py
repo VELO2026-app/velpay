@@ -1,13 +1,16 @@
 """The log sees each call of an agent and each change of a counter of health
-(DM-313; TZ 10.13, 13.11 v0.14).
+(DM-313; TZ 10.13, 13.11 v0.14), and on the test server the raw bodies
+with no field of a person in them (DM-321; TZ 10.13, 13.11 v0.18).
 
 Every call through the boundary is one line ``agent.call``: the connection,
 the call, the order, the HTTP status, the agent's status and code, the
 verdict, the kind of an error. Every change of a counter is a line
 ``connection.health``; an answer not counted on purpose is one too, with its
 reason; healthy <-> unhealthy is ``connection.state``. On the test server a
-line of a call holds the raw body; on any other only the fields of
-``ALLOWED``. No secret anywhere.
+line of a call holds the raw body, the fake agent's ``person_fields``
+``***`` and its ``dropped_fields`` gone (tests/fakes.py), or its length
+alone; on any other only the fields of ``ALLOWED``. No secret anywhere. The
+adapter of the first agent, on the body of the stand: its own tests.
 
 The agent is the strict fake. Its network is a mock transport of the core's
 client, so the hook of the boundary sees a real HTTP answer; its status and
@@ -27,6 +30,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+import app.agents.boundary as boundary_module
 from app.agents.boundary import ALLOWED, ConnectionFailedError, Connections
 from app.agents.interface import (
     TRACE,
@@ -49,10 +53,11 @@ from tests.test_callback import attempt, verified
 from tests.test_invoice_page import CHANNELS, make_app
 
 PAYMENT = uuid.UUID("00000000-0000-4000-8000-000000000001")
+OTHER = uuid.UUID("00000000-0000-4000-8000-000000000002")
 AGENT_URL = "https://agent.example/api"
 ANSWER = b'{"said": "done", "person": "someone@example.test"}'
 """The agent's answer of the fake: a field of a person in it, as an agent's
-answer may carry one -- the test server's log keeps it, no other does."""
+answer may carry one -- no server's log keeps its value (DM-321)."""
 APPROVED = Verified(
     payment_id=PAYMENT, result="approved", amount=50_750, currency="EUR"
 )
@@ -164,7 +169,10 @@ def test_each_call_writes_one_line_with_its_status_and_code(
     production: Log, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Every call and every verdict of the grid of the gate: one line each,
-    in the order made, the agent's status and code where it gave them."""
+    in the order made, the agent's status and code where it gave them.
+    Changed by DM-321: a callback ``Verified`` names its order -- its
+    payment, known once the signature holds; the unconfirmed one still
+    none."""
     c = production.connections
     plan = script("c1")
     plan.expect(
@@ -235,6 +243,7 @@ def test_each_call_writes_one_line_with_its_status_and_code(
         line(call="probe", http_status=200, verdict="ok"),
         line(
             call="parse_callback",
+            order=ORDER,
             verdict="verified:approved",
             amount=50_750,
             currency="EUR",
@@ -428,11 +437,14 @@ def test_two_calls_at_once_keep_their_traces_apart(
 # -- the test server and production --------------------------------------------------
 
 
-def test_the_test_server_logs_the_raw_bodies(
+def test_the_test_server_logs_the_raw_bodies_with_no_person(
     test_server: Log, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The agent's answer whole, and a callback's body as it came -- the
-    person's fields in them too: no person is on a test server."""
+    """Changed by DM-321 (was: the bodies whole, "no person is on a test
+    server" -- a test with a real card is a living person, the stand of
+    2026-12-16): the agent's answer and a callback's body, each field of a
+    person ``***`` -- the field kept, its value gone -- and the rest as it
+    came."""
     c = test_server.connections
     script("c1").expect("status", returns=APPROVED, runs=test_server.asks())
     script("c1").expect("parse_callback", returns=APPROVED)
@@ -440,18 +452,168 @@ def test_the_test_server_logs_the_raw_bodies(
         run(c.status("c1", PAYMENT))
         run(c.parse_callback("c1", CALLBACK))
     status, callback = lines(caplog, "agent.call")
-    assert status["raw"] == ANSWER.decode()
-    assert callback["raw"] == CALLBACK.body.decode()
+    assert status["raw"] == '{"said":"done","person":"***"}'
+    assert callback["raw"] == '{"from":"the agent","card":"***"}'
+    assert "someone@example.test" not in caplog.text
+    assert "4111****1111" not in caplog.text
 
 
-def test_a_body_not_of_utf_8_is_kept_with_replacement(
+NESTED = (
+    b'{"a": {"email": "m@x.test", "again_token": "T0K-1", "b": [{"phone": "+19"}]},'
+    b' "fee": 20.50, "n": 1E2, "big": 12345678901234567890, "neg": -0.0,'
+    b' "ok": true, "no": false, "none": null, "card": null, "person": "",'
+    b' "again_token": null, "text": "\\u0441\\"q\\"", "list": [1, [2.10]]}'
+)
+NESTED_WRITTEN = (
+    '{"a":{"email":"***","b":[{"phone":"***"}]},'
+    '"fee":20.50,"n":1E2,"big":12345678901234567890,"neg":-0.0,'
+    '"ok":true,"no":false,"none":null,"card":"***","person":"***",'
+    '"text":"\\u0441\\"q\\"","list":[1,[2.10]]}'
+)
+"""Every field of a person ``***`` at any depth and whatever its value --
+empty, ``null`` -- every dropped field gone at any depth whatever its value,
+and every number as the text it came in: ``20.50`` is not ``20.5``, ``1E2``
+is not ``100.0`` (the form of an amount is the stand's evidence, TZ 13.3)."""
+
+
+def test_a_body_is_cleaned_at_any_depth_its_numbers_as_they_came(
     test_server: Log, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """DM-321: by key at any depth, values of any kind; the numbers as
+    text -- through a float the fee would be ``20.5``."""
+    script("c1").expect("parse_callback", returns=APPROVED)
+    with caplog.at_level(logging.INFO):
+        run(test_server.connections.parse_callback("c1", RawRequest({}, NESTED)))
+    [found] = lines(caplog, "agent.call")
+    assert found["raw"] == NESTED_WRITTEN
+    assert json.loads(NESTED_WRITTEN)["text"] == '\u0441"q"'
+    for value in ("m@x.test", "+19", "T0K-1", "again_token"):
+        assert value not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"a\xffb email=m@x.test",
+        b'{"email": "m@x.test", "email": "other"}',
+        b'{"phone": "+19", "fee": NaN}',
+        b"email=m%40x.test&phone=%2B19",
+        b"",
+        b'{"phone": "+19", "x": ' + b"[" * 100_000 + b"]",
+        b'{"phone": "+19"',
+    ],
+    ids=["not utf-8", "a key twice", "a constant", "a form", "empty", "deep", "cut"],
+)
+def test_a_body_not_json_is_never_written_its_length_is(
+    test_server: Log, caplog: pytest.LogCaptureFixture, body: bytes
+) -> None:
+    """DM-321: what the strict reading does not take is no body the boundary
+    can clean -- its length alone, ``raw_bytes``; no ``raw``. A key twice
+    would hide which value a reader takes: never written either."""
     script("c1").expect("parse_callback", returns=CallbackRefused(reason="unconfirmed"))
     with caplog.at_level(logging.INFO):
-        run(test_server.connections.parse_callback("c1", RawRequest({}, b"a\xffb")))
+        run(test_server.connections.parse_callback("c1", RawRequest({}, body)))
     [found] = lines(caplog, "agent.call")
-    assert found["raw"] == "a�b"
+    assert found["raw_bytes"] == len(body)
+    assert "raw" not in found
+    for value in ("m@x.test", "m%40x.test", "+19", "%2B19", "other"):
+        assert value not in caplog.text
+
+
+def test_a_body_too_deep_for_the_cleaning_is_its_length(
+    test_server: Log, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A body the reader takes and the cleaning cannot walk -- its depth
+    near the limit of recursion, the reader's frames lighter than the
+    cleaning's -- is its length too, never an error of the call: the
+    cleaning made to raise ``RecursionError`` as it would there."""
+
+    def deep(*args: object) -> object:
+        raise RecursionError
+
+    monkeypatch.setattr(boundary_module, "_cleaned", deep)
+    script("c1").expect("parse_callback", returns=APPROVED)
+    with caplog.at_level(logging.INFO):
+        run(
+            test_server.connections.parse_callback(
+                "c1", RawRequest({}, b'{"phone": "+19"}')
+            )
+        )
+    [found] = lines(caplog, "agent.call")
+    assert found == {**found, "raw_bytes": 16, "order": ORDER}
+    assert "raw" not in found
+    assert "+19" not in caplog.text
+
+
+def test_a_callback_of_no_adapter_is_its_length(
+    test_server: Log, caplog: pytest.LogCaptureFixture
+) -> None:
+    """DM-321: a connection with no adapter has no declared fields of a
+    person -- nothing of its body is written, its length alone."""
+    with caplog.at_level(logging.INFO), pytest.raises(ConnectionFailedError):
+        run(test_server.connections.parse_callback("gone", CALLBACK))
+    [found] = lines(caplog, "agent.call")
+    assert found["raw_bytes"] == len(CALLBACK.body)
+    assert "raw" not in found
+    assert "4111****1111" not in caplog.text
+
+
+def test_a_call_with_no_body_says_so(
+    test_server: Log, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The pair of ``raw_bytes``: a call whose agent sent nothing -- an
+    exception before any answer -- has ``raw`` ``null``, no length."""
+    script("c1").expect("status", raises=RuntimeError("x"))
+    with caplog.at_level(logging.INFO), pytest.raises(ConnectionFailedError):
+        run(test_server.connections.status("c1", PAYMENT))
+    [found] = lines(caplog, "agent.call")
+    assert found["raw"] is None
+    assert "raw_bytes" not in found
+
+
+@pytest.mark.parametrize(
+    ("result", "order"),
+    [
+        (APPROVED, ORDER),
+        (
+            Verified(payment_id=OTHER, result="declined", amount=1, currency="EUR"),
+            str(OTHER),
+        ),
+        (CallbackRefused(reason="unconfirmed"), None),
+        (CallbackRefused(reason="form"), None),
+    ],
+    ids=["verified", "verified, another payment", "unconfirmed", "form"],
+)
+def test_a_callback_names_its_order_once_verified(
+    log: Log, caplog: pytest.LogCaptureFixture, result: object, order: str | None
+) -> None:
+    """DM-321: the line of a callback names the payment of its ``Verified``
+    -- the adapter's after the signature holds -- on either server; a
+    callback refused names none."""
+    script("c1").expect("parse_callback", returns=result)
+    with caplog.at_level(logging.INFO):
+        run(log.connections.parse_callback("c1", CALLBACK))
+    [found] = lines(caplog, "agent.call")
+    assert found["order"] == order
+
+
+def test_a_callback_failed_or_thrown_away_names_no_order(
+    production: Log, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The pair: an error of the parse, or a ``Verified`` not in form (thrown
+    away by the boundary) -- no order the line could trust."""
+    script("c1").expect("parse_callback", raises=RuntimeError("x"))
+    script("c1").expect(
+        "parse_callback",
+        returns=Verified(
+            payment_id=PAYMENT, result="approved", amount=0, currency="EUR"
+        ),
+    )
+    with caplog.at_level(logging.INFO):
+        for _ in range(2):
+            with pytest.raises(ConnectionFailedError):
+                run(production.connections.parse_callback("c1", CALLBACK))
+    assert [each["order"] for each in lines(caplog, "agent.call")] == [None, None]
 
 
 def test_production_logs_no_raw_body(

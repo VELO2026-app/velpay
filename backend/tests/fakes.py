@@ -156,6 +156,8 @@ FAKE = AgentType(
     methods=frozenset({"m-card", "m-qr"}),
     external_hosts=frozenset({"pay.fake-agent.example", "qr.fake-agent.example"}),
     factory=FakeAdapter,
+    person_fields=frozenset({"person", "email", "phone", "card"}),
+    dropped_fields=frozenset({"again_token"}),
     timeouts={
         "create_payment": 0.3,
         "status": 0.3,

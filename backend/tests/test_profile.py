@@ -94,6 +94,8 @@ OTHER = AgentType(
     methods=frozenset({"m-card", "m-qr"}),
     external_hosts=frozenset({"pay.other-agent.example"}),
     factory=FakeAdapter,
+    person_fields=frozenset(),
+    dropped_fields=frozenset(),
 )
 BOTH_AGENTS = {**AGENTS, "otheragent": Known(OTHER, frozenset({"otheragent"}))}
 

@@ -14,6 +14,10 @@ transactionStatus
 reasonCode
 authCode
 cardPan
+recToken
+clientName
+issuerBankName
+issuerBankCountry
 paymentSystems
 defaultPaymentSystem
 applePay

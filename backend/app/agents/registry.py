@@ -2,7 +2,8 @@
 
 It finds them by walking the packages right under ``app.agents`` and names
 none of them: an adapter is a package with ``AGENT_TYPE`` (an
-``AgentType`` named as the package, its ``external_hosts`` DNS names) and a
+``AgentType`` named as the package, its ``external_hosts`` DNS names, its
+``person_fields`` and ``dropped_fields`` sets of names apart, DM-321) and a
 ``words.txt``. A package that is not of that form stops the start: an adapter
 half declared is not a guess.
 
@@ -49,6 +50,13 @@ def read_words(text: str) -> frozenset[str]:
     return frozenset(words)
 
 
+def _names(found: object) -> bool:
+    """A frozenset of names of fields: non-empty strings (DM-321)."""
+    return isinstance(found, frozenset) and all(
+        isinstance(name, str) and name != "" for name in found
+    )
+
+
 def find(paths: Iterable[str], package: str) -> dict[str, Known]:
     """Every adapter among the packages of ``paths`` (the ``__path__`` of
     ``package``), by its name."""
@@ -70,6 +78,16 @@ def find(paths: Iterable[str], package: str) -> dict[str, Known]:
         ):
             raise RuntimeError(
                 f"{package}.{info.name}: external_hosts are not DNS names"
+            )
+        if not _names(agent.person_fields) or not _names(agent.dropped_fields):
+            raise RuntimeError(
+                f"{package}.{info.name}: person_fields and dropped_fields"
+                " are not sets of names"
+            )
+        if agent.person_fields & agent.dropped_fields:
+            raise RuntimeError(
+                f"{package}.{info.name}: a field both in person_fields"
+                " and in dropped_fields"
             )
         dictionary = files(module) / DICTIONARY
         if not dictionary.is_file():

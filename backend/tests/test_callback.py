@@ -277,12 +277,16 @@ def production(tmp_path: Path, migrated_db: str) -> Iterator[TestClient]:
     )
 
 
+@pytest.mark.parametrize("server", ["production", "client"])
 def test_the_body_is_never_logged_its_hash_is(
-    production: TestClient, caplog: pytest.LogCaptureFixture
+    server: str, request: pytest.FixtureRequest, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Changed by DM-313: on a production server. The test server's log
-    keeps the body whole (TZ 10.13 v0.14; ``tests/test_agent_log.py``)."""
-    client = production
+    """Changed by DM-313: on a production server. Changed by DM-321: on the
+    test server too (``client``) -- its log keeps the raw body with the
+    person's fields ``***`` (TZ 10.13, 13.11 v0.18;
+    ``tests/test_agent_log.py``), so the marker in the mail, the phone and
+    the card is in no line of either."""
+    client: TestClient = request.getfixturevalue(server)
     ident = attempt(client)
     verdict = verified(ident)
     script("c1").expect("parse_callback", returns=verdict).expect(

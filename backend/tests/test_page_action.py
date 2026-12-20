@@ -27,6 +27,8 @@ OTHER = AgentType(
     methods=FAKE.methods,
     external_hosts=frozenset({"pay.other-agent.example"}),
     factory=FAKE.factory,
+    person_fields=frozenset(),
+    dropped_fields=frozenset(),
 )
 
 

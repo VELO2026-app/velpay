@@ -266,7 +266,7 @@ def test_this_build_has_one_adapter() -> None:
     assert known.words
 
 
-ADAPTER = """
+TEMPLATE = """
 from pydantic import BaseModel
 from app.agents.interface import AgentType
 
@@ -276,11 +276,17 @@ class P(BaseModel):
 AGENT_TYPE = AgentType(
     name={name!r}, params=P, secrets=P, methods=frozenset({{"m"}}),
     external_hosts={hosts}, factory=lambda connection, client: None,
+    person_fields={person}, dropped_fields={dropped},
 )
 """
 
 
 HOSTS = 'frozenset({"pay.zz-agent.example"})'
+PERSON = 'frozenset({"zzmail"})'
+DROPPED = 'frozenset({"zztoken"})'
+ADAPTER = TEMPLATE.replace("{person}", PERSON.replace("{", "{{").replace("}", "}}"))
+ADAPTER = ADAPTER.replace("{dropped}", DROPPED.replace("{", "{{").replace("}", "}}"))
+"""An adapter of the form: its lists of fields declared (DM-321)."""
 
 
 def _package(root: Path, package: str, name: str, body: str, words: str | None) -> None:
@@ -341,3 +347,49 @@ def test_a_package_half_declared_stops_the_registry(
     _package(tmp_path, package, "zztwo", body.replace("{n}", "zztwo"), words)
     with pytest.raises(RuntimeError, match=problem):
         find([str(tmp_path / package)], package)
+
+
+@pytest.mark.parametrize(
+    ("person", "dropped", "problem"),
+    [
+        ('{"zzmail"}', DROPPED, "are not sets of names"),
+        (PERSON, '["zztoken"]', "are not sets of names"),
+        ('frozenset({""})', DROPPED, "are not sets of names"),
+        (PERSON, "frozenset({1})", "are not sets of names"),
+        (
+            'frozenset({"zzmail", "zztoken"})',
+            DROPPED,
+            "both in person_fields and in dropped_fields",
+        ),
+    ],
+)
+def test_the_lists_of_fields_are_sets_of_names_apart(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    person: str,
+    dropped: str,
+    problem: str,
+) -> None:
+    """DM-321: what the boundary takes out of a raw body is declared by the
+    adapter as two frozensets of non-empty names with no name in both -- a
+    list of another form stops the start, never a guess."""
+    package = "zzfields_" + re.sub(r"\W", "", person + dropped)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    body = TEMPLATE.format(hosts=HOSTS, name="zzthree", person=person, dropped=dropped)
+    _package(tmp_path, package, "zzthree", body, "w\n")
+    with pytest.raises(RuntimeError, match=problem):
+        find([str(tmp_path / package)], package)
+
+
+def test_empty_lists_of_fields_are_of_the_form(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pair: an agent with no field of a person says so, explicitly."""
+    monkeypatch.syspath_prepend(str(tmp_path))
+    body = TEMPLATE.format(
+        hosts=HOSTS, name="zzfour", person="frozenset()", dropped="frozenset()"
+    )
+    _package(tmp_path, "zzempty", "zzfour", body, "w\n")
+    found = find([str(tmp_path / "zzempty")], "zzempty")
+    assert found["zzfour"].agent.person_fields == frozenset()
+    assert found["zzfour"].agent.dropped_fields == frozenset()

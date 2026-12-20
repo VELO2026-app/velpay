@@ -16,6 +16,11 @@ turns it into its own refusal. The texts name the key or the constant: the
 problems of the Brand's files carry them (``app.brand``, the self-test of
 ``app.validate``).
 
+``numbers=True`` keeps every number as the text it came in (``Number``):
+the raw body of the test server's log is written back with its numbers as
+the agent sent them -- the form of an amount is the stand's evidence (TZ
+13.3, DM-321).
+
 One place for the core: the invoice's payload (``app.invoices``), the bodies
 of the page's endpoints (``app.page``, ``app.payments``; DM-278), the body of
 an acknowledgement of the feed (``app.feed``), the files of the Brand
@@ -39,12 +44,24 @@ def _no_constant(name: str) -> object:
     raise ValueError(f"the constant {name} is not JSON")
 
 
-def loads(raw: str | bytes) -> object:
+class Number(str):
+    """A number of the document as the text it came in (``numbers=True``)."""
+
+    __slots__ = ()
+
+
+def loads(raw: str | bytes, *, numbers: bool = False) -> object:
     """The document of ``raw``; ``ValueError`` if it is not JSON, holds a key
-    twice in one object, a constant that is not JSON, or is nested too deep."""
+    twice in one object, a constant that is not JSON, or is nested too deep.
+    ``numbers`` -- every number a ``Number`` of its own text."""
+    kept = Number if numbers else None
     try:
         document: object = json.loads(
-            raw, object_pairs_hook=_no_twice, parse_constant=_no_constant
+            raw,
+            object_pairs_hook=_no_twice,
+            parse_constant=_no_constant,
+            parse_int=kept,
+            parse_float=kept,
         )
     except RecursionError:
         raise ValueError("nested too deep") from None

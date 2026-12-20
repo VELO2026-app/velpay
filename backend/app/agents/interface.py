@@ -31,7 +31,11 @@ What the agent said is the log's (TZ 10.13, DM-313): the boundary opens a
 and the body of the agent's answer the boundary takes itself, from the
 core's client; the agent's own status and code of reason only the adapter
 knows -- it gives them by ``note``, and only from an answer whose signature
-holds: before that, they are the words of whoever sent it.
+holds: before that, they are the words of whoever sent it. The fields of a
+person in a raw body, and the fields never written at all, only the adapter
+knows too -- it declares them in its type (``person_fields``,
+``dropped_fields``), and the boundary takes them out of every raw body
+before the line is written (TZ 10.13, 13.11, DM-321).
 """
 
 import uuid
@@ -55,10 +59,11 @@ class Trace:
     set and reset by the boundary around each call, never inherited."""
 
     keep_raw: bool = False
-    """The test server's log keeps the raw bodies (TZ 10.13); production's
-    never reads them."""
+    """The test server's log keeps the raw bodies (TZ 10.13), the fields of
+    a person taken out (DM-321); production's never reads them."""
     http_status: int | None = None
-    raw: str | None = None
+    raw: bytes | None = None
+    """The body as it came, in memory only: never written as it is."""
     agent_status: str | None = None
     reason_code: str | None = None
 
@@ -259,8 +264,13 @@ class AgentType:
     in an external window (contract 3.5, 4.7: lower-case DNS names, no
     scheme, port or wildcard -- the registry checks the form; empty for an
     agent with no external window); ``factory`` makes the adapter of a
-    connection; ``timeouts`` may lower the core's timeout of a call, never
-    raise it.
+    connection; ``person_fields`` -- the names of the fields of a person in
+    the agent's bodies, their values written as ``***`` in a raw body of the
+    log, the field kept to show the form; ``dropped_fields`` -- the names of
+    the fields never written at all, taken out of a raw body whole (TZ
+    10.13, 13.11, DM-321): both at any depth, both declared, none by default
+    (the registry checks the form); ``timeouts`` may lower the core's
+    timeout of a call, never raise it.
     """
 
     name: str
@@ -269,4 +279,6 @@ class AgentType:
     methods: frozenset[str]
     external_hosts: frozenset[str]
     factory: Callable[[Connection, HttpClient], Adapter]
+    person_fields: frozenset[str]
+    dropped_fields: frozenset[str]
     timeouts: Mapping[Call, float] = field(default_factory=dict)

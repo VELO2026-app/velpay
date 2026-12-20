@@ -55,6 +55,17 @@ signature holds is the rest checked, and a refusal there is ``form``
 (DM-278); and only then do its ``transactionStatus`` and ``reasonCode`` go
 to the log of the call (``note``, DM-313).
 
+The log (TZ 10.13, 13.11, DM-321): the fields of a person this agent sends
+in a callback and a Check Status answer ([P], [S]) -- ``email``, ``phone``,
+``cardPan``, ``clientName``, ``issuerBankName``, ``issuerBankCountry`` --
+are ``PERSON_FIELDS``, written as ``***`` in a raw body of the test server;
+``recToken``, the token of the card for charges again, and
+``merchantSignature``, the agent's signature (par0 15: no signature in the
+log, whole or in part), are ``DROPPED_FIELDS``: never written at all. The
+boundary applies both (``AGENT_TYPE``). Of these fields the adapter reads
+``cardPan``, in the string of the signature, and ``merchantSignature``, to
+check it -- in memory; no other.
+
 ``callback_reply`` -- ``{"orderReference", "status": "accept", "time",
 "signature"}``, the signature of ``orderReference;status;time`` ([P]).
 
@@ -168,6 +179,15 @@ NOT_FOUND: Final = Decimal(1127)
 """[C]: "Order Not Found" -- compared by value: ``1127`` or ``"1127"``."""
 NOT_FOUND_STATUS: Final = "Declined"
 """The status of "not found", as the stand recorded it (DM-308)."""
+
+PERSON_FIELDS: Final = frozenset(
+    {"email", "phone", "cardPan", "clientName", "issuerBankName", "issuerBankCountry"}
+)
+"""The fields of a person in the agent's bodies: ``***`` in a raw body of
+the log (TZ 13.11, DM-321)."""
+DROPPED_FIELDS: Final = frozenset({"recToken", "merchantSignature"})
+"""In no line, ever: the token of the card for charges again (TZ 13.11) and
+the agent's signature (par0 15)."""
 
 CODES: Final = {
     "card": "card",
