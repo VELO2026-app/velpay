@@ -322,6 +322,16 @@ export function openExternalSignal(key, url) {
   return { type: SIGNAL_OPEN_EXTERNAL, key, url };
 }
 
+// Whether the agent's page is open in the page's own frame: then nothing of
+// velpay's is shown -- no title, no text of waiting, no button (the owner,
+// 2026-12-14; DM-333) -- the frame alone, the whole window. The page has
+// no signal that the person left the agent's page (no address to come back
+// to is given to the agent, the page asks no status): the agent shows its
+// own result in the frame, the product closes its window by the fact.
+export function agentInFrame(state) {
+  return state.screen === "wait" && state.action.screen === "frame";
+}
+
 // What the page does once the server gave an action: a frame shows the
 // agent's page here; an external page is opened by the product (a signal
 // to the parent) or, with no parent (the page opened as a page), by going

@@ -103,6 +103,20 @@ button:disabled { cursor: wait; opacity: 0.7; }
   margin: 0.75rem 0;
 }
 
+/* The agent's page open in the frame (DM-333): page.js marks the root
+   .framed and hides everything else; the frame takes the whole window and
+   the agent's page scrolls in it -- the one scroll. The page itself has no
+   margin and does not scroll: the agent's button of payment is never cut. */
+html.framed, html.framed body { height: 100%; overflow: hidden; }
+html.framed main { max-width: none; margin: 0; padding: 0; }
+html.framed #frame {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+}
+
 #close {
   padding: 0.75rem 1.25rem;
   border: 2px solid var(--velpay-primary);

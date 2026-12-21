@@ -4,7 +4,8 @@ from pathlib import Path
 
 from probes.docker import ROOT, docker
 
-# Every variable of the stack's compose file; invented values.
+# Every variable of the stack's compose file; invented values. Exactly those:
+# ci/check_config.py (i) holds the keys equal to the compose file (DM-342).
 STACK_ENV = {
     "POSTGRES_PASSWORD": "probe-password",
     "VELPAY_INVOICE_KEY": "probe-invoice-key-000000000000000001",

@@ -2,27 +2,16 @@
 // keeps the channels on, with the Brand's text of the code above them, as it
 // does after agent_unavailable; to try again is the person's press of a
 // channel -- one request of the payment for one press, none without it. Every
-// other refusal stays as it was. page.js itself is run against a stand-in of
-// the document, the window and fetch, as tests/js/page.test.mjs does, with
-// the listeners of its buttons kept so a test can press them. Every expected
+// other refusal stays as it was. page.js itself is run against the stand-in of
+// the document and the window of tests/js/stand.mjs (DM-335), the listeners
+// of its buttons kept so a test can press them; fetch is this file's. Every expected
 // value is written out.
 
 import assert from "node:assert/strict";
-import { registerHooks } from "node:module";
 import { afterEach, describe, test } from "node:test";
 
+import { answer, clean, page, settle, stand } from "./stand.mjs";
 import { next, readPayment } from "../../app/page_static/logic.js";
-
-const STATIC = new URL("../../app/page_static/", import.meta.url);
-
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier === "/logic.js") {
-      return { url: new URL("logic.js", STATIC).href, shortCircuit: true };
-    }
-    return nextResolve(specifier, context);
-  },
-});
 
 const HOSTS = ["pay.fake-agent.example"];
 const CHANNELS = [{ id: "card", kind: "card", charge: 50750, fee: 750 }];
@@ -81,57 +70,6 @@ const TEXTS = {
   "code.attempt_open": "This payment is opening.",
   "code.already_paid": "Already paid.",
 };
-const IDS = [
-  "logo", "title", "notice", "fallback", "choose", "choose-title", "channels",
-  "wait", "wait-text", "frame", "close",
-];
-const HIDDEN = new Set(["logo", "choose", "wait", "frame"]);
-
-// The stand-in of tests/js/page.test.mjs, its nodes keeping their listeners
-// of "click" and ``disabled``.
-function stand() {
-  const nodes = new Map();
-  const make = (id) => ({
-    id,
-    hidden: HIDDEN.has(id),
-    disabled: false,
-    textContent: "",
-    className: "",
-    classList: { add() {}, has: () => false },
-    children: [],
-    clicks: [],
-    append(...items) { this.children.push(...items); },
-    replaceChildren(...items) { this.children = items; },
-    addEventListener(type, listener) {
-      if (type === "click") {
-        this.clicks.push(listener);
-      }
-    },
-  });
-  for (const id of IDS) {
-    nodes.set(id, make(id));
-  }
-  const metas = {
-    "velpay-product-origin": "https://app.instance.test",
-    "velpay-agent-hosts": "pay.fake-agent.example",
-  };
-  globalThis.document = {
-    title: "",
-    documentElement: { lang: "en" },
-    getElementById: (id) => nodes.get(id) ?? null,
-    querySelector: (selector) => ({ content: metas[/name="([^"]+)"/.exec(selector)[1]] }),
-    createElement: () => make(""),
-  };
-  const window = { location: { hash: "#e30.c2ln", assign() {} }, postMessage() {} };
-  window.parent = window;
-  globalThis.window = window;
-  return nodes;
-}
-
-function answer(status, body) {
-  return { status, json: async () => body };
-}
-
 // fetch by path, every request kept: ``payments`` answers the requests of a
 // payment in turn; a request the test did not plan fails it.
 function serve(payments) {
@@ -152,20 +90,6 @@ function serve(payments) {
   return sent;
 }
 
-let runs = 0;
-
-async function settle() {
-  for (let turn = 0; turn < 20; turn += 1) {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  }
-}
-
-async function page() {
-  runs += 1;
-  await import(new URL(`page.js?run=${runs}`, STATIC).href);
-  await settle();
-}
-
 // The button of the one channel as it is now on the screen.
 function button(nodes) {
   const [item] = nodes.get("channels").children;
@@ -180,11 +104,7 @@ function press(nodes) {
   }
 }
 
-afterEach(() => {
-  delete globalThis.document;
-  delete globalThis.window;
-  delete globalThis.fetch;
-});
+afterEach(clean);
 
 const PAYMENT = "/v1/page/payment";
 const START = ["/v1/page/texts", "/v1/page/invoice"];

@@ -35,7 +35,12 @@ h) tags are made one way only -- the release button (DM-266): no workflow
    but ``release.yml`` runs ``git tag``, ``git push``, ``gh release`` or a
    call of ``git/refs``, nor uses an action of releases or tags; in
    ``release.yml`` the tag is made by exactly one ``POST git/refs`` and the
-   release by ``gh release create`` with ``--verify-tag`` only.
+   release by ``gh release create`` with ``--verify-tag`` only;
+i) the probe of compose (``probes/test_compose.py``) gives exactly the
+   variables of the compose file it runs: its ``STACK_ENV`` -- read as a
+   literal (``ast``), never imported -- has every ``${VAR`` of
+   ``docker-compose.yml`` and nothing else (DM-342: a key added everywhere
+   but there was lost silently, until the probe of the image ran).
 
 Exceptions to (a) and (c) are named in ``NOT_IN_COMPOSE`` with the reason,
 and each is checked to be one: a key of ``env`` with ``source: address``
@@ -82,6 +87,9 @@ SETTINGS_FILE = "backend/app/config.py"
 MAIN_FILE = "backend/app/main.py"
 STACK_FILE = "ci/check_stack.py"
 OVERRIDE = "ci/stack-override.yml"
+PROBE_FILE = "probes/test_compose.py"
+PROBE_COMPOSE = "docker-compose.yml"
+"""The probe of compose and the file it runs (``docker compose -f``)."""
 WORKFLOW = ".github/workflows/ci.yml"
 WORKFLOWS = ".github/workflows"
 RELEASE = ".github/workflows/release.yml"
@@ -233,6 +241,53 @@ def stack_keys(root: Path) -> set[str]:
     if not isinstance(keys, frozenset):
         raise ValueError(f"{STACK_FILE}: STACK_KEYS is not a frozenset")
     return {str(key) for key in keys}
+
+
+def probe_keys(root: Path) -> list[str] | None:
+    """The keys of ``STACK_ENV`` of the probe of compose, read as a literal
+    (importing the probe would need docker); ``None`` when it is not a
+    literal dict of strings."""
+    tree = ast.parse((root / PROBE_FILE).read_text(encoding="utf-8"))
+    for statement in tree.body:
+        if isinstance(statement, ast.Assign):
+            targets, value = statement.targets, statement.value
+        elif isinstance(statement, ast.AnnAssign):
+            targets, value = [statement.target], statement.value
+        else:
+            continue
+        if not any(isinstance(t, ast.Name) and t.id == "STACK_ENV" for t in targets):
+            continue
+        if not isinstance(value, ast.Dict):
+            return None
+        keys = [
+            key.value
+            for key in value.keys
+            if isinstance(key, ast.Constant) and isinstance(key.value, str)
+        ]
+        return keys if len(keys) == len(value.keys) else None
+    return None
+
+
+def probe_problems(root: Path) -> list[str]:
+    """(i): ``STACK_ENV`` of the probe is exactly the variables of the
+    compose file it runs."""
+    where = f"{PROBE_FILE} STACK_ENV"
+    keys = probe_keys(root)
+    if keys is None:
+        return [f"{where}: no literal dict of the variables to check"]
+    if not keys:
+        return [f"{where}: no variable to check"]
+    compose = _load(root / PROBE_COMPOSE)
+    variables = {m.group(1) for s in _strings(compose) for m in VARIABLE.finditer(s)}
+    problems = [
+        f"{where}: no {name}, a variable of {PROBE_COMPOSE}"
+        for name in sorted(variables - set(keys))
+    ]
+    problems += [
+        f"{where}: {name} is no variable of {PROBE_COMPOSE}"
+        for name in sorted(set(keys) - variables)
+    ]
+    return problems
 
 
 def main_provides(root: Path) -> list[str]:
@@ -582,6 +637,9 @@ def collect(
     # (g)
     problems += checkout_problems(root)
 
+    # (i)
+    problems += probe_problems(root)
+
     # (h)
     problems += tagging_problems(root)
     return problems
@@ -594,7 +652,8 @@ def check(root: Path) -> int:
         print(problem, file=sys.stderr)
     if not problems:
         print(
-            "primer.yaml, compose, the environment of CI and Settings agree;"
+            "primer.yaml, compose, the environment of CI, the probe of compose"
+            " and Settings agree;"
             f" exceptions: {', '.join(NOT_IN_COMPOSE)};"
             f" variables of accepts: {', '.join(ACCEPTED)};"
             f" optional: {', '.join(OPTIONAL)}"
@@ -786,6 +845,27 @@ DEFECTS: dict[str, tuple[Callable[[Path], None], Mapping[str, str]]] = {
 # planted defect of the variables of accepts, the checkouts and the runs of
 # accepts -> (the change, the accepted variables, a text the problem holds).
 NEW_DEFECTS: dict[str, tuple[Callable[[Path], None], Mapping[str, str], str]] = {
+    "the probe of compose without a variable of compose": (
+        _replace(PROBE_FILE, '    "VELPAY_CHANNEL_TARIFFS": "{}",\n', ""),
+        ACCEPTED,
+        "probes/test_compose.py STACK_ENV: no VELPAY_CHANNEL_TARIFFS,"
+        " a variable of docker-compose.yml",
+    ),
+    "the probe of compose with a key compose does not use": (
+        _replace(
+            PROBE_FILE,
+            '    "VELPAY_SERVER_ROLE": "test",\n',
+            '    "VELPAY_SERVER_ROLE": "test",\n    "PLANTED_KEY": "x",\n',
+        ),
+        ACCEPTED,
+        "probes/test_compose.py STACK_ENV: PLANTED_KEY is no variable of"
+        " docker-compose.yml",
+    ),
+    "the probe of compose with no STACK_ENV": (
+        _replace(PROBE_FILE, "STACK_ENV = {", "STACK_ENVIRONMENT = {"),
+        ACCEPTED,
+        "probes/test_compose.py STACK_ENV: no literal dict",
+    ),
     "Settings reading another variable than accepts gives": (
         _replace(
             SETTINGS_FILE,
@@ -1047,6 +1127,7 @@ OPTIONAL_DEFECTS: dict[str, tuple[Callable[[Path], None], Mapping[str, str], str
 COPIED = (
     PRIMER_YAML,
     COMPOSE,
+    PROBE_FILE,
     SETTINGS_FILE,
     MAIN_FILE,
     OVERRIDE,

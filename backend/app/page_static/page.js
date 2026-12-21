@@ -1,9 +1,16 @@
 // The payment page: binds logic.js to the document (DM-261). Text only --
 // textContent, never HTML; no listener of messages: the page reads nothing
 // a frame or a window sends.
+//
+// In the product's window (its parent is not itself: embedding is allowed
+// only in the product's origin, contract 3.4) the page shows no title of its
+// own, in no state -- the window has the product's. While the agent's page
+// is open in the page's frame, nothing of the page's is shown anywhere: the
+// frame takes the whole window, and the agent's page scrolls in it (DM-333).
 
 import {
   afterPayment,
+  agentInFrame,
   closeSignal,
   formatAmount,
   initial,
@@ -23,6 +30,7 @@ const meta = (name) => document.querySelector(`meta[name="${name}"]`).content;
 const productOrigin = targetOrigin(meta("velpay-product-origin"));
 const hosts = meta("velpay-agent-hosts").split(" ").filter((host) => host !== "");
 const token = tokenFrom(window.location.hash);
+const inProduct = window.parent !== window;
 const lang = langFrom(token);
 
 let texts = null;
@@ -79,6 +87,10 @@ function channelButton(channel) {
 }
 
 function render() {
+  const framed = agentInFrame(state);
+  show("head", !inProduct && !framed);
+  show("notice", !framed);
+  document.documentElement.classList.toggle("framed", framed);
   show("choose", state.screen === "channels");
   show("wait", state.screen === "wait");
   if (state.screen === "loading") {
@@ -99,8 +111,10 @@ function render() {
     );
   } else if (state.screen === "wait") {
     say("", "");
-    element("wait-text").textContent = texts.wait;
-    element("close").textContent = texts.close;
+    show("wait-text", !framed);
+    show("close", !framed);
+    element("wait-text").textContent = framed ? "" : texts.wait;
+    element("close").textContent = framed ? "" : texts.close;
   } else if (state.screen === "refused") {
     say(refusalText(texts, state.code), "refused");
   } else {
@@ -113,7 +127,7 @@ function signal(data) {
 }
 
 function act() {
-  const step = afterPayment(state, window.parent !== window);
+  const step = afterPayment(state, inProduct);
   for (const data of step.signals) {
     signal(data);
   }
@@ -202,6 +216,7 @@ async function loadTexts() {
 // a page that loads slowly never shows a failure it has not had (DM-281).
 async function run() {
   element("fallback").hidden = true;
+  show("head", !inProduct);
   const found = await loadTexts();
   if (found === null) {
     fail();
