@@ -249,6 +249,7 @@ def probe_keys(root: Path) -> list[str] | None:
     literal dict of strings."""
     tree = ast.parse((root / PROBE_FILE).read_text(encoding="utf-8"))
     for statement in tree.body:
+        value: ast.expr | None
         if isinstance(statement, ast.Assign):
             targets, value = statement.targets, statement.value
         elif isinstance(statement, ast.AnnAssign):
