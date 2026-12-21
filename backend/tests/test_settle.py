@@ -4,12 +4,19 @@ their journal rows and the fact -- measured in the database.
 
 The invoice is 50 000 EUR, the payment 50 750 EUR charged (fee 750) through
 ``c1``; the facts carry the invoice's amount (contract 5.4).
+
+Changed by DM-280: an outcome the payment's status does not take -- a
+repeat, ``pending`` past ``created``, a move the table does not allow -- is
+``kept`` before its amount is compared: a refund of part of a paid payment is
+not a mismatch. An outcome that moves the payment or ends its asks is
+compared first, as before.
 """
 
 import asyncio
 import logging
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import Final
 
 import pytest
 from sqlalchemy import text
@@ -319,6 +326,137 @@ def test_an_end_the_table_does_not_allow_is_nothing(
     assert state(migrated_db)["journal"] == []
     assert state(migrated_db)["facts"] == []
     assert state(migrated_db)["payment"] == payment
+
+
+# -- what the status does not take, before the amount (DM-280) -----------------------
+
+PART: Final = 20_000
+"""A refund of part of the payment's 50 750 EUR."""
+
+
+def ignored(caplog: pytest.LogCaptureFixture) -> list[object]:
+    return [
+        getattr(r, "ctx", None)
+        for r in caplog.records
+        if getattr(r, "event", "") == "payment.outcome_ignored"
+    ]
+
+
+@pytest.mark.parametrize("amount", [PART, 50_750, 60_000], ids=["part", "all", "more"])
+@pytest.mark.parametrize("result", ["declined", "expired", "cancelled"])
+def test_a_refund_of_a_paid_payment_is_kept_whatever_its_amount(
+    migrated_db: str, caplog: pytest.LogCaptureFixture, result: str, amount: int
+) -> None:
+    """The finding of DM-280: a refund (``declined``, as the adapter gives
+    ``Refunded``, ``RefundInProcessing``, ``Voided``) of a paid payment --
+    of part of it, all of it, or more -- is not taken: ``kept``, nothing
+    written, the line of an outcome not taken; ``amount`` ``differs`` when
+    it does, no number. Before, any other amount was ``mismatch``."""
+    ident = make(migrated_db, "approved", "paid")
+    with caplog.at_level(logging.WARNING, logger="app.settle"):
+        assert apply(migrated_db, ident, verified(ident, result, amount)) == "kept"
+    assert state(migrated_db)["journal"] == []
+    assert state(migrated_db)["facts"] == []
+    assert state(migrated_db)["payment"] == "approved"
+    line = {"payment": str(ident), "status": "approved", "result": result}
+    if amount != 50_750:
+        line["amount"] = "differs"
+    assert ignored(caplog) == [line]
+
+
+@pytest.mark.parametrize(
+    ("payment", "result"),
+    [("approved", "approved"), ("declined", "declined"), ("approved", "pending")],
+)
+@pytest.mark.parametrize(
+    ("amount", "currency"), [(50_751, "EUR"), (50_750, "USD")], ids=["amount", "cur"]
+)
+def test_a_repeat_of_another_amount_is_kept_and_told(
+    migrated_db: str,
+    caplog: pytest.LogCaptureFixture,
+    payment: str,
+    result: str,
+    amount: int,
+    currency: str,
+) -> None:
+    """A repeat -- the same end, or ``pending`` past it -- with another amount
+    or currency: nothing to change, ``kept``; the line tells it differs."""
+    ident = make(migrated_db, payment)
+    outcome = verified(ident, result, amount, currency)
+    with caplog.at_level(logging.WARNING, logger="app.settle"):
+        assert apply(migrated_db, ident, outcome) == "kept"
+    assert state(migrated_db)["journal"] == []
+    assert ignored(caplog) == [
+        {
+            "payment": str(ident),
+            "status": payment,
+            "result": result,
+            "amount": "differs",
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("payment", "result"),
+    [("approved", "approved"), ("declined", "declined"), ("approved", "pending")],
+)
+def test_a_repeat_of_the_same_amount_says_nothing(
+    migrated_db: str, caplog: pytest.LogCaptureFixture, payment: str, result: str
+) -> None:
+    """The twin: the same amount -- ``kept`` and no line, as before."""
+    ident = make(migrated_db, payment)
+    with caplog.at_level(logging.WARNING, logger="app.settle"):
+        assert apply(migrated_db, ident, verified(ident, result)) == "kept"
+    assert ignored(caplog) == []
+
+
+@pytest.mark.parametrize("result", ["approved", "declined"])
+def test_an_outcome_that_moves_the_payment_is_still_compared(
+    migrated_db: str, result: str
+) -> None:
+    """The order does not change what moves a payment: ``pending`` to an end
+    with another amount is ``mismatch``, nothing written."""
+    ident = make(migrated_db)
+    assert apply(migrated_db, ident, verified(ident, result, PART)) == "mismatch"
+    assert state(migrated_db)["journal"] == []
+    assert state(migrated_db)["payment"] == "pending"
+
+
+def test_an_answer_that_would_end_the_asks_is_still_compared(
+    migrated_db: str,
+) -> None:
+    """The agent's ``declined`` asked after the payment's end, of another
+    amount: it would end the asks (an answer understood, TZ 10.9) --
+    compared first: ``mismatch``, the ask stays open. The same amount ends
+    it."""
+    ident = make(migrated_db)
+    assert apply(migrated_db, ident, verified(ident, "declined")) == "applied"
+    asked = LATER + timedelta(minutes=1)
+    later = LATER + timedelta(minutes=2)
+    odd = verified(ident, "declined", PART)
+    assert apply(migrated_db, ident, odd, at=later, asked_at=asked) == "mismatch"
+    assert open_kinds(migrated_db) == ["control"]
+    right = verified(ident, "declined")
+    assert apply(migrated_db, ident, right, at=later, asked_at=asked) == "kept"
+    assert open_kinds(migrated_db) == []
+
+
+def open_kinds(url: str) -> list[str]:
+    async def go() -> list[str]:
+        engine = make_engine(url)
+        try:
+            async with engine.connect() as conn:
+                rows = await conn.execute(
+                    text(
+                        "SELECT kind FROM payment_asks WHERE ended_at IS NULL"
+                        " ORDER BY kind"
+                    )
+                )
+                return [str(kind) for kind in rows.scalars()]
+        finally:
+            await engine.dispose()
+
+    return asyncio.run(go())
 
 
 # -- pending --------------------------------------------------------------------------

@@ -182,6 +182,28 @@ async def _end(
         )
 
 
+def _ignored(
+    payment_id: uuid.UUID, status: str, result: str, *, same: bool, allowed: bool
+) -> None:
+    """The line of an outcome the payment's status does not take: a move the
+    table does not allow -- a refund of a paid payment, TZ 13.3 -- or any
+    whose amount or currency is not the payment's (DM-280: ``amount``
+    ``differs``, no number); a repeat of the same amount says nothing, as
+    before."""
+    if same and allowed:
+        return
+    ctx = {"payment": str(payment_id), "status": status, "result": result}
+    if not same:
+        ctx["amount"] = "differs"
+    logger.warning(
+        "payment %s is %s: %s is not taken",
+        payment_id,
+        status,
+        result,
+        extra={"event": "payment.outcome_ignored", "ctx": ctx},
+    )
+
+
 async def settle(
     conn: AsyncConnection,
     payment_id: uuid.UUID,
@@ -244,31 +266,31 @@ async def settle(
         )
         return "applied"
 
-    if outcome.amount != payment.charge or outcome.currency != payment.currency:
-        return "mismatch"
     result = outcome.result
-    if asked_at is not None and status in UNPAID and result in UNPAID:
+    same = outcome.amount == payment.charge and outcome.currency == payment.currency
+    asks_end = asked_at is not None and status in UNPAID and result in UNPAID
+    repeat = status == result or (result == "pending" and status != "created")
+    origin = "pending" if status == "created" else status
+    taken = repeat or result == "pending" or allowed("payment", origin, result)
+    # What the outcome cannot change is kept before its amount is compared
+    # (DM-280): nothing is written of it whatever the amount -- a refund of
+    # part of a paid payment is not a mismatch. An answer that ends the asks
+    # changes them: compared first (TZ 10.9, an answer understood).
+    if not asks_end and (repeat or not taken):
+        _ignored(payment_id, status, result, same=same, allowed=taken)
+        return "kept"
+    if not same:
+        return "mismatch"
+    if asks_end:
         await _end(conn, payment_id, "unpaid", ASK_KINDS, asked_at, at)
+    if repeat:
+        return "kept"
+    if not taken:
+        _ignored(payment_id, status, result, same=same, allowed=taken)
+        return "kept"
     if result == "pending":
-        if status != "created":
-            return "kept"
         await move("pending")
         return "applied"
-    if status == result:
-        return "kept"
-    origin = "pending" if status == "created" else status
-    if not allowed("payment", origin, result):
-        logger.warning(
-            "payment %s is %s: %s is not taken",
-            payment_id,
-            status,
-            result,
-            extra={
-                "event": "payment.outcome_ignored",
-                "ctx": {"payment": str(payment_id), "status": status, "result": result},
-            },
-        )
-        return "kept"
     if (
         result == "approved"
         and status in UNPAID

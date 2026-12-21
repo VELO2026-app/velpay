@@ -1169,6 +1169,95 @@ def test_the_text_of_a_number_is_what_decimal_gave(number: str) -> None:
     assert module._text(found["n"], "n") == str(Decimal(number)) == number
 
 
+# -- the refund callback the stand recorded (DM-280) -------------------------------
+
+STAND_REFUND: Final = (
+    b'{"merchantAccount":"test_merch_n1","orderReference":'
+    b'"f2762378-318a-4538-ac9d-22604c8c5013",'
+    b'"merchantSignature":"a616baf7476741b9af8cd8a422baf6a5","amount":1,'
+    b'"currency":"UAH","authCode":"737310","email":null,"phone":null,'
+    b'"createdDate":1797344147,"processingDate":1797345437,"cardPan":"",'
+    b'"cardType":null,"issuerBankCountry":null,"issuerBankName":null,'
+    b'"recToken":"","transactionStatus":"Refunded","reason":"Ok",'
+    b'"reasonCode":1100,"fee":0,"paymentSystem":"card",'
+    b'"acquirerBankName":"WayForPay","cardProduct":"debit","clientName":null}'
+)
+"""The agent's callback of the full refund of a payment of 1.00 UAH of the
+stand, recorded on 2026-12-15 (the Linear document of PAYMENTS of the
+refund callback of the stand, 2026-12-15, byte for byte); the merchant is the
+public test one ([T]), its fields of a person came empty."""
+STAND_REFUND_ORDER: Final = uuid.UUID("f2762378-318a-4538-ac9d-22604c8c5013")
+STAND_PART_SIGNATURE: Final = "3a3e157e37a56d8b3f13ebdbbdce1d0a"
+"""openssl of ``test_merch_n1;f2762378-318a-4538-ac9d-22604c8c5013;0.4;UAH;
+737310;;Refunded;1100`` with the public key: the refund of 0.40 of it."""
+
+
+def test_the_refund_callback_of_the_stand_is_signed_as_recorded() -> None:
+    """The recorded signature is the rule of [P] with the public key over
+    the base line written out (openssl gave the same literal)."""
+    assert signed_by_hand(
+        "test_merch_n1",
+        "f2762378-318a-4538-ac9d-22604c8c5013",
+        "1",
+        "UAH",
+        "737310",
+        "",
+        "Refunded",
+        "1100",
+    ) == ("a616baf7476741b9af8cd8a422baf6a5")
+
+
+def test_the_refund_callback_of_the_stand_is_declined() -> None:
+    """The full refund of the stand: verified, ``declined``, 100 minor units
+    of UAH -- the amount of the payment."""
+    adapter, _ = make()
+    assert run(adapter.parse_callback(raw(STAND_REFUND))) == Verified(
+        payment_id=STAND_REFUND_ORDER, result="declined", amount=100, currency="UAH"
+    )
+
+
+def test_a_refund_of_part_in_the_form_of_the_stand_is_declined() -> None:
+    """An assumption to check on the stand (DM-263): a refund of part is the
+    same form with another ``amount`` -- 0.40, signed by the rule: verified,
+    ``declined``, 40."""
+    body = changed_body(
+        STAND_REFUND, amount=Decimal("0.4"), merchantSignature=STAND_PART_SIGNATURE
+    )
+    adapter, _ = make()
+    assert run(adapter.parse_callback(raw(body))) == Verified(
+        payment_id=STAND_REFUND_ORDER, result="declined", amount=40, currency="UAH"
+    )
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        STAND_REFUND,
+        changed_body(
+            STAND_REFUND, amount=Decimal("0.4"), merchantSignature=STAND_PART_SIGNATURE
+        ),
+    ],
+    ids=["all", "part"],
+)
+def test_the_refund_of_the_stand_over_a_paid_payment_is_kept(
+    migrated_db: str, body: bytes
+) -> None:
+    """DM-280: the verdict of the stand's refund over a payment already paid
+    -- here of another charge and currency (50 750 EUR) -- is not taken:
+    ``kept``, nothing compared. Before, the amount came first: ``mismatch``."""
+    adapter, _ = make()
+    verdict = run(adapter.parse_callback(raw(body)))
+    assert isinstance(verdict, Verified)
+    ident = make_payment(migrated_db, "approved", "paid")
+    ours = Verified(
+        payment_id=ident,
+        result=verdict.result,
+        amount=verdict.amount,
+        currency=verdict.currency,
+    )
+    assert apply(migrated_db, ident, ours) == "kept"
+
+
 # -- the log of a call (DM-313) ----------------------------------------------------
 
 

@@ -54,8 +54,11 @@ Two transactions and the agent's call between them, never under a lock:
    (``app.ledger.orders_of``, DM-315) -- as many as its ``per_minute`` is
    ``agent_unavailable``, nothing written: a token is cheap, the merchant's
    standing with its agent is not; the payment is written
-   ``created`` with the amount charged, the fee and the currency of now --
-   committed, so a callback that comes at once finds it;
+   ``created`` with the amount charged, the fee and the currency of now, at
+   the moment read under these locks (DM-331: the wait for the pool and for
+   the invoice is before it, the call right after the commit -- the window
+   of ``attempt_open`` and the terms run from it, not from the request's
+   start) -- committed, so a callback that comes at once finds it;
 2. ``create_payment`` through the boundary -- the item's name is the
    Brand's ``item_name`` in the invoice's language (TZ 13.12, DM-262), or
    the neutral one where the Brand has a gap (``Brand.item_name``, DM-292);
@@ -283,6 +286,12 @@ async def page_payment(request: Request) -> JSONResponse:
             if orders >= limit:
                 state.throttle.refused(through, orders, limit, at)
                 return refused("agent_unavailable")
+            # The moment of the attempt, read under every lock of this
+            # transaction (DM-331): the wait for the pool and for the
+            # invoice is behind it, the agent's call right after the commit.
+            # The window of ``attempt_open``, the term of an attempt with no
+            # action and the term of its action are counted from it.
+            called = state.clock()
             payment_id = await create_payment(
                 conn,
                 invoice_id=invoice_id,
@@ -291,7 +300,7 @@ async def page_payment(request: Request) -> JSONResponse:
                 charge=quote.charge,
                 fee=quote.fee,
                 currency=state.active.profile.currency,
-                at=at,
+                at=called,
             )
     except RefusalError as refusal:
         return refused(refusal.code)
@@ -327,7 +336,7 @@ async def page_payment(request: Request) -> JSONResponse:
                 kind=action.kind,
                 url=action.url,
                 params=action.params,
-                expires_at=at + timedelta(seconds=payment_request.lifetime_s),
+                expires_at=called + timedelta(seconds=payment_request.lifetime_s),
                 at=done,
             )
         if status == "created":
@@ -337,7 +346,7 @@ async def page_payment(request: Request) -> JSONResponse:
             )
             if action is None:
                 await open_control(
-                    conn, payment_id, at, payment_request.lifetime_s, done
+                    conn, payment_id, called, payment_request.lifetime_s, done
                 )
                 await append_fact(
                     conn,
@@ -365,7 +374,9 @@ def _lives(state: PageState, row: _Open, at: datetime) -> bool:
 
 def _opening(state: PageState, row: _Open, at: datetime) -> bool:
     """Whether the attempt of ``row``, with no action, may still be at its
-    call of ``create_payment``: younger than the call's timeout."""
+    call of ``create_payment``: younger than the call's timeout -- from its
+    ``created_at``, the moment read under the locks of its first
+    transaction, right before the call (DM-331)."""
     limit = state.connections.limits(row.connection)["create_payment"]
     return at - row.created_at < timedelta(seconds=limit)
 

@@ -9,6 +9,10 @@ migration 0004), with the term the agent was given (``expires_at``).
 
 The agent is the strict fake: a call the test did not plan, or one planned
 and not made, is red -- "the agent is not called" is measured, not assumed.
+
+Changed by DM-331: the moment of an attempt is read under the locks of its
+first transaction -- the window of ``attempt_open`` and its terms run from
+it, not from the start of a request that waited for the invoice.
 """
 
 import asyncio
@@ -383,6 +387,73 @@ def test_two_choices_of_one_channel_at_once_make_one_order(
     assert codes == [200, 422]
     assert (422, {"code": "attempt_open"}) in results
     assert counts(migrated_db) == (2, 2)
+
+
+def test_a_choice_that_waited_for_the_invoice_holds_its_channel_while_called(
+    client: TestClient, migrated_db: str, clock: Clock
+) -> None:
+    """DM-331 (review 3, 2.3): the window of ``attempt_open`` is counted from
+    the moment the attempt is written under its locks, not from the start of
+    the request. A third holder keeps the invoice's row; a choice of ``card``
+    waits for it past the fake's timeout of ``create_payment`` (0.3 s: the
+    clock moved 1 s); it is let go, the agent is called -- and while the call
+    runs the same channel is chosen again: ``attempt_open``, one order (the
+    strict fake plans one call). Before, the window ran from the request's
+    start: over, a second attempt and a second order at the agent. The
+    attempt's ``created_at`` and its action's term are of that moment."""
+    opened(client, "qr")  # the invoice is registered
+    calling = threading.Event()
+    answer = threading.Event()
+
+    async def called() -> None:
+        calling.set()
+        await asyncio.to_thread(answer.wait, 10)
+
+    script("c1").expect("create_payment", returns=ACTION, runs=called)
+    locked = threading.Event()
+    release = threading.Event()
+
+    def holder() -> None:
+        async def go() -> None:
+            engine = make_engine(migrated_db)
+            try:
+                async with engine.begin() as conn:
+                    await conn.execute(
+                        text("SELECT 1 FROM invoices WHERE key = 'k-1' FOR UPDATE")
+                    )
+                    locked.set()
+                    await asyncio.to_thread(release.wait, 10)
+            finally:
+                await engine.dispose()
+
+        asyncio.run(go())
+
+    hold = threading.Thread(target=holder)
+    hold.start()
+    assert locked.wait(10)
+    first: list[tuple[int, object]] = []
+    waiting = threading.Thread(target=lambda: first.append(pay(client)))
+    waiting.start()
+    waiting.join(0.5)
+    assert first == []  # it waits for the invoice
+    clock.move(1)
+    release.set()
+    hold.join(10)
+    assert calling.wait(10)
+    try:
+        again = pay(client)
+    finally:
+        answer.set()
+        waiting.join(10)
+    assert again == (422, {"code": "attempt_open"})
+    assert [code for code, _ in first] == [200]
+    assert counts(migrated_db) == (2, 2)
+    moment = NOW + timedelta(seconds=1)  # read under the invoice's lock
+    assert query(
+        migrated_db,
+        "SELECT p.created_at, a.expires_at FROM payments p"
+        " JOIN payment_actions a ON a.payment_id = p.id WHERE p.channel = 'card'",
+    ) == [(moment, moment + timedelta(seconds=LIFETIME))]
 
 
 def test_the_action_is_kept_when_a_callback_came_first(

@@ -33,7 +33,7 @@ of an instance. The models are strict: ``1.5`` is not the string ``"1.5"``
 and ``true`` is not ``1``. An unknown field is refused.
 """
 
-from typing import Annotated, Literal, Self
+from typing import Annotated, Final, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -81,15 +81,31 @@ class Health(_Closed):
     retry_s: int = Field(ge=1, description="seconds between tries of an unhealthy one")
 
 
+MIN_LIFETIME_S: Final = 20
+"""The least ``attempt.lifetime_s`` (DM-331): twice the core's timeout of
+``create_payment`` (``app.agents.boundary.TIMEOUTS``, 10 s; an agent's type
+may only lower it) -- the call and a choice made again. Shorter, the action
+of an attempt whose call took its whole timeout would end before it was
+written (``ck_payment_actions_expires_at``): an error of the page and an
+order at the agent nobody pays. A number, not the import of the timeout:
+``boundary`` reads these models; a test binds the two."""
+
+
 class Attempt(_Closed):
     """How long an attempt to pay lives at the agent (TZ 13.13, DM-260): the
     adapter gives the agent this number with the payment, and the core
     expires a pending attempt the agent does not know after it. How many new
     attempts -- orders at the agent -- the connection takes in any 60
     seconds (DM-315): over it the page is refused before the agent is
-    called. Properties of the merchant account -- no default (TZ 3.6)."""
+    called. Properties of the merchant account -- no default (TZ 3.6). The
+    lifetime is at least 20 seconds: twice the core's timeout of a call of
+    the agent (DM-331)."""
 
-    lifetime_s: int = Field(ge=1, description="seconds an attempt lives at the agent")
+    lifetime_s: int = Field(
+        ge=MIN_LIFETIME_S,
+        description="seconds an attempt lives at the agent, at least twice the"
+        " core's timeout of a call of the agent",
+    )
     per_minute: int = Field(
         ge=1, description="new orders at the agent in any 60 seconds, at most"
     )

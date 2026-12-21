@@ -22,6 +22,10 @@ answers, the callback is taken, and the ask stays until an answer velpay
 understands (``tests/test_late_ask.py``). The tests below that said "not
 taken, the agent sends it again" now say "taken, the ask open".
 
+Changed by DM-280: a refund of a paid payment is not taken whatever its
+amount -- of part of it as of all -- before the amount is compared: taken,
+never ``503``.
+
 The agent is the strict fake: a ``status`` the test did not plan is red, and
 one planned and not made is red too. The fake's verdicts are the core's
 outcomes, as the adapter of the first agent gives them: a refund, a void, a
@@ -408,6 +412,41 @@ def test_approved_after_the_payment_and_a_refund_changes_nothing(
     assert callback(client, verified(ident)) == (200, b"accept")
     assert callback(client, verified(ident, "declined")) == (200, b"accept")
     assert rows(migrated_db)["facts"] == [PAID]
+
+
+@pytest.mark.parametrize("amount", [20_000, 50_750], ids=["part", "all"])
+def test_a_refund_callback_of_a_paid_payment_is_taken_whatever_its_amount(
+    client: TestClient,
+    migrated_db: str,
+    caplog: pytest.LogCaptureFixture,
+    amount: int,
+) -> None:
+    """DM-280: a success, then the agent's refund of part of it or of all:
+    taken (``accept``, never ``503``), nothing written, no
+    ``callback.mismatch`` -- the line of an outcome not taken, ``amount``
+    ``differs`` for the part. The agent is not asked (the strict fake plans
+    no ``status``)."""
+    ident = attempt(client)
+    assert callback(client, verified(ident)) == (200, b"accept")
+    with caplog.at_level(logging.INFO):
+        refund = verified(ident, "declined", amount)
+        assert callback(client, refund) == (200, b"accept")
+    assert rows(migrated_db)["facts"] == [PAID]
+    assert events(caplog, "callback.mismatch") == []
+    line: dict[str, str] = {
+        "payment": str(ident),
+        "status": "approved",
+        "result": "declined",
+    }
+    if amount != 50_750:
+        line["amount"] = "differs"
+    assert events(caplog, "payment.outcome_ignored") == [line]
+    [received] = [
+        ctx
+        for ctx in events(caplog, "callback.received")
+        if isinstance(ctx, dict) and ctx.get("verdict") == "declined"
+    ]
+    assert isinstance(received, dict) and received["outcome"] == "kept"
 
 
 # -- the reconciliation --------------------------------------------------------------
