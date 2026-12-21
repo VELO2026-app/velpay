@@ -8,6 +8,12 @@ given to the loader and to ``create_app`` in place of the registry. It lives
 here, never in ``app/`` nor in the runtime image (DM-255, the answer to the
 gate, 10). Its adapter is a strict fake driven by a ``Script`` per connection
 (DM-258): its timeouts are lowered to 0.3 s, as an agent's type may.
+
+Changed by DM-347: a test whose fake does work of its own inside a call --
+a transaction in the database while the agent is asked -- takes
+``PATIENT_AGENTS``: the same fake with the core's timeout for that call.
+Under 0.3 s a loaded runner cancelled such work midway (``wait_for``), and
+the test failed on its own fixture, not on velpay.
 """
 
 import asyncio
@@ -15,16 +21,18 @@ import json
 import time
 import uuid
 from collections import deque
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from pathlib import Path
 
 import yaml
 from pydantic import BaseModel, ConfigDict
 
+from app.agents.boundary import TIMEOUTS
 from app.agents.interface import (
     AgentType,
+    Call,
     CallbackRefused,
     Connection,
     HttpClient,
@@ -170,6 +178,23 @@ FAKE = AgentType(
     },
 )
 AGENTS = {"fakeagent": Known(FAKE, frozenset({"fakeagent", "fakeword"}))}
+
+
+def agents_with(timeouts: Mapping[Call, float]) -> dict[str, Known]:
+    """``AGENTS`` with the fake's timeouts of ``timeouts`` changed; every
+    other call keeps its 0.3 s."""
+    known = AGENTS["fakeagent"]
+    agent = replace(known.agent, timeouts={**known.agent.timeouts, **timeouts})
+    return {"fakeagent": replace(known, agent=agent)}
+
+
+PATIENT_AGENTS = agents_with(
+    {"status": TIMEOUTS["status"], "create_payment": TIMEOUTS["create_payment"]}
+)
+"""The fake with the core's timeouts of ``status`` and ``create_payment``
+(10 s, the most an agent's type may have): for a test whose fake does work
+of its own -- in the database -- inside those calls (DM-347). The order of
+the events is the test's; the timeout is a bound, never a wait."""
 
 MANIFEST = 'schema: 1\ncontract: "1.0"\n'
 

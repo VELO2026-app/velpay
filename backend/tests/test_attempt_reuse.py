@@ -19,7 +19,7 @@ import asyncio
 import json
 import threading
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -29,11 +29,20 @@ from sqlalchemy import text
 from starlette.types import ASGIApp
 
 from app.agents.interface import PageAction
+from app.agents.registry import Known
 from app.database import make_engine
 from app.ledger import create_payment, transition
 from app.main import create_app
 from tests.conftest import MARKER, TEST_ENV, client_for, make_settings, package_tariffs
-from tests.fakes import AGENTS, channel, connection, profile, script, write_set
+from tests.fakes import (
+    AGENTS,
+    PATIENT_AGENTS,
+    channel,
+    connection,
+    profile,
+    script,
+    write_set,
+)
 from tests.test_invoice_page import CARD, NOW, QR, token
 
 ACTION = PageAction(kind="external", url="https://pay.fake-agent.example/pay/1")
@@ -65,6 +74,7 @@ def make(
     clock: Clock,
     channels: list[dict[str, object]],
     lifetime_s: int = LIFETIME,
+    agents: Mapping[str, Known] = AGENTS,
 ) -> ASGIApp:
     """The app over ``c1`` and ``c2``, the profile of ``channels``."""
     used = {str(each.get("connection", "c1")) for each in channels}
@@ -82,7 +92,7 @@ def make(
             "VELPAY_CONNECTION_SECRETS": json.dumps(secrets),
         }
     )
-    return create_app(settings, url, AGENTS, clock=clock)
+    return create_app(settings, url, agents, clock=clock)
 
 
 @pytest.fixture
@@ -105,6 +115,17 @@ def no_reconciliation(monkeypatch: pytest.MonkeyPatch) -> None:
 def client(tmp_path: Path, migrated_db: str, clock: Clock) -> Iterator[TestClient]:
     channels = [CARD, QR, APPLE, GOOGLE, DOWN]
     yield from client_for(make(tmp_path / "set", migrated_db, clock, channels))
+
+
+@pytest.fixture
+def patient_client(
+    tmp_path: Path, migrated_db: str, clock: Clock
+) -> Iterator[TestClient]:
+    """The app whose fake creates a payment under the core's timeout (10 s):
+    the test does work inside that call (DM-347)."""
+    channels = [CARD, QR, APPLE, GOOGLE, DOWN]
+    app = make(tmp_path / "set", migrated_db, clock, channels, agents=PATIENT_AGENTS)
+    yield from client_for(app)
 
 
 def pay(
@@ -390,17 +411,21 @@ def test_two_choices_of_one_channel_at_once_make_one_order(
 
 
 def test_a_choice_that_waited_for_the_invoice_holds_its_channel_while_called(
-    client: TestClient, migrated_db: str, clock: Clock
+    patient_client: TestClient, migrated_db: str, clock: Clock
 ) -> None:
     """DM-331 (review 3, 2.3): the window of ``attempt_open`` is counted from
     the moment the attempt is written under its locks, not from the start of
     the request. A third holder keeps the invoice's row; a choice of ``card``
-    waits for it past the fake's timeout of ``create_payment`` (0.3 s: the
-    clock moved 1 s); it is let go, the agent is called -- and while the call
+    waits for it past the fake's timeout of ``create_payment`` (10 s: the
+    clock moved 11 s); it is let go, the agent is called -- and while the call
     runs the same channel is chosen again: ``attempt_open``, one order (the
     strict fake plans one call). Before, the window ran from the request's
     start: over, a second attempt and a second order at the agent. The
-    attempt's ``created_at`` and its action's term are of that moment."""
+    attempt's ``created_at`` and its action's term are of that moment.
+    Changed by DM-347: the fake waits inside ``create_payment`` for the
+    second choice -- under the core's timeout (``patient_client``), never
+    cut by 0.3 s; the window is the same timeout, so the clock moves 11 s."""
+    client = patient_client
     opened(client, "qr")  # the invoice is registered
     calling = threading.Event()
     answer = threading.Event()
@@ -436,7 +461,7 @@ def test_a_choice_that_waited_for_the_invoice_holds_its_channel_while_called(
     waiting.start()
     waiting.join(0.5)
     assert first == []  # it waits for the invoice
-    clock.move(1)
+    clock.move(11)
     release.set()
     hold.join(10)
     assert calling.wait(10)
@@ -448,7 +473,7 @@ def test_a_choice_that_waited_for_the_invoice_holds_its_channel_while_called(
     assert again == (422, {"code": "attempt_open"})
     assert [code for code, _ in first] == [200]
     assert counts(migrated_db) == (2, 2)
-    moment = NOW + timedelta(seconds=1)  # read under the invoice's lock
+    moment = NOW + timedelta(seconds=11)  # read under the invoice's lock
     assert query(
         migrated_db,
         "SELECT p.created_at, a.expires_at FROM payments p"
@@ -457,11 +482,15 @@ def test_a_choice_that_waited_for_the_invoice_holds_its_channel_while_called(
 
 
 def test_the_action_is_kept_when_a_callback_came_first(
-    client: TestClient, migrated_db: str
+    patient_client: TestClient, migrated_db: str
 ) -> None:
     """The agent's callback moves the payment while its call is answered:
     the second transaction finds it ``pending`` -- no transition, the
-    action is kept all the same, and a second choice gets it."""
+    action is kept all the same, and a second choice gets it. Changed by
+    DM-347: the callback's transaction runs inside the fake's
+    ``create_payment`` -- under the core's timeout (``patient_client``),
+    never cut by 0.3 s."""
+    client = patient_client
 
     async def callback_first() -> None:
         engine = make_engine(migrated_db)

@@ -12,7 +12,7 @@ import base64
 import hashlib
 import hmac
 import json
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -21,6 +21,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 from starlette.types import ASGIApp
 
+from app.agents.registry import Known
 from app.configuration.models import Profile
 from app.database import make_engine
 from app.invoices import accept, check
@@ -97,9 +98,12 @@ def make_app(
     channels: list[dict[str, object]],
     currency: str = "EUR",
     role: str = "test",
+    agents: Mapping[str, Known] = AGENTS,
 ) -> ASGIApp:
     """``role`` -- ``VELPAY_SERVER_ROLE``: the test server's log keeps raw
-    bodies, any other's never (DM-313)."""
+    bodies, any other's never (DM-313); ``agents`` -- the registry, the fake
+    of ``tests.fakes`` by default (DM-347: ``PATIENT_AGENTS`` for a fake that
+    does work inside a call)."""
     write_set(root, {"c1": connection()}, {"p1": profile(*channels, currency=currency)})
     settings = make_settings(
         {
@@ -110,7 +114,7 @@ def make_app(
             "VELPAY_SERVER_ROLE": role,
         }
     )
-    return create_app(settings, url, AGENTS, clock=lambda: NOW)
+    return create_app(settings, url, agents, clock=lambda: NOW)
 
 
 @pytest.fixture

@@ -22,7 +22,7 @@ from app.agents.interface import PageAction, PaymentRequest, Verified
 from app.database import make_engine
 from app.settle import settle
 from tests.conftest import client_for, query_scalar
-from tests.fakes import ANY, script
+from tests.fakes import ANY, PATIENT_AGENTS, script
 from tests.test_invoice_page import CHANNELS, NOW, make_app, raw_token, token
 
 ACTION = PageAction(kind="external", url="https://pay.fake-agent.example/pay/1")
@@ -32,6 +32,14 @@ EMBEDDED = PageAction(kind="embedded", params={"widget": "w-1"})
 @pytest.fixture
 def client(tmp_path: Path, migrated_db: str) -> Iterator[TestClient]:
     yield from client_for(make_app(tmp_path / "set", migrated_db, CHANNELS))
+
+
+@pytest.fixture
+def patient_client(tmp_path: Path, migrated_db: str) -> Iterator[TestClient]:
+    """The app whose fake creates a payment under the core's timeout: the
+    test does work in the database inside that call (DM-347)."""
+    app = make_app(tmp_path / "set", migrated_db, CHANNELS, agents=PATIENT_AGENTS)
+    yield from client_for(app)
 
 
 def pay(client: TestClient, tok: str, channel: object = "card") -> tuple[int, object]:
@@ -168,10 +176,13 @@ def test_an_agent_not_reached_fails_the_attempt_with_its_fact(
 
 
 def test_the_agent_is_called_with_the_payment_committed_and_nothing_held(
-    client: TestClient, migrated_db: str
+    patient_client: TestClient, migrated_db: str
 ) -> None:
     """While the agent is called: the payment is there for a callback, and
-    the invoice's row can be taken at once (NOWAIT)."""
+    the invoice's row can be taken at once (NOWAIT). Changed by DM-347: the
+    test reads the database inside the fake's ``create_payment`` -- under
+    the core's timeout (``patient_client``), never cut by 0.3 s."""
+    client = patient_client
     seen: dict[str, object] = {}
 
     async def meanwhile() -> None:
@@ -201,11 +212,14 @@ def test_the_agent_is_called_with_the_payment_committed_and_nothing_held(
 
 
 def test_a_callback_that_comes_before_the_page_moves_on_is_kept(
-    client: TestClient, migrated_db: str
+    patient_client: TestClient, migrated_db: str
 ) -> None:
     """The agent's callback is settled while the page waits for the agent;
     the page then finds the payment no longer ``created`` and writes
-    nothing."""
+    nothing. Changed by DM-347: the callback's transaction runs inside the
+    fake's ``create_payment`` -- under the core's timeout
+    (``patient_client``), never cut by 0.3 s."""
+    client = patient_client
 
     async def callback_first() -> None:
         engine = make_engine(migrated_db)

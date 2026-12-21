@@ -39,7 +39,7 @@ import asyncio
 import itertools
 import logging
 import uuid
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -49,6 +49,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.agents.interface import OrderOdd, Unknown, Verified
+from app.agents.registry import Known
 from app.database import make_engine
 from app.main import create_app
 from app.settle import settle
@@ -59,7 +60,7 @@ from tests.conftest import (
     package_tariffs,
     query_scalar,
 )
-from tests.fakes import AGENTS, connection, profile, script, write_set
+from tests.fakes import AGENTS, PATIENT_AGENTS, connection, profile, script, write_set
 from tests.test_callback import REPLY, attempt, call, verified
 from tests.test_invoice_page import CHANNELS, NOW, SECRETS, make_app
 from tests.test_payment_page import rows
@@ -77,9 +78,22 @@ def ticking() -> Callable[[], datetime]:
     return lambda: NOW + timedelta(milliseconds=next(steps))
 
 
-@pytest.fixture
-def client(tmp_path: Path, migrated_db: str) -> Iterator[TestClient]:
-    root = write_set(tmp_path / "set", {"c1": connection()}, {"p1": profile(*CHANNELS)})
+@pytest.fixture(autouse=True)
+def no_reconciliation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The app's own reconciliation is not under test here (DM-347): its
+    step on a timer is no event a test orders. The reconciliation of this
+    file is ``World``'s, step by step."""
+
+    async def idle(self: object) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr("app.reconcile.Reconciler.run", idle)
+
+
+def app_client(
+    root: Path, url: str, agents: Mapping[str, Known] = AGENTS
+) -> Iterator[TestClient]:
+    root = write_set(root, {"c1": connection()}, {"p1": profile(*CHANNELS)})
     settings = make_settings(
         {
             **TEST_ENV,
@@ -88,7 +102,19 @@ def client(tmp_path: Path, migrated_db: str) -> Iterator[TestClient]:
             "VELPAY_CONNECTION_SECRETS": SECRETS,
         }
     )
-    yield from client_for(create_app(settings, migrated_db, AGENTS, clock=ticking()))
+    yield from client_for(create_app(settings, url, agents, clock=ticking()))
+
+
+@pytest.fixture
+def client(tmp_path: Path, migrated_db: str) -> Iterator[TestClient]:
+    yield from app_client(tmp_path / "set", migrated_db)
+
+
+@pytest.fixture
+def patient_client(tmp_path: Path, migrated_db: str) -> Iterator[TestClient]:
+    """The app whose fake asks ``status`` under the core's timeout: the test
+    does work in the database inside that call (DM-347)."""
+    yield from app_client(tmp_path / "set", migrated_db, PATIENT_AGENTS)
 
 
 def callback(
@@ -356,11 +382,16 @@ def test_status_changed_after_asking_is_taken_and_asked_on(
 
 
 def test_another_approval_while_asking_is_taken_once(
-    client: TestClient, migrated_db: str
+    patient_client: TestClient, migrated_db: str
 ) -> None:
     """While the agent is asked, another callback's question pays the
     payment: this one finds it ``approved`` -- taken, nothing written, one
-    ``invoice.paid``."""
+    ``invoice.paid``. Changed by DM-347: the other question's transaction
+    runs inside the fake's ``status``; under its 0.3 s a loaded runner
+    cancelled it midway -- no ``invoice.paid``, the test red on its own
+    fixture (9 of 500 under load). The fake asks under the core's timeout
+    now (``PATIENT_AGENTS``); the order and the check are the same."""
+    client = patient_client
     ident = ended(client)
 
     async def another() -> None:
@@ -475,7 +506,9 @@ def test_reconcile_answer_before_the_end_is_stale(
     """The race of the gate: the step asks a ``pending`` payment (a success
     at ``LATE``); the callback of a refund writes ``declined`` a second
     later, and the agent's answer comes a second after that; the step asked
-    before the end -- nothing written, ``reconcile.stale``."""
+    before the end -- nothing written, ``reconcile.stale``. Changed by
+    DM-347: the end is written inside the fake's ``status`` -- the world's
+    fake asks under the core's timeout (``world``)."""
     [ident] = payments(migrated_db, ("c1", 0))
     after = LATE + timedelta(seconds=1)
     end = _end_at(migrated_db, ident, after)
@@ -502,7 +535,10 @@ def test_reconcile_answer_after_the_end_is_taken(
     world: World, migrated_db: str
 ) -> None:
     """The other order: the end is written a second before the question --
-    the agent's success is the present, a late payment."""
+    the agent's success is the present, a late payment. Changed by DM-347:
+    the end is written inside the fake's ``status``; under 0.3 s a loaded
+    runner cancelled it (2 of 100) -- the world's fake asks under the core's
+    timeout (``world``)."""
     [ident] = payments(migrated_db, ("c1", 0))
     before = LATE - timedelta(seconds=1)
     script("c1").expect(
@@ -517,7 +553,9 @@ def test_reconcile_answer_after_the_end_is_taken(
 
 @pytest.fixture
 def world(tmp_path: Path, migrated_db: str) -> Iterator[World]:
-    made = World(tmp_path / "set", migrated_db)
+    """Changed by DM-347: its fake asks ``status`` under the core's timeout --
+    each test of it does work in the database inside that call."""
+    made = World(tmp_path / "set", migrated_db, agents=PATIENT_AGENTS)
     yield made
     asyncio.run(made.client.aclose())
     asyncio.run(made.engine.dispose())

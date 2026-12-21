@@ -17,7 +17,7 @@ test did not plan, or one planned and not asked, is red.
 import asyncio
 import logging
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.agents.boundary import Connections
 from app.agents.interface import Verified
+from app.agents.registry import Known
 from app.configuration.loader import read_set, resolve
 from app.database import make_engine
 from app.ledger import create_invoice, create_payment, transition
@@ -55,9 +56,17 @@ class World:
     """One reconciler over ``c1`` (healthy) and the disabled ``c2``; its
     clock is ``at`` (``LATE`` unless a test moves it). Changed by DM-282:
     ``lifetime_s`` of the connections and ``at`` are a test's to set -- the
-    term of an order is what an odd answer is ended by."""
+    term of an order is what an odd answer is ended by. Changed by DM-347:
+    ``agents`` -- the registry, the fake by default (``PATIENT_AGENTS`` for
+    a fake that does work inside a call)."""
 
-    def __init__(self, root: Path, url: str, lifetime_s: int = 900) -> None:
+    def __init__(
+        self,
+        root: Path,
+        url: str,
+        lifetime_s: int = 900,
+        agents: Mapping[str, Known] = AGENTS,
+    ) -> None:
         self.at = LATE
         write_set(
             root,
@@ -69,13 +78,13 @@ class World:
         )
         secrets = {"c1": {"key": f"{MARKER}-c1"}}
         active = resolve(
-            read_set(root, AGENTS), "p1", secrets, AGENTS, tariffs=tariffs_of(root)
+            read_set(root, agents), "p1", secrets, agents, tariffs=tariffs_of(root)
         )
         self.client = httpx.AsyncClient()
         connections = Connections(
             active.connections,
             active.adapters,
-            AGENTS,
+            agents,
             self.client,
             on_change=lambda: None,
         )
