@@ -24,7 +24,7 @@ WORKDIR /app
 COPY --from=builder /opt/venv /opt/venv
 COPY alembic.ini logging.json ./
 COPY migrations/ ./migrations/
-# primer_report/ -- a copy of primer-blank@754f856:backend/primer_report,
+# primer_report/ -- a copy of primer-blank@90fb12e:backend/primer_report,
 # byte for byte (par0 12); a change of it goes to Primer, not here.
 COPY primer_report/ ./primer_report/
 COPY app/ ./app/

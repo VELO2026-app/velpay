@@ -20,14 +20,23 @@ that falls after it was measured reports ``db: error`` with that revision as
 ``details`` is the stack's free object, built from the process's memory on
 every ``/health``; one that is not a JSON object or is over
 ``DETAILS_LIMIT`` bytes is left out of the answer and named in the log.
+
+``warnings`` (protocol 1.19, DM-338) are what the stack does not as the
+server's owner meant and still works -- a key too many in its secrets, a
+setting switched off: lines in English for the server's administrator, built
+from memory on every ``/health`` as ``details`` are. They change neither
+``status``, ``checks`` nor ``/ready``. None -- the key is left out; lines not
+in their form (over ``WARNINGS_MOST``, one over ``WARNING_LONGEST``
+characters, empty, with a control character) are left out and named in the
+log, as ``details`` are.
 """
 
 import asyncio
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable, Mapping
-from typing import Literal
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, FastAPI
 from fastapi.responses import JSONResponse
@@ -36,6 +45,7 @@ from pydantic import (
     ConfigDict,
     Field,
     JsonValue,
+    StringConstraints,
     TypeAdapter,
     ValidationError,
     field_validator,
@@ -56,9 +66,28 @@ DETAILS_LIMIT = 8192
 """The most ``details`` may take: bytes of its compact JSON in UTF-8 -- the
 measure the deploy machine checks it with (protocol 9.1)."""
 
+WARNINGS_MOST = 10
+"""The most lines ``warnings`` may hold (protocol 1.19)."""
+
+WARNING_LONGEST = 300
+"""The most characters one line of ``warnings`` may take (protocol 1.19)."""
+
+_CONTROL = "\x00-\x1f\x7f"
+WARNING_PATTERN = f"^[^{_CONTROL}]*[^\\s{_CONTROL}][^{_CONTROL}]*$"
+"""A line: something to read, no control character (a newline, an escape of
+the terminal) -- the machine's console prints it as it is."""
+
+WarningLine = Annotated[
+    str,
+    StringConstraints(
+        min_length=1, max_length=WARNING_LONGEST, pattern=WARNING_PATTERN
+    ),
+]
+
 logger = logging.getLogger(__name__)
 
 _DETAILS = TypeAdapter(dict[str, JsonValue])
+_WARNINGS = TypeAdapter(list[WarningLine])
 
 
 def free_size(value: JsonValue) -> int:
@@ -103,6 +132,8 @@ class Health(_Closed):
     edition: str = Field(min_length=1)
     modules: list[str]
     details: dict[str, JsonValue] = Field(default_factory=dict)
+    warnings: list[WarningLine] = Field(default_factory=list, max_length=WARNINGS_MOST)
+    """Protocol 1.19: sent only when there are some."""
 
     @field_validator("details")
     @classmethod
@@ -139,6 +170,13 @@ def _refuse(ctx: dict[str, JsonValue]) -> None:
     )
 
 
+def _refuse_warnings(ctx: dict[str, JsonValue]) -> None:
+    logger.warning(
+        "warnings left out of /health",
+        extra={"event": "health.warnings_refused", "ctx": ctx},
+    )
+
+
 class PrimerReport:
     """The health router of one stack; ``install`` puts it on the app.
 
@@ -149,7 +187,8 @@ class PrimerReport:
     checks (Redis and the like). A check is a coroutine that can be cancelled:
     one that blocks the event loop or swallows the cancellation is not held
     by the timeout. ``details`` builds the free object of ``/health`` from
-    memory -- no database, no network.
+    memory -- no database, no network; ``warnings`` builds its lines the same
+    way (protocol 1.19).
 
     A check that turns to ``error`` is logged once, by the class of what
     stopped it (``health.check_failed``); it is logged again only after it was
@@ -170,6 +209,7 @@ class PrimerReport:
         head_checks: Mapping[str, Callable[[str], bool]] | None = None,
         checks: Mapping[str, Callable[[], Awaitable[bool]]] | None = None,
         details: Callable[[], Mapping[str, JsonValue]] | None = None,
+        warnings: Callable[[], Sequence[str]] | None = None,
     ) -> None:
         head_checks = dict(head_checks or {})
         checks = dict(checks or {})
@@ -203,6 +243,7 @@ class PrimerReport:
         self._head_checks = head_checks
         self._checks = checks
         self._details = details
+        self._warnings = warnings
         self._last_head: str | None = None
         self._failed: set[str] = set()
         self._started = time.monotonic()
@@ -296,6 +337,26 @@ class PrimerReport:
             return None
         return value
 
+    def _said(self) -> list[str] | None:
+        """``warnings`` for this answer, or ``None`` when there are none to
+        send: no builder, no line, or lines not in their form."""
+        if self._warnings is None:
+            return None
+        try:
+            built = list(self._warnings())
+        except Exception as error:  # a failing builder leaves warnings out
+            _refuse_warnings({"reason": "error", "error": type(error).__name__})
+            return None
+        if len(built) > WARNINGS_MOST:
+            _refuse_warnings({"reason": "count", "count": len(built)})
+            return None
+        try:
+            lines = _WARNINGS.validate_python(built, strict=True)
+        except ValidationError:
+            _refuse_warnings({"reason": "line"})
+            return None
+        return lines or None
+
     async def health(self) -> Health:
         """The full document; 200 whatever the state."""
         checks = await self._measure()
@@ -309,6 +370,9 @@ class PrimerReport:
         details = self._free()
         if details is not None:
             document["details"] = details
+        said = self._said()
+        if said is not None:  # none -- the key is left out (protocol 1.19)
+            document["warnings"] = said
         return Health.model_validate(document)
 
     async def ready(self) -> JSONResponse:

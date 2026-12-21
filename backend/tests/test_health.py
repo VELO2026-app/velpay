@@ -45,6 +45,7 @@ FIELDS_11 = {
     "modules",
 }
 DETAILS = "details"
+WARNINGS = "warnings"
 
 # state -> (status, checks, alembic_head is the head)
 EXPECTED = {
@@ -88,12 +89,20 @@ def test_health_has_the_eleven_fields_of_protocol_9_1(
     Changed by DM-330: ``details`` carries ``tariffs`` -- what was found in
     the tariffs of the channels; the tests' profile has no channel and the
     tariffs are ``{}``: nothing to say.
+
+    Changed by DM-339 (protocol 1.19): the optional ``warnings`` -- the
+    tests' extra key ``conn-1`` is a line for the administrator, in every
+    state of the database: it changes neither ``status`` nor ``checks``.
     """
     client: TestClient = request.getfixturevalue(state)
     response = client.get("/health")
     assert response.status_code == 200
     body = response.json()
-    assert set(body) - {DETAILS} == FIELDS_11
+    assert set(body) - {DETAILS, WARNINGS} == FIELDS_11
+    assert body[WARNINGS] == [
+        'Connection key "conn-1" is not in this instance\'s profile and is'
+        " ignored. Remove it from the secrets."
+    ]
     assert isinstance(body[DETAILS], dict)
     assert body[DETAILS] == {
         "script_head": script_head(),

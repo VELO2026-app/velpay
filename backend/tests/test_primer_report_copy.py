@@ -1,8 +1,11 @@
 """``primer_report`` is a copy of the blank's module, byte for byte (par0 12).
 
-The copy is pinned to ``primer-blank@754f8562c35495d97f3916d096034860adb9c346``
+The copy is pinned to ``primer-blank@90fb12e6a9d2caffe610de7a992d3eaabb34e76b``
 (also named beside the copy: backend/Dockerfile). A change of it is a letter
 to Primer, not an edit here; this test turns an edit red.
+
+Changed by DM-339: the copy replaced, byte for byte, by the blank of DM-338
+(protocol 1.19) -- the argument ``warnings``; was ``754f856``.
 """
 
 import hashlib
@@ -10,13 +13,13 @@ from pathlib import Path
 
 from tests.conftest import BACKEND
 
-BLANK_COMMIT = "754f8562c35495d97f3916d096034860adb9c346"
+BLANK_COMMIT = "90fb12e6a9d2caffe610de7a992d3eaabb34e76b"
 
 # sha256 of every file of backend/primer_report at BLANK_COMMIT, measured on
 # the blank's tree (git ls-files backend/primer_report).
 BLANK_FILES = {
-    "__init__.py": "be06d8a9fd0ca3ac583e1b448b3ef89de9cb0b5136f254a180bfc1542b6e2d44",
-    "health.py": "de0c64231cf55a6ab641e0d8973739abbb8e2d8a33e602707f7847ce7c33f1d1",
+    "__init__.py": "28096ef9c62ce19c107f54098a07c85ea19346283931d3c15047f1019fa1f5de",
+    "health.py": "fb2332815c54aa8adc889789d5af59539c297c46743527d43bd9e80fa8abdabd",
     "logs.py": "83efa9b1f169e94b995d6fdfc54e135537b0f6e19e86a6f8cabee13022334e51",
     "py.typed": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
 }
