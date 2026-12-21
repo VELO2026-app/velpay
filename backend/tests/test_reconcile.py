@@ -4,12 +4,18 @@ callback does not lose the outcome; invoices and attempts expire by their
 terms. The agent is the strict fake: a payment it is not asked about has no
 planned call.
 
+Changed by DM-334: the moment an odd order was last logged leaves the memory
+of the task with an answer understood, or once the order is no longer
+``created`` nor ``pending`` (a callback ended it) -- measured on the one
+``Reconciler`` of ``tests.test_reconcile_fair`` that lives through the steps.
+
 The payment of ``tests.test_settle``: 50 750 EUR through ``c1``, created at
 10:00, ``pending`` from 10:00:01; ``c1`` lives an attempt 900 s.
 """
 
 import asyncio
 import logging
+import uuid
 from collections.abc import Iterator
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -18,7 +24,7 @@ import httpx
 import pytest
 
 from app.agents.boundary import Connections
-from app.agents.interface import Unknown, Verified
+from app.agents.interface import OrderOdd, Unknown, Verified
 from app.configuration.loader import read_set, resolve
 from app.database import make_engine
 from app.ledger import create_invoice, create_payment, transition
@@ -34,7 +40,9 @@ from tests.fakes import (
     tariffs_of,
     write_set,
 )
-from tests.test_settle import AT, IAT, make, state
+from tests.test_reconcile_fair import LATE, payments, status_of, verdict
+from tests.test_reconcile_fair import World as FairWorld
+from tests.test_settle import AT, IAT, apply, make, state
 
 PENDING_SINCE = AT + timedelta(seconds=1)
 
@@ -311,3 +319,145 @@ def test_a_failure_of_a_step_is_logged_and_the_next_goes_on(
         if getattr(r, "event", "") == "reconcile.failed"
     ]
     assert found == [{"error": "ProgrammingError"}]
+
+
+# -- the memory of the odd orders (DM-334) -------------------------------------------
+
+
+@pytest.fixture
+def fair(tmp_path: Path, migrated_db: str) -> Iterator[FairWorld]:
+    made = FairWorld(tmp_path / "fair", migrated_db)
+    yield made
+    asyncio.run(made.client.aclose())
+    asyncio.run(made.engine.dispose())
+
+
+def odd_step(world: FairWorld, ident: object, answer: object = None) -> None:
+    """One step: ``c1`` answers ``answer`` of the payment -- odd unless
+    given, then its probe is in form."""
+    plan = script("c1")
+    if answer is None:
+        plan.expect("status", given=ident, returns=OrderOdd(payment_id=ident))  # type: ignore[arg-type]
+        plan.expect("probe", returns=None)
+    else:
+        plan.expect("status", given=ident, returns=answer)
+    world.step()
+
+
+def odd_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        getattr(r, "event", "")
+        for r in caplog.records
+        if getattr(r, "event", "").startswith("reconcile.order_odd")
+    ]
+
+
+def test_an_answer_understood_lets_go_of_the_odd_order_s_line(
+    fair: FairWorld, migrated_db: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Odd past its term -- logged; then ``pending`` understood -- the memory
+    of the line is empty; odd again within ``ODD_LOG_S`` -- logged again, a
+    new odd answer. X is: the line kept, the third step would log nothing."""
+    [ident] = payments(migrated_db, ("c1", 0))
+    with caplog.at_level(logging.WARNING, logger="app.reconcile"):
+        odd_step(fair, ident)
+        assert [*fair.reconciler._odd_logged] == [ident]
+        odd_step(fair, ident, verdict(ident, "pending"))
+        assert fair.reconciler._odd_logged == {}
+        assert fair.reconciler._overdue == {}
+        odd_step(fair, ident)
+    assert odd_lines(caplog) == ["reconcile.order_odd_overdue"] * 2
+    assert status_of(migrated_db, ident) == "pending"
+
+
+@pytest.mark.parametrize(
+    "at", [AT + timedelta(seconds=120), LATE], ids=["within-term", "past-term"]
+)
+def test_an_odd_order_ended_by_a_callback_leaves_the_memory(
+    fair: FairWorld, migrated_db: str, at: datetime
+) -> None:
+    """Odd within its term (logged, not counted) or past it (logged and
+    counted); a callback pays it out of the task; the next step -- nothing
+    of it is asked, nothing of it stays: neither its line nor its count."""
+    [ident] = payments(migrated_db, ("c1", 0))
+    fair.at = at
+    odd_step(fair, ident)
+    assert [*fair.reconciler._odd_logged] == [ident]
+    assert apply(migrated_db, ident, approved(ident), at=at) == "applied"
+    fair.step()  # the strict fake: nothing planned, nothing asked
+    assert fair.reconciler._odd_logged == {}
+    assert fair.reconciler._overdue == {}
+    assert fair.connections.details()["c1"] == {"state": "healthy", "failures": 0}
+
+
+def test_an_odd_order_still_odd_keeps_its_line(
+    fair: FairWorld, migrated_db: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The twin of the two above: odd, odd again -- the memory keeps it, one
+    line in ``ODD_LOG_S``; nothing ended, nothing let go."""
+    [ident] = payments(migrated_db, ("c1", 0))
+    with caplog.at_level(logging.WARNING, logger="app.reconcile"):
+        odd_step(fair, ident)
+        odd_step(fair, ident)
+    assert [*fair.reconciler._odd_logged] == [ident]
+    assert odd_lines(caplog) == ["reconcile.order_odd_overdue"]
+
+
+def _declined_with_an_ask_open(url: str) -> uuid.UUID:
+    """A payment of ``c1`` ``declined`` half an hour before ``LATE``, its
+    ``control`` ask open (due a quarter of an hour before ``LATE``)."""
+    [ident] = payments(url, ("c1", 0))
+    ended = LATE - timedelta(minutes=30)
+    assert apply(url, ident, verdict(ident, "declined"), at=ended) == "applied"
+    assert (
+        query_scalar(url, "SELECT count(*) FROM payment_asks WHERE ended_at IS NULL")
+        == 1
+    )
+    return ident
+
+
+def test_an_odd_answer_to_an_ask_open_is_logged_once(
+    fair: FairWorld, migrated_db: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The dispatcher's twin of DM-334: ``declined``, an ask open, the agent
+    odd three steps running -- one line, the memory keeps it: the payment is
+    still started (an ask open), not ``created`` nor ``pending``. Then the
+    agent answers ``declined``, understood: the ask ends, the line leaves."""
+    ident = _declined_with_an_ask_open(migrated_db)
+    fair.at = LATE + timedelta(days=1)
+    with caplog.at_level(logging.WARNING, logger="app.reconcile"):
+        for _ in range(3):
+            odd_step(fair, ident)
+    assert odd_lines(caplog) == ["reconcile.order_odd"]
+    assert [*fair.reconciler._odd_logged] == [ident]
+    odd_step(fair, ident, verdict(ident, "declined"))
+    assert (
+        query_scalar(
+            migrated_db, "SELECT count(*) FROM payment_asks WHERE ended_at IS NULL"
+        )
+        == 0
+    )
+    assert fair.reconciler._odd_logged == {}
+
+
+def test_an_ask_ended_out_of_the_task_lets_go_of_the_line(
+    fair: FairWorld, migrated_db: str
+) -> None:
+    """``declined``, an ask open, odd; then the agent's ``approved`` asked
+    after the ask (the callback's question, ``app.payments``, out of the
+    task) pays it and ends the ask; the next step -- nothing asked, nothing
+    of it stays."""
+    ident = _declined_with_an_ask_open(migrated_db)
+    fair.at = LATE + timedelta(days=1)
+    odd_step(fair, ident)
+    assert [*fair.reconciler._odd_logged] == [ident]
+    paid = apply(
+        migrated_db,
+        ident,
+        approved(ident),
+        at=fair.at,
+        asked_at=fair.at - timedelta(seconds=1),
+    )
+    assert paid == "applied"
+    fair.step()  # the strict fake: nothing planned, nothing asked
+    assert fair.reconciler._odd_logged == {}

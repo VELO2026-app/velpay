@@ -21,12 +21,26 @@ every ``STEP_S``.
   -- switched off, or no longer named by the profile, its secrets still
   given (TZ 10.10) -- is asked as an available one is, its odd orders too:
   the switch stops new payments, the started ones are finished.
-* Payments ``created`` or ``pending`` of a connection with no adapter --
-  switched off or gone from the package with its secrets taken away -- nobody
-  can finish: they are counted by connection every step, the count goes to
-  ``/health`` (``Connections.finished_by_nobody``) and to the log
-  (``reconcile.stranded``, an error) on the first step and at most once in
-  ``STRANDED_LOG_S`` for each connection.
+* Payments started on a connection with no adapter -- switched off or gone
+  from the package with its secrets taken away -- nobody can finish. Started
+  is ``created`` or ``pending``, or an ask open (DM-332: a payment at an
+  unpaid end whose agent velpay must still ask; a paid one has none, every
+  ask ends with ``approved``). They are counted by connection every step,
+  each payment once, with the age of the oldest by the clock of the
+  reconciliation from its ``created_at`` (``oldest_s``; below zero if the
+  clock went back -- shown as it is, no amount); the count and the age go to
+  ``/health`` (``Connections.finished_by_nobody``: ``stranded``,
+  ``stranded_oldest_s``) and to the log (``reconcile.stranded``, an error)
+  on the first step and at most once in ``STRANDED_LOG_S`` for each
+  connection. None of them is closed by a term (TZ 10.9: none is closed
+  unpaid without the agent's last answer): they stay as they are, and the
+  first step of a process whose start gives the connection an adapter again
+  -- its secrets back, offered or finishing -- asks them (the payments and
+  the asks of the walk) and settles the answers. A known limit: within one
+  process the count of a connection never falls -- an adapter comes back
+  only with a start, and nothing else ends such a payment -- so no line
+  says it is over; ``/health`` drops the connection's ``stranded`` and the
+  new process logs no ``reconcile.stranded`` for it.
 
 * The finishing connections with no payment started -- none ``created`` or
   ``pending``, no ask open (DM-319: an ask is the agent still to be asked) --
@@ -73,7 +87,13 @@ each at most once in ``ODD_LOG_S``, and counted by connection for
 memory of the task: a payment enters it with an odd answer past its term
 and leaves it with any other answer or when it is no longer ``created`` nor
 ``pending``; after a restart it is empty until the round asks the payment
-again -- the rule itself is ``settle``'s, of each fresh answer.
+again -- the rule itself is ``settle``'s, of each fresh answer. The moment
+an odd order was last logged lives there too and leaves it the same way
+(DM-334): with an answer understood, or once the payment is no longer
+started -- neither ``created`` nor ``pending``, no ask open: an unpaid end
+with an ask open is asked on, and its odd answer is logged at most once in
+``ODD_LOG_S`` as any. Ended by a callback, out of the task, it is seen by
+the next step (``overdue``); nothing of a payment no longer started stays.
 
 A failure is one item's (DM-278): of one payment or one invoice, it is
 logged (``reconcile.failed``, the kind of the error and the item) and the
@@ -94,7 +114,11 @@ has passed by the clock of the reconciliation, after a failed ``status`` or
 a failed ``probe`` alike; then it is asked again, and its payments are
 finished when its agent is back. The rest lives in the memory of the task:
 no health counted, nothing in ``/health``, no ``profile.changed``; after a
-restart the connection is asked at once, once.
+restart the connection is asked at once, once. A known limit (DM-334):
+one call of ``status`` (or ``probe``) for each finishing connection still
+down, at the first step after each start, as long as its timeout; then it
+rests again. Keeping the rest in the database would be a table and a writer
+for that one call.
 
 None of these numbers is a rule of money: they say how often velpay looks.
 """
@@ -110,7 +134,7 @@ from typing import Final
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from app.agents.boundary import ConnectionFailedError, Connections
+from app.agents.boundary import ConnectionFailedError, Connections, Stranded
 from app.agents.interface import OrderOdd
 from app.configuration.loader import ActiveProfile
 from app.ledger import append_fact, transition
@@ -140,10 +164,18 @@ ODD_LOG_S: Final = 3600
 """An odd order is logged at most once in this many seconds (DM-281): the
 walk asks it again every round, and the log is for a person, not a counter."""
 _STRANDED = text(
-    "SELECT connection, count(*) AS n FROM payments"
+    "SELECT connection, count(*) AS n, min(created_at) AS oldest FROM ("
+    " SELECT id, connection, created_at FROM payments"
     " WHERE status IN ('created', 'pending') AND NOT (connection = ANY(:adapters))"
-    " GROUP BY connection ORDER BY connection"
+    " UNION"
+    " SELECT p.id, p.connection, p.created_at FROM payment_asks a"
+    " JOIN payments p ON p.id = a.payment_id"
+    " WHERE a.ended_at IS NULL AND NOT (p.connection = ANY(:adapters))"
+    ") started GROUP BY connection ORDER BY connection"
 )
+"""The payments started on connections with no adapter (DM-332): ``created``
+or ``pending``, or an ask open -- each payment once -- by connection, their
+number and the ``created_at`` of the oldest; one statement, one snapshot."""
 _STARTED_BY_CONNECTION = text(
     "SELECT connection FROM payments"
     " WHERE status IN ('created', 'pending') AND connection = ANY(:finishing)"
@@ -170,8 +202,13 @@ _ASKS_DUE = text(
 _ASK_START: Final = (datetime.min.replace(tzinfo=UTC), 0)
 """The cursor of the asks before every ask."""
 _STARTED = text(
-    "SELECT id FROM payments WHERE id = ANY(:ids) AND status IN ('created', 'pending')"
+    "SELECT p.id, p.status IN ('created', 'pending') AS live FROM payments p"
+    " WHERE p.id = ANY(:ids) AND (p.status IN ('created', 'pending') OR EXISTS ("
+    " SELECT 1 FROM payment_asks a WHERE a.payment_id = p.id AND a.ended_at IS NULL))"
 )
+"""Of the payments ``ids``, those still started (DM-334): ``created`` or
+``pending`` (``live``), or an ask open -- the one notion of
+``_STRANDED`` and ``_STARTED_BY_CONNECTION``."""
 STRANDED_LOG_S: Final = 3600
 """Payments nobody can finish are logged at most once in this many seconds for
 each connection (DM-285): every step counts them, the log is for a person."""
@@ -423,6 +460,7 @@ class Reconciler:
         if isinstance(answer, OrderOdd):
             return None
         self._overdue.pop(payment_id, None)  # an answer understood (DM-314)
+        self._odd_logged.pop(payment_id, None)  # and its line with it (DM-334)
         lifetime = self._active.connection(connection).attempt.lifetime_s
         async with self._engine.begin() as conn:
             outcome = await settle(
@@ -454,31 +492,44 @@ class Reconciler:
             )
         return 1 if outcome == "applied" else 0
 
-    async def stranded(self) -> dict[str, int]:
-        """The payments started on connections with no adapter, by connection:
-        to ``/health``, and to the log on the first step and at most once in
-        ``STRANDED_LOG_S`` for each connection."""
+    async def stranded(self) -> dict[str, Stranded]:
+        """The payments started on connections with no adapter, by connection,
+        with the age of the oldest (DM-332): to ``/health``, and to the log on
+        the first step and at most once in ``STRANDED_LOG_S`` for each
+        connection."""
         adapters = sorted(self._active.adapters)
+        now_at = self._clock()
         async with self._engine.connect() as conn:
             rows = (await conn.execute(_STRANDED, {"adapters": adapters})).all()
-        found = {connection: int(n) for connection, n in rows}
+        found = {
+            connection: Stranded(
+                payments=int(n), oldest_s=int((now_at - oldest).total_seconds())
+            )
+            for connection, n, oldest in rows
+        }
         self._connections.finished_by_nobody(found)
         now = time.monotonic()
         for connection in [*self._stranded_logged]:
             if connection not in found:
                 del self._stranded_logged[connection]
-        for connection, n in found.items():
+        for connection, counted in found.items():
             last = self._stranded_logged.get(connection)
             if last is not None and now - last < STRANDED_LOG_S:
                 continue
             self._stranded_logged[connection] = now
             logger.error(
-                "%d payments started on %s cannot be finished: no adapter",
-                n,
+                "%d payments started on %s cannot be finished: no adapter;"
+                " the oldest started %d s ago",
+                counted.payments,
                 connection,
+                counted.oldest_s,
                 extra={
                     "event": "reconcile.stranded",
-                    "ctx": {"connection": connection, "payments": n},
+                    "ctx": {
+                        "connection": connection,
+                        "payments": counted.payments,
+                        "oldest_s": counted.oldest_s,
+                    },
                 },
             )
         return found
@@ -486,14 +537,21 @@ class Reconciler:
     async def overdue(self) -> dict[str, int]:
         """The payments past their term whose last answer was odd, by
         connection, to ``/health`` (DM-314): those no longer ``created`` nor
-        ``pending`` -- a callback ended them -- leave the count first."""
-        if self._overdue:
+        ``pending`` -- a callback ended them -- leave the count first; the
+        odd orders logged leave the memory of their lines once no longer
+        started -- neither ``created`` nor ``pending``, no ask open (DM-334:
+        an ask is asked on, its odd answer logged at most once in
+        ``ODD_LOG_S`` as any)."""
+        kept = {*self._overdue, *self._odd_logged}
+        if kept:
             async with self._engine.connect() as conn:
-                rows = await conn.execute(_STARTED, {"ids": [*self._overdue]})
-                started = set(rows.scalars().all())
-            for payment_id in [*self._overdue]:
-                if payment_id not in started:
-                    del self._overdue[payment_id]
+                rows = (await conn.execute(_STARTED, {"ids": sorted(kept)})).all()
+            started = {payment_id for payment_id, _ in rows}
+            live = {payment_id for payment_id, is_live in rows if is_live}
+            for payment_id in kept - live:
+                self._overdue.pop(payment_id, None)
+            for payment_id in kept - started:
+                self._odd_logged.pop(payment_id, None)
         found: dict[str, int] = {}
         for connection in self._overdue.values():
             found[connection] = found.get(connection, 0) + 1

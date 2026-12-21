@@ -8,6 +8,14 @@ offered. A connection with no adapter -- secrets taken away, or gone from the
 package -- finishes nothing: its started payments are ``stranded``, counted
 in ``/health`` and logged.
 
+Changed by DM-332: started is ``created`` or ``pending``, or an ask open (a
+payment at an unpaid end velpay must still ask its agent of); ``/health``
+tells the age of the oldest (``stranded_oldest_s``); none of them is closed
+by a term -- the first step of a process that has the adapter again asks
+them. Changed by DM-334: the rest of a finishing connection lives in the
+memory of the process -- one call at the first step after each start, a
+known limit, measured here with two reconcilers, one after the other.
+
 Each "X is not" goes with its "Y is": the same setting, one fact changed.
 """
 
@@ -26,7 +34,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app import reconcile
-from app.agents.boundary import ConnectionFailedError, Connections
+from app.agents.boundary import ConnectionFailedError, Connections, Stranded
 from app.agents.interface import CallbackRefused, OrderOdd, PageAction, RawRequest
 from app.configuration.loader import read_set, resolve
 from app.database import make_engine
@@ -48,7 +56,7 @@ from tests.test_invoice_page import CARD, token
 from tests.test_payment_page import pay
 from tests.test_profile import app_on
 from tests.test_reconcile import approved, due
-from tests.test_settle import make
+from tests.test_settle import LATER, apply, make
 
 CARD2 = {**CARD, "id": "card2", "connection": "c2"}
 ACTION = PageAction(kind="external", url="https://pay.fake-agent.example/p")
@@ -409,7 +417,9 @@ def _stranded_in_health(client: TestClient) -> object:
 def test_health_tells_payments_stranded_on_a_connection_still_in_the_package(
     tmp_path: Path, migrated_db: str
 ) -> None:
-    """``c1`` out of the profile, in the package, no secrets: ``disabled``."""
+    """``c1`` out of the profile, in the package, no secrets: ``disabled``.
+    Changed by DM-332: the age of the oldest is told -- started at ``NOW``
+    of the app's clock, 0 s."""
     root = tmp_path / "set"
     paid_on_c1(root, migrated_db)
     with app_on(
@@ -423,7 +433,12 @@ def test_health_tells_payments_stranded_on_a_connection_still_in_the_package(
             "c2": {"state": "healthy", "failures": 0}
         }
         assert _stranded_in_health(client) == {
-            "c1": {"state": "disabled", "failures": 0, "stranded": 1},
+            "c1": {
+                "state": "disabled",
+                "failures": 0,
+                "stranded": 1,
+                "stranded_oldest_s": 0,
+            },
             "c2": {"state": "healthy", "failures": 0},
         }
 
@@ -431,11 +446,17 @@ def test_health_tells_payments_stranded_on_a_connection_still_in_the_package(
 def test_health_tells_payments_stranded_on_a_connection_gone_from_the_package(
     tmp_path: Path, migrated_db: str
 ) -> None:
+    """Changed by DM-332: the age of the oldest, 0 s, as above."""
     root = tmp_path / "set"
     paid_on_c1(root, migrated_db)
     with app_on(migrated_db, root, [CARD2], {"c2": connection()}) as client:
         assert _stranded_in_health(client) == {
-            "c1": {"state": "absent", "failures": 0, "stranded": 1},
+            "c1": {
+                "state": "absent",
+                "failures": 0,
+                "stranded": 1,
+                "stranded_oldest_s": 0,
+            },
             "c2": {"state": "healthy", "failures": 0},
         }
 
@@ -489,7 +510,7 @@ class World:
         self.at = due() + at
         asyncio.run(self.reconciler.step())
 
-    def stranded(self) -> dict[str, int]:
+    def stranded(self) -> dict[str, Stranded]:
         """What the next step counts as stranded (and logs, if due)."""
         return asyncio.run(self.reconciler.stranded())
 
@@ -548,13 +569,19 @@ def test_the_reconciliation_cannot_finish_without_an_adapter(
     worlds: Worlds, migrated_db: str
 ) -> None:
     """X is not: ``c1`` off, its secrets taken away -- not asked (nothing
-    planned), stranded, ``/health`` tells it."""
+    planned), stranded, ``/health`` tells it. Changed by DM-332: with the
+    age of the oldest -- created at ``AT``, the step at ``due()``: 61 s."""
     make(migrated_db)
     world = worlds(OFF, ["c2"], ["c1", "c2"])
     world.step()
     assert query_scalar(migrated_db, "SELECT status FROM payments") == "pending"
     assert world.connections.details() == {
-        "c1": {"state": "disabled", "failures": 0, "stranded": 1},
+        "c1": {
+            "state": "disabled",
+            "failures": 0,
+            "stranded": 1,
+            "stranded_oldest_s": 61,
+        },
         "c2": {"state": "healthy", "failures": 0},
     }
 
@@ -576,11 +603,17 @@ def test_a_connection_the_profile_no_longer_names_is_finished(
 def test_a_connection_gone_from_the_package_is_absent_and_stranded(
     worlds: Worlds, migrated_db: str
 ) -> None:
+    """Changed by DM-332: with the age of the oldest, 61 s."""
     make(migrated_db)
     world = worlds({"c2": connection()}, ["c2"])
     world.step()
     assert world.connections.details() == {
-        "c1": {"state": "absent", "failures": 0, "stranded": 1},
+        "c1": {
+            "state": "absent",
+            "failures": 0,
+            "stranded": 1,
+            "stranded_oldest_s": 61,
+        },
         "c2": {"state": "healthy", "failures": 0},
     }
 
@@ -660,7 +693,8 @@ def test_stranded_payments_are_logged_once_an_hour(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The first step logs; the next within ``STRANDED_LOG_S`` does not; the
-    one after it does again."""
+    one after it does again. Changed by DM-332: the line tells the age of
+    the oldest by the clock of the reconciliation (61 s at ``due()``)."""
     assert STRANDED_LOG_S == 3600
     moment = [1000.0]  # whole seconds: the edge of the hour exact in floats
     monkeypatch.setattr(reconcile, "time", SimpleNamespace(monotonic=lambda: moment[0]))
@@ -678,6 +712,166 @@ def test_stranded_payments_are_logged_once_an_hour(
         if getattr(r, "event", "") == "reconcile.stranded"
     ]
     assert found == [
-        (logging.ERROR, {"connection": "c1", "payments": 1}),
-        (logging.ERROR, {"connection": "c1", "payments": 1}),
+        (logging.ERROR, {"connection": "c1", "payments": 1, "oldest_s": 61}),
+        (logging.ERROR, {"connection": "c1", "payments": 1, "oldest_s": 61}),
     ]
+
+
+# -- stranded: what is in, no term, the adapter back (DM-332) -----------------------
+
+
+def open_asks(url: str) -> object:
+    return query_scalar(url, "SELECT count(*) FROM payment_asks WHERE ended_at IS NULL")
+
+
+def _stranded_of(world: World) -> object:
+    entry = world.connections.details()["c1"]
+    assert isinstance(entry, dict)
+    return {k: v for k, v in entry.items() if k.startswith("stranded")}
+
+
+def test_a_stranded_payment_past_every_term_is_not_closed(
+    worlds: Worlds, migrated_db: str
+) -> None:
+    """No adapter for ``c1``: 1100 days on -- past the attempt's term (900 s)
+    and the invoice's ``exp`` (three years from ``IAT``). The invoice
+    expires, the payment stays ``pending`` and stranded, its age told:
+    61 s + 1100 days. No call of ``c1`` (the strict fake: none planned)."""
+    make(migrated_db)
+    world = worlds(OFF, ["c2"], ["c1", "c2"])
+    later = timedelta(days=1100)
+    world.step(later)
+    assert query_scalar(migrated_db, "SELECT status FROM invoices") == "expired"
+    assert query_scalar(migrated_db, "SELECT status FROM payments") == "pending"
+    assert _stranded_of(world) == {
+        "stranded": 1,
+        "stranded_oldest_s": 61 + int(later.total_seconds()),
+    }
+    world.step(later + timedelta(seconds=30))
+    assert query_scalar(migrated_db, "SELECT status FROM payments") == "pending"
+
+
+def test_an_unpaid_end_with_an_ask_open_without_an_adapter_is_stranded(
+    worlds: Worlds, migrated_db: str
+) -> None:
+    """The dispatcher's test of DM-332: ``declined``, its ``control`` ask
+    open, no key of ``c1`` -- stranded: the agent must still be asked."""
+    ident = make(migrated_db)
+    assert apply(migrated_db, ident, verified(ident, "declined")) == "applied"
+    assert open_asks(migrated_db) == 1
+    world = worlds(OFF, ["c2"], ["c1", "c2"])
+    world.step()
+    assert _stranded_of(world) == {"stranded": 1, "stranded_oldest_s": 61}
+
+
+def test_a_paid_end_without_an_adapter_is_not_stranded(
+    worlds: Worlds, migrated_db: str
+) -> None:
+    """Y is not: ``approved`` -- every ask of it ended, nothing to ask."""
+    ident = make(migrated_db)
+    assert apply(migrated_db, ident, verified(ident)) == "applied"
+    world = worlds(OFF, ["c2"], ["c1", "c2"])
+    world.step()
+    assert _stranded_of(world) == {}
+
+
+def test_a_declined_payment_with_its_asks_ended_is_not_stranded(
+    worlds: Worlds, migrated_db: str
+) -> None:
+    """Y is not: ``declined`` and its ask ended by the agent's ``declined``
+    asked after the ask was opened (at ``LATER``) -- nothing open, nothing
+    to ask."""
+    ident = make(migrated_db)
+    assert apply(migrated_db, ident, verified(ident, "declined")) == "applied"
+    ended = apply(
+        migrated_db,
+        ident,
+        verified(ident, "declined"),
+        at=LATER + timedelta(minutes=2),
+        asked_at=LATER + timedelta(minutes=1),
+    )
+    assert ended == "kept"
+    assert open_asks(migrated_db) == 0
+    world = worlds(OFF, ["c2"], ["c1", "c2"])
+    world.step()
+    assert _stranded_of(world) == {}
+
+
+BACK = {
+    "finishing": (OFF, ["c1", "c2"]),
+    "offered": ({"c1": connection(), "c2": connection()}, ["c1", "c2"]),
+}
+"""The start that gives ``c1`` its adapter again: switched off with its key
+(finishing), or enabled and named (offered)."""
+
+
+@pytest.mark.parametrize("back", sorted(BACK))
+def test_the_first_step_with_the_adapter_back_finishes_a_stranded_payment(
+    worlds: Worlds, migrated_db: str, back: str
+) -> None:
+    """A process without the key of ``c1``: stranded. The next process has
+    it: its first step asks the agent -- ``approved``, paid, nothing
+    stranded."""
+    ident = make(migrated_db)
+    before = worlds(OFF, ["c2"], ["c1", "c2"])
+    before.step()
+    assert _stranded_of(before) == {"stranded": 1, "stranded_oldest_s": 61}
+    connections, given = BACK[back]
+    after = worlds(connections, given, ["c1", "c2"])
+    script("c1").expect("status", given=ident, returns=approved(ident))
+    after.step(timedelta(seconds=30))
+    assert query_scalar(migrated_db, "SELECT status FROM payments") == "approved"
+    assert facts(migrated_db) == ["invoice.paid"]
+    assert _stranded_of(after) == {}
+
+
+@pytest.mark.parametrize("back", sorted(BACK))
+def test_the_first_step_with_the_adapter_back_asks_an_ask_left_open(
+    worlds: Worlds, migrated_db: str, back: str
+) -> None:
+    """``declined`` with its ``control`` ask open, stranded; the next
+    process has the key: its first step asks the ask (the agent: still
+    ``declined``) -- the ask ends, nothing stranded."""
+    ident = make(migrated_db)
+    assert apply(migrated_db, ident, verified(ident, "declined")) == "applied"
+    before = worlds(OFF, ["c2"], ["c1", "c2"])
+    before.step()
+    assert _stranded_of(before) == {"stranded": 1, "stranded_oldest_s": 61}
+    connections, given = BACK[back]
+    after = worlds(connections, given, ["c1", "c2"])
+    plan = script("c1")
+    plan.expect("status", given=ident, returns=verified(ident, "declined"))
+    after.step(timedelta(hours=1))
+    assert plan.taken == [("status", ident)]
+    assert query_scalar(migrated_db, "SELECT status FROM payments") == "declined"
+    assert open_asks(migrated_db) == 0
+    assert _stranded_of(after) == {}
+
+
+# -- the rest of a finishing connection and a restart (DM-334) -----------------------
+
+
+def test_the_rest_does_not_outlive_the_process(
+    worlds: Worlds, migrated_db: str
+) -> None:
+    """A known limit: ``c1`` off with its key, its agent down
+    (``retry_s`` 60). The first process: one call at ``due()``, none at
+    + 30 s. A second process at + 30 s -- within the first's rest: one call
+    again (the rest was in the memory of the first), none at + 89 s, the
+    payment finished at + 90 s."""
+    ident = make(migrated_db)
+    plan = script("c1")
+    first = worlds(OFF, ["c1", "c2"], ["c1", "c2"])
+    plan.expect("status", given=ident, raises=RuntimeError("down"))
+    first.step()
+    first.step(timedelta(seconds=30))
+    assert plan.taken == [("status", ident)]
+    second = worlds(OFF, ["c1", "c2"], ["c1", "c2"])
+    plan.expect("status", given=ident, raises=RuntimeError("down"))
+    second.step(timedelta(seconds=30))
+    assert len(plan.taken) == 2
+    second.step(timedelta(seconds=89))
+    assert len(plan.taken) == 2
+    plan.expect("status", given=ident, returns=approved(ident))
+    second.step(timedelta(seconds=90))
+    assert query_scalar(migrated_db, "SELECT status FROM payments") == "approved"

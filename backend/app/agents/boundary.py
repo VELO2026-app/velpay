@@ -235,6 +235,16 @@ class NotSupportedError(Exception):
     """A socket the core does not support yet: refunds, captures."""
 
 
+@dataclass(frozen=True)
+class Stranded:
+    """The payments started on a connection with no adapter (DM-332): how
+    many, and the age of the oldest in seconds by the clock of the
+    reconciliation -- below zero if the clock went back, as it is."""
+
+    payments: int
+    oldest_s: int
+
+
 @dataclass
 class _Health:
     adapter: Adapter
@@ -361,7 +371,7 @@ class Connections:
         )
         self._health: dict[str, _Health] = {}
         self._finishing: dict[str, _Health] = {}
-        self._stranded: dict[str, int] = {}
+        self._stranded: dict[str, Stranded] = {}
         self._odd: dict[str, int] = {}
         self._asks: dict[str, int] = {}
         for ident, given in sorted(adapters.items()):
@@ -402,10 +412,15 @@ class Connections:
         adapter -- and the key it holds -- leaves the boundary."""
         del self._finishing[ident]
 
-    def finished_by_nobody(self, stranded: Mapping[str, int]) -> None:
+    def finished_by_nobody(self, stranded: Mapping[str, Stranded]) -> None:
         """The payments started on connections with no adapter, by connection,
-        as the last step of the reconciliation counted them (DM-285)."""
-        self._stranded = {ident: n for ident, n in stranded.items() if n > 0}
+        and the age of the oldest, as the last step of the reconciliation
+        counted them (DM-285, DM-332)."""
+        self._stranded = {
+            ident: counted
+            for ident, counted in stranded.items()
+            if counted.payments > 0
+        }
 
     def odd_overdue(self, odd: Mapping[str, int]) -> None:
         """The payments past their term whose last answer of the agent was
@@ -433,7 +448,9 @@ class Connections:
         """Each connection of the profile, each finishing one and each with
         payments ``stranded`` for ``/health``: its state and its errors in a
         row; no secret. ``stranded`` -- the payments started on it that no
-        adapter can finish (DM-285); ``odd`` -- the payments past their term
+        adapter can finish (DM-285), ``stranded_oldest_s`` -- the age of the
+        oldest of them in seconds, from its ``created_at`` by the clock of the
+        reconciliation (DM-332); ``odd`` -- the payments past their term
         whose last answer of the agent was odd (DM-314); ``confirm`` -- the
         open asks due (DM-319); each only when there are any, a number, no
         order and no amount."""
@@ -467,7 +484,8 @@ class Connections:
                 entry = {"state": state, "failures": health.failures}
             stranded = self._stranded.get(ident)
             if stranded is not None:
-                entry["stranded"] = stranded
+                entry["stranded"] = stranded.payments
+                entry["stranded_oldest_s"] = stranded.oldest_s
             odd = self._odd.get(ident)
             if odd is not None:
                 entry["odd"] = odd

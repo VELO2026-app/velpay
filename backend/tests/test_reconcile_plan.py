@@ -31,6 +31,10 @@ alike); ``_DUE_ASKS`` walks the open ones by ``ix_payment_asks_due_at``,
 Changed by DM-315: the page counts the new orders of a connection in the
 last minute (``app.ledger._ORDERS``) by ``ix_payments_connection`` (migration
 0007) -- a range of one connection's payments by their moment, never a pass.
+
+Changed by DM-332: the payments nobody can finish (``_STRANDED``) are the
+``created`` or ``pending`` ones by ``ix_payments_status_changed_at`` and
+those with an ask open by ``ix_payment_asks_payment_id``, each payment once.
 """
 
 import asyncio
@@ -345,10 +349,15 @@ def test_the_orders_of_a_connection_use_their_index(year: str) -> None:
 
 
 def test_stranded_uses_the_index(year: str) -> None:
+    """Changed by DM-332: a payment with an ask open is started too -- the
+    open asks by their partial index of the open rows, each payment once
+    (the ``pending`` ones of ``c2`` have an ask open: still 10), and the
+    ``created_at`` of the oldest: payment 4981."""
     plan, rows = plan_and_rows(year, _STRANDED, {"adapters": ["c1"]})
     assert PAYMENTS_INDEX in plan, plan
+    assert "ix_payment_asks_payment_id" in plan, plan
     assert "Seq Scan" not in plan, plan
-    assert rows == [("c2", 10)]
+    assert rows == [("c2", 10, datetime(2026, 12, 1, tzinfo=UTC) + 4981 * _SECOND)]
 
 
 @pytest.mark.parametrize(
