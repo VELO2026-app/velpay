@@ -313,6 +313,16 @@ NEXT = b"GET /health HTTP/1.1\r\nHost: a\r\n\r\n"
 short declares (the stop of DM-316, case b)."""
 
 
+KEEP_ALIVE_S = 30
+"""How long the test server keeps an idle connection: far longer than
+``CLOSE_WAIT_S``, so "not closed" is never an idle close come late (DM-340;
+uvicorn's own default is 5 s)."""
+CLOSE_WAIT_S = 3.0
+"""How long ``talk`` waits for the next byte or the close: the bound of "not
+closed". A close comes as an event, in milliseconds; only its absence is told
+by this bound (DM-340)."""
+
+
 @pytest.fixture(params=["httptools", "h11"])
 def served(
     request: pytest.FixtureRequest,
@@ -321,7 +331,8 @@ def served(
     monkeypatch: pytest.MonkeyPatch,
 ) -> Iterator[int]:
     """The app under uvicorn, as the image runs it (``httptools``) and with
-    the other parser of uvicorn; its port."""
+    the other parser of uvicorn; its port. Its idle connections live
+    ``KEEP_ALIVE_S`` (DM-340: the test's server alone)."""
 
     async def idle(self: object) -> None:
         await asyncio.Event().wait()
@@ -330,7 +341,12 @@ def served(
     app = make_app(tmp_path / "set", migrated_db, CHANNELS)
     server = uvicorn.Server(
         uvicorn.Config(
-            app, host="127.0.0.1", port=0, log_level="error", http=request.param
+            app,
+            host="127.0.0.1",
+            port=0,
+            log_level="error",
+            http=request.param,
+            timeout_keep_alive=KEEP_ALIVE_S,
         )
     )
     thread = threading.Thread(target=server.run, daemon=True)
@@ -344,22 +360,44 @@ def served(
 
 def talk(port: int, data: bytes) -> tuple[list[bytes], bool]:
     """The statuses of the answers on one connection, and whether the server
-    closed it."""
+    closed it.
+
+    Changed by DM-340. The server closes by FIN or by RST: a server that
+    closes with bytes of the request still unread in its socket -- the body
+    of a refusal by ``Content-Length``, never received (DM-316) -- makes the
+    kernel answer with RST (RFC 1122 4.2.2.13). The answer sent before it is
+    read all the same; the next read is the reset. Both are the server's
+    close, an event: ``talk`` reads until one of them. A reset while the
+    request is still being written is the same close: what the server
+    answered is read after it. Only the absence of a close is told by time:
+    no byte and no close in ``CLOSE_WAIT_S`` -- not closed. A close before
+    any answer leaves no status: the caller's expected statuses say red."""
+    got = b""
     with socket.create_connection(("127.0.0.1", port)) as conn:
-        conn.settimeout(1.0)
-        conn.sendall(data)
-        got = b""
+        conn.settimeout(CLOSE_WAIT_S)
         closed = False
+        try:
+            conn.sendall(data)
+        except (BrokenPipeError, ConnectionResetError):
+            closed = True  # closed while we wrote: its answer is read below
         try:
             while True:
                 chunk = conn.recv(65536)
                 if not chunk:
-                    closed = True
+                    closed = True  # FIN
                     break
                 got += chunk
+        except ConnectionResetError:
+            closed = True  # RST: closed with the request's bytes unread
         except TimeoutError:
-            pass
-    return re.findall(rb"HTTP/1\.1 (\d{3})", got), closed
+            # No byte and no close in CLOSE_WAIT_S: the answer as it is, and
+            # "closed" as found -- false unless the write was reset.
+            return _statuses(got), closed
+    return _statuses(got), closed
+
+
+def _statuses(got: bytes) -> list[bytes]:
+    return re.findall(rb"HTTP/1\.1 (\d{3})", got)
 
 
 def short(extra: bytes) -> bytes:
@@ -385,6 +423,10 @@ def test_a_tail_after_an_outside_request_is_never_a_request(
 
 
 def test_an_outside_refusal_by_size_closes(served: int) -> None:
+    """The refusal from outside: its 413 read, then the connection closed by
+    the server -- by FIN, or by RST when the tail of the body was still
+    unread in its socket (DM-340: both happen; the RST was taken for a
+    failure of the test). A server that does not close: red, every time."""
     body = NEXT + b"x" * (LIMIT + 1 - len(NEXT))
     data = (
         b"POST /v1/page/invoice HTTP/1.1\r\nHost: a\r\nX-Real-IP: 203.0.113.7\r\n"
