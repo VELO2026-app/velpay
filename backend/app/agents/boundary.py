@@ -45,6 +45,13 @@ parameters, and an ``embedded`` has parameters and no address. An address
 elsewhere is the agent's answer not in form: the page never gets it, so it
 never frames nor asks the product to open a page the profile does not name.
 
+The agent's own id of the order that comes with an action (DM-369) is in
+form when it is 1-255 of ``A-Z a-z 0-9 _ . -`` (``ORDER_ID``: an address never
+is) and equal to no value of the action's ``params`` -- what opens the
+agent's form is no id. Out of form, the page gets no form: a payment that
+could not be asked of the agent is not begun; an error of the log
+(``agent_order``), never counted -- an adapter's defect, not the agent down.
+
 After ``health.failures`` errors in a row a connection is unhealthy: it leaves
 ``available()`` -- its channels are hidden, the limits recomputed by whoever
 reads that set (``app.pricing``). A success counts it back to zero and
@@ -82,13 +89,15 @@ The log sees each call and the counter (TZ 10.13, DM-313):
   answer (taken by a hook of the core's client), the agent's status and code
   of reason (``note`` of the adapter, from a signed answer alone), the
   verdict and the kind of the error, the amount and the currency of a
-  ``Verified``;
+  ``Verified``; ``agent_order``, the agent's id of the order, only where
+  there is one (DM-369);
 * ``connection.health`` -- each change of a counter, with the call and the
   error that counted, or its reset; and ``counted: false`` with the reason
   where an answer that might look like an error is not counted on purpose
   -- ``unconfirmed`` and ``blocked_unconfirmed`` (DM-287), ``order_odd``
   (DM-281), ``finishing`` (DM-285), ``order_answer``, ``off_host``,
-  ``rate_limited``, ``form``, ``unfinished_parse``, ``reply`` (DM-314);
+  ``rate_limited``, ``form``, ``unfinished_parse``, ``reply`` (DM-314),
+  ``agent_order``, ``not_asked`` (DM-369);
 * ``connection.state`` -- healthy -> unhealthy and back.
 
 On the test server (``raw``: the role ``test`` of the passport, as for the
@@ -133,6 +142,7 @@ KNOWN CEILING -- an adapter that blocks the loop synchronously.
 import asyncio
 import json
 import logging
+import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Collection, Mapping
@@ -150,6 +160,7 @@ from app.agents.interface import (
     Call,
     CallbackRefused,
     HttpClient,
+    NotAsked,
     OrderOdd,
     PageAction,
     PaymentRequest,
@@ -181,6 +192,7 @@ ALLOWED: Final = frozenset(
         "connection",
         "call",
         "order",
+        "agent_order",
         "http_status",
         "agent_status",
         "reason_code",
@@ -216,6 +228,14 @@ NOT_TAKEN: Final = RawReply(status=503, headers={}, body=b"")
 """The core's own answer to a callback whose reply the adapter could not
 make: not 2xx, not taken. The agent does not send it again on it (TZ 13.2,
 v0.16): a started payment is finished by the reconciliation (TZ 10.9)."""
+
+ORDER_ID: Final = re.compile(r"[A-Za-z0-9_.-]{1,255}")
+"""The form of the agent's id of an order (DM-369); the database holds the
+same (migration 0008)."""
+
+LOUD: Final = frozenset({"off_host", "agent_order"})
+"""The reasons not to count that are an error of the log all the same:
+somebody must look (DM-314, DM-369)."""
 
 T = TypeVar("T")
 State = Literal["healthy", "unhealthy", "disabled", "absent", "no_secret"]
@@ -293,6 +313,28 @@ def _page_action(action: object, hosts: Collection[str]) -> bool:
     return False
 
 
+def _order_id(value: object) -> bool:
+    return isinstance(value, str) and ORDER_ID.fullmatch(value) is not None
+
+
+def _holds(value: object, word: str) -> bool:
+    """Whether ``word`` is a value anywhere in ``value``, at any depth."""
+    if isinstance(value, Mapping):
+        return any(_holds(item, word) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_holds(item, word) for item in value)
+    return value == word
+
+
+def _order_in_form(action: PageAction) -> bool:
+    """No id of the agent's, or one of its form that is no value of what
+    opens the agent's form (DM-369)."""
+    found = action.agent_order
+    if found is None:
+        return True
+    return _order_id(found) and not _holds(action.params, found)
+
+
 def _verified(verdict: object, payment_id: uuid.UUID | None = None) -> bool:
     if not isinstance(verdict, Verified):
         return False
@@ -304,6 +346,7 @@ def _verified(verdict: object, payment_id: uuid.UUID | None = None) -> bool:
         and verdict.amount > 0
         and isinstance(verdict.currency, str)
         and is_money(verdict.currency)
+        and (verdict.agent_order is None or _order_id(verdict.agent_order))
     )
 
 
@@ -313,6 +356,10 @@ def _unknown(verdict: object, payment_id: uuid.UUID) -> bool:
 
 def _odd(verdict: object, payment_id: uuid.UUID) -> bool:
     return isinstance(verdict, OrderOdd) and verdict.payment_id == payment_id
+
+
+def _not_asked(verdict: object, payment_id: uuid.UUID) -> bool:
+    return isinstance(verdict, NotAsked) and verdict.payment_id == payment_id
 
 
 def _parsed(verdict: object) -> bool:
@@ -552,10 +599,10 @@ class Connections:
 
     def _not_counted(self, ident: str, call: Call, verdict: str, reason: str) -> None:
         """An answer that might look like an error and is not counted on
-        purpose, and why (TZ 10.8, 10.13); an address off the agent's hosts
-        is an error of the log all the same: somebody must look (DM-314)."""
+        purpose, and why (TZ 10.8, 10.13); one of ``LOUD`` is an error of
+        the log all the same."""
         self._line(
-            logging.ERROR if reason == "off_host" else logging.INFO,
+            logging.ERROR if reason in LOUD else logging.INFO,
             "connection.health",
             {
                 "connection": ident,
@@ -613,16 +660,21 @@ class Connections:
         ident: str,
         call: Call,
         order: uuid.UUID | None,
+        agent_order: str | None,
         trace: Trace,
         verdict: str,
         error: str | None = None,
         result: object = None,
     ) -> None:
         """The line of one call: ``agent.call`` (DM-313); a callback's order
-        is the payment of its ``Verified`` (DM-321); the raw body on the test
-        server by ``_written``."""
+        is the payment of its ``Verified`` (DM-321); the agent's id of the
+        order -- the one given to the call, or that of its result -- only
+        where there is one (DM-369); the raw body on the test server by
+        ``_written``."""
         if order is None and isinstance(result, Verified):
             order = result.payment_id
+        if agent_order is None and isinstance(result, (PageAction, Verified)):
+            agent_order = result.agent_order
         ctx: dict[str, JsonValue] = {
             "connection": ident,
             "call": call,
@@ -636,6 +688,8 @@ class Connections:
         if isinstance(result, Verified):
             ctx["amount"] = result.amount
             ctx["currency"] = result.currency
+        if agent_order is not None:
+            ctx["agent_order"] = agent_order
         if self._raw:
             ctx.update(_written(trace.raw, self._adapter(ident)))
         self._line(
@@ -651,6 +705,7 @@ class Connections:
         make: Callable[[Adapter], Awaitable[T]],
         in_form: Callable[[object], bool],
         order: uuid.UUID | None = None,
+        agent_order: str | None = None,
         body: bytes | None = None,
     ) -> T:
         """One call of an adapter behind the trap, and its line: a ``Trace``
@@ -665,10 +720,14 @@ class Connections:
             try:
                 result, blocked = await self._guarded(ident, call, make, in_form, trace)
             except ConnectionFailedError as failed:
-                self._outcome(ident, call, order, trace, "error", failed.kind)
+                self._outcome(
+                    ident, call, order, agent_order, trace, "error", failed.kind
+                )
                 raise
             kind = "blocked" if blocked else None
-            self._outcome(ident, call, order, trace, _verdict(result), kind, result)
+            self._outcome(
+                ident, call, order, agent_order, trace, _verdict(result), kind, result
+            )
             return result
         finally:
             TRACE.reset(token)
@@ -712,6 +771,9 @@ class Connections:
             reason = _not_counted_reason(call, trace, True)
             self._failed(ident, call, "form", "connection.error", reason)
             raise ConnectionFailedError(ident, call, "form")
+        if isinstance(result, PageAction) and not _order_in_form(result):
+            self._failed(ident, call, "agent_order", "connection.error", "agent_order")
+            raise ConnectionFailedError(ident, call, "agent_order")
         return result, False
 
     async def create_payment(self, ident: str, request: PaymentRequest) -> PageAction:
@@ -734,26 +796,33 @@ class Connections:
         return action
 
     async def status(
-        self, ident: str, payment_id: uuid.UUID
-    ) -> Verified | Unknown | OrderOdd:
-        """``Unknown`` -- the agent has no such order -- is an answer in form,
+        self, ident: str, payment_id: uuid.UUID, agent_order: str | None = None
+    ) -> Verified | Unknown | OrderOdd | NotAsked:
+        """``agent_order`` -- the agent's id kept at the payment, or ``None``
+        (DM-369). ``Unknown`` -- the agent has no such order -- is an answer in form,
         a success of the connection (DM-260). ``OrderOdd`` -- an answer of
         this order not of the agent's form -- is neither a success nor an
         error (DM-281): one order is not the connection. The caller asks
-        ``odd_is_the_order`` once for all the odd answers of its step."""
+        ``odd_is_the_order`` once for all the odd answers of its step.
+        ``NotAsked`` -- the adapter needs an id the payment has not -- is
+        neither too: nobody was called (DM-369)."""
         verdict = await self._call(
             ident,
             "status",
-            lambda a: a.status(payment_id),
+            lambda a: a.status(payment_id, agent_order),
             lambda v: (
                 _verified(v, payment_id)
                 or _unknown(v, payment_id)
                 or _odd(v, payment_id)
+                or _not_asked(v, payment_id)
             ),
             order=payment_id,
+            agent_order=agent_order,
         )
         if isinstance(verdict, OrderOdd):
             self._not_counted(ident, "status", "order_odd", "order_odd")
+        elif isinstance(verdict, NotAsked):
+            self._not_counted(ident, "status", "not_asked", "not_asked")
         else:
             self._succeeded(ident, "status")
         return verdict
@@ -806,6 +875,7 @@ class Connections:
                 lambda a: a.callback_reply(verdict),
                 _reply,
                 order=verdict.payment_id,
+                agent_order=verdict.agent_order,
             )
         except ConnectionFailedError:
             return NOT_TAKEN
@@ -883,6 +953,8 @@ def _verdict(result: object) -> str:
         return "unknown"
     if isinstance(result, OrderOdd):
         return "order_odd"
+    if isinstance(result, NotAsked):
+        return "not_asked"
     if isinstance(result, CallbackRefused):
         return f"refused:{result.reason}"
     if isinstance(result, PageAction):

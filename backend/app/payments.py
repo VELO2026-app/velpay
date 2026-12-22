@@ -65,7 +65,12 @@ Two transactions and the agent's call between them, never under a lock:
 3. at the moment the boundary answered (or failed), the invoice, then the
    payment, held: the action is written whatever the status by then (a
    callback may have come first: the action is still what the page was
-   told; DM-281); still ``created`` -- ``pending``, or ``failed`` with
+   told; DM-281), and with it the agent's own id of the order, if it gave
+   one (``agent_order``, DM-369: this transaction is its one writer). An id
+   another payment of the connection has already is no order of this one: the
+   page gets no form, an error (``payment.agent_order_taken``), and the
+   attempt goes on as with a call failed; still ``created`` -- ``pending``,
+   or ``failed`` with
    ``invoice.attempt_failed agent_unavailable`` and a ``control`` ask
    (``app.settle.open_control``, DM-319) when the call failed; no longer
    ``created`` -- no transition.
@@ -84,7 +89,8 @@ payments, not the end of the started ones. Anything velpay does not take --
 a connection with no adapter or unknown, a refusal (``unconfirmed`` -- no
 signature that holds, whatever the body; ``form`` -- confirmed, not of the
 agent's form: DM-278), a verdict whose amount, currency or connection is
-not the payment's (``callback.mismatch``, an error), a failure of the database or no
+not the payment's, or that names another order of the agent than the
+payment's (DM-369) (``callback.mismatch``, an error), a failure of the database or no
 connection left in the pool -- velpay answers itself ``503`` with no
 body: not taken. The agent does not send a callback again, on a ``503`` nor
 after ``accept`` (TZ 13.2, v0.16): a started payment is finished by the
@@ -107,7 +113,8 @@ any transaction) and settles that answer, asked after the end was written:
   the outcome is what was written already, the ask ended, the callback taken
   and logged (``callback.superseded``);
 * anything else -- the call failed, ``pending``, ``Unknown`` (a
-  contradiction, an error: ``app.settle``), ``OrderOdd``, an amount or a
+  contradiction, an error: ``app.settle``), ``OrderOdd``, ``NotAsked`` (the
+  agent's id of the order is not kept: DM-369), an amount or a
   currency not the payment's, a question not later than the end by velpay's
   clock (a clock set back), a failure of the database -- the ask stays and
   the callback is taken all the same (the gate of DM-319, fork 3): velpay
@@ -138,6 +145,7 @@ from app import strict_json
 from app.agents.boundary import NOT_TAKEN, ConnectionFailedError
 from app.agents.interface import (
     CallbackRefused,
+    NotAsked,
     OrderOdd,
     PaymentRequest,
     RawReply,
@@ -146,12 +154,14 @@ from app.agents.interface import (
 )
 from app.invoices import RefusalError, accept, check
 from app.ledger import (
+    agent_order_of,
     append_fact,
     create_payment,
     open_ask,
     orders_of,
     transition,
     write_action,
+    write_agent_order,
 )
 from app.settle import open_control, opened_callback, settle
 from app.state import PageState, refused
@@ -226,7 +236,9 @@ async def page_payment(request: Request) -> JSONResponse:
        never reached the person, no field of the client went to the agent,
        and the reconciliation ends the orphan by the agent's answer, or with
        its term when the agent has no such order (DM-282; an odd answer ends
-       nothing, DM-314).
+       nothing, DM-314). An agent asked by its own id alone (DM-369) is not
+       asked of the orphan -- the id was lost with the write -- and it stays
+       started, counted in ``odd`` (``app.reconcile``, ``NotAsked``).
     2. Status: acknowledged by design.
     3. Task: none -- the path needs a failure of velpay's own database
        between the call and the write; nothing outside can make it (owner,
@@ -328,6 +340,21 @@ async def page_payment(request: Request) -> JSONResponse:
     async with state.engine.begin() as conn:
         key = (await conn.execute(_HOLD_INVOICE, {"id": invoice_id})).scalar_one()
         status = (await conn.execute(_HOLD_PAYMENT, {"id": payment_id})).scalar_one()
+        order = None if action is None else action.agent_order
+        if order is not None and not await write_agent_order(conn, payment_id, order):
+            logger.error(
+                "the agent gave payment %s the order of another payment",
+                payment_id,
+                extra={
+                    "event": "payment.agent_order_taken",
+                    "ctx": {
+                        "connection": ident,
+                        "payment": str(payment_id),
+                        "agent_order": order,
+                    },
+                },
+            )
+            action = None
         if action is not None:
             await write_action(
                 conn,
@@ -477,18 +504,27 @@ async def _confirm(
 ) -> Response:
     """An ``approved`` callback over an unpaid end, its ask committed (the
     module's docstring): the agent's status asked now and settled with the
-    moment it was asked; whatever comes of it, the callback is taken -- the
-    ask stays until the agent answers in a way velpay understands."""
+    moment it was asked, by the agent's id of the order kept at the payment
+    (DM-369); whatever comes of it, the callback is taken -- the ask stays
+    until the agent answers in a way velpay understands."""
     asked_at = state.clock()
     try:
-        answer = await state.connections.status(connection, verdict.payment_id)
+        async with state.engine.connect() as conn:
+            order = await agent_order_of(conn, verdict.payment_id)
+    except (DBAPIError, OSError, PoolTimeoutError) as error:
+        _log(connection, body, "checked:error", f"db:{type(error).__name__}")
+        return await _taken(state, connection, verdict)
+    try:
+        answer = await state.connections.status(connection, verdict.payment_id, order)
     except ConnectionFailedError:
         _log(connection, body, "checked:error")
         return await _taken(state, connection, verdict)
-    if isinstance(answer, OrderOdd) or (
+    if isinstance(answer, (OrderOdd, NotAsked)) or (
         isinstance(answer, Verified) and answer.result == "pending"
     ):
-        word = answer.result if isinstance(answer, Verified) else "odd"
+        word = "not_asked" if isinstance(answer, NotAsked) else "odd"
+        if isinstance(answer, Verified):
+            word = answer.result
         _log(connection, body, f"checked:{word}")
         return await _taken(state, connection, verdict)
     found = answer.result if isinstance(answer, Verified) else "unknown"

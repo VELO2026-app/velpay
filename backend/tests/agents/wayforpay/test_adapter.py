@@ -650,8 +650,9 @@ def test_the_currency_is_the_callback_s_own() -> None:
 
 
 def test_the_same_callback_twice_is_the_same_verdict() -> None:
-    """Twin REPEAT: the agent sends again for 4 days ([P]); the core takes
-    the second as nothing new (DM-260)."""
+    """Twin REPEAT: the agent may send a callback more than once, on no
+    schedule, and velpay counts on no repeat (TZ 13.2); the core takes the
+    second as nothing new (DM-260)."""
     adapter, _ = make()
     body = raw(callback())
     assert run(adapter.parse_callback(body)) == run(adapter.parse_callback(body))

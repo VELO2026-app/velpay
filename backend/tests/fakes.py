@@ -14,6 +14,11 @@ a transaction in the database while the agent is asked -- takes
 ``PATIENT_AGENTS``: the same fake with the core's timeout for that call.
 Under 0.3 s a loaded runner cancelled such work midway (``wait_for``), and
 the test failed on its own fixture, not on velpay.
+
+Changed by DM-369: ``status`` takes the agent's id of the order. A call with
+none is expected as before, by the payment alone; one with an id is expected
+as the pair ``(payment, id)`` -- so a plan by the payment alone fails on an
+id nobody announced, and the other way round.
 """
 
 import asyncio
@@ -36,6 +41,7 @@ from app.agents.interface import (
     CallbackRefused,
     Connection,
     HttpClient,
+    NotAsked,
     OrderOdd,
     PageAction,
     PaymentRequest,
@@ -141,8 +147,11 @@ class FakeAdapter:
     async def callback_reply(self, verdict: Verified) -> RawReply:
         return await self.script.take("callback_reply", verdict)  # type: ignore[return-value]
 
-    async def status(self, payment_id: uuid.UUID) -> Verified | Unknown | OrderOdd:
-        return await self.script.take("status", payment_id)  # type: ignore[return-value]
+    async def status(
+        self, payment_id: uuid.UUID, agent_order: str | None = None
+    ) -> Verified | Unknown | OrderOdd | NotAsked:
+        given = payment_id if agent_order is None else (payment_id, agent_order)
+        return await self.script.take("status", given)  # type: ignore[return-value]
 
     async def probe(self) -> None:
         return await self.script.take("probe", None)  # type: ignore[return-value]

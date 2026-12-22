@@ -95,6 +95,15 @@ with an ask open is asked on, and its odd answer is logged at most once in
 ``ODD_LOG_S`` as any. Ended by a callback, out of the task, it is seen by
 the next step (``overdue``); nothing of a payment no longer started stays.
 
+A payment whose agent knows its orders by its own id alone, with none kept
+(``NotAsked``, DM-369: the answer to its creation never came), was not asked:
+nothing is known of the agent, so no ``probe``, and nothing is closed. It is
+left as an odd one is -- logged at most once in ``ODD_LOG_S``
+(``reconcile.not_asked``, past its term an error
+``reconcile.not_asked_overdue``) and counted past its term in the same
+``odd``. The id is read right before each question, never with the batch: a
+page may have written it since.
+
 A failure is one item's (DM-278): of one payment or one invoice, it is
 logged (``reconcile.failed``, the kind of the error and the item) and the
 step goes on with the next; a failure of the step itself is logged the same
@@ -135,9 +144,9 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.agents.boundary import ConnectionFailedError, Connections, Stranded
-from app.agents.interface import OrderOdd
+from app.agents.interface import NotAsked, OrderOdd
 from app.configuration.loader import ActiveProfile
-from app.ledger import append_fact, transition
+from app.ledger import agent_order_of, append_fact, transition
 from app.settle import settle
 
 logger = logging.getLogger(__name__)
@@ -212,6 +221,22 @@ _STARTED = text(
 STRANDED_LOG_S: Final = 3600
 """Payments nobody can finish are logged at most once in this many seconds for
 each connection (DM-285): every step counts them, the log is for a person."""
+
+
+_LEFT: Final[dict[type[OrderOdd | NotAsked], tuple[str, str, str]]] = {
+    OrderOdd: (
+        "reconcile.order_odd",
+        "the agent's status of payment %s is not of its form",
+        "payment %s, odd at the agent past its term, is not closed",
+    ),
+    NotAsked: (
+        "reconcile.not_asked",
+        "payment %s has no id of the agent's order to ask it by",
+        "payment %s, with no id of the agent's order past its term, is not closed",
+    ),
+}
+"""The event and the lines of an answer that closes no payment: within the
+order's term, and past it (``<event>_overdue``)."""
 
 
 def _failed(error: Exception, item: str | None = None, ident: object = None) -> None:
@@ -411,54 +436,61 @@ class Reconciler:
         except Exception as error:  # the step goes on with the next connection
             _failed(error)
             return
-        now = time.monotonic()
-        lifetime = self._active.connection(connection).attempt.lifetime_s
         for payment_id in orders:
             try:
-                async with self._engine.begin() as conn:
-                    outcome = await settle(
-                        conn,
-                        payment_id,
-                        OrderOdd(payment_id=payment_id),
-                        connection,
-                        lifetime,
-                        self._clock(),
-                    )
+                await self._left(OrderOdd(payment_id=payment_id), connection)
             except Exception as error:  # one payment's failure: the next goes on
                 _failed(error, "payment", payment_id)
-                continue
-            ctx = {"connection": connection, "payment": str(payment_id)}
-            overdue = outcome == "overdue"
-            if overdue:
-                self._overdue[payment_id] = connection
-            else:
-                self._overdue.pop(payment_id, None)
-            last = self._odd_logged.get(payment_id)
-            if last is not None and now - last < ODD_LOG_S:
-                continue
-            self._odd_logged[payment_id] = now
-            if overdue:
-                logger.error(
-                    "payment %s, odd at the agent past its term, is not closed",
-                    payment_id,
-                    extra={"event": "reconcile.order_odd_overdue", "ctx": ctx},
-                )
-                continue
-            logger.warning(
-                "the agent's status of payment %s is not of its form",
+
+    async def _left(self, answer: OrderOdd | NotAsked, connection: str) -> None:
+        """An answer that closes no payment (DM-314, DM-369): settled, counted
+        past the term, its line at most once in ``ODD_LOG_S``."""
+        payment_id = answer.payment_id
+        async with self._engine.begin() as conn:
+            outcome = await settle(
+                conn,
                 payment_id,
-                extra={"event": "reconcile.order_odd", "ctx": ctx},
+                answer,
+                connection,
+                self._active.connection(connection).attempt.lifetime_s,
+                self._clock(),
             )
+        overdue = outcome == "overdue"
+        if overdue:
+            self._overdue[payment_id] = connection
+        else:
+            self._overdue.pop(payment_id, None)
+        now = time.monotonic()
+        last = self._odd_logged.get(payment_id)
+        if last is not None and now - last < ODD_LOG_S:
+            return
+        self._odd_logged[payment_id] = now
+        event, message, late = _LEFT[type(answer)]
+        logger.log(
+            logging.ERROR if overdue else logging.WARNING,
+            late if overdue else message,
+            payment_id,
+            extra={
+                "event": f"{event}_overdue" if overdue else event,
+                "ctx": {"connection": connection, "payment": str(payment_id)},
+            },
+        )
 
     async def _ask(self, payment_id: uuid.UUID, connection: str) -> int | None:
         """How many outcomes the answer wrote (0 or 1); ``None`` for an answer
         of the order not of the agent's form (``OrderOdd``): nothing written,
-        the step tells it from a format changed. A failed call raises
+        the step tells it from a format changed; an agent not asked
+        (``NotAsked``) is settled here, no ``probe``. A failed call raises
         ``ConnectionFailedError``: the step takes the connection down."""
         asked_at = self._clock()
-        answer = await self._connections.status(connection, payment_id)
+        async with self._engine.connect() as conn:
+            order = await agent_order_of(conn, payment_id)
+        answer = await self._connections.status(connection, payment_id, order)
         if isinstance(answer, OrderOdd):
             return None
+        if isinstance(answer, NotAsked):
+            await self._left(answer, connection)
+            return 0
         self._overdue.pop(payment_id, None)  # an answer understood (DM-314)
         self._odd_logged.pop(payment_id, None)  # and its line with it (DM-334)
         lifetime = self._active.connection(connection).attempt.lifetime_s

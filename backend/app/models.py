@@ -18,7 +18,9 @@ takes, in its own transaction, only what it needs, and always in this order:
                         orders (DM-315): only the first transaction of an
                         attempt, the invoice held, right before the payment
                         is written; held to its end;
-    3. the payment   -- SELECT ... FOR UPDATE;
+    3. the payment   -- SELECT ... FOR UPDATE; the agent's id of its order
+                        (``agent_order``, DM-369) is written once under it,
+                        by the second transaction of an attempt alone;
     4. the action    -- INSERT only (``payment_actions``, DM-281): the
                         second transaction of an attempt, the payment held;
     5. the asks      -- INSERT and the one UPDATE that ends a row
@@ -189,7 +191,9 @@ class Payment(Base):
     """An attempt to pay an invoice through a channel. Its ``id`` is the
     order's reference at the agent (TZ 5.6). The channel and the connection
     are identifiers of the configuration, which is not in the database; the
-    amount charged, the fee and the currency are those of the attempt."""
+    amount charged, the fee and the currency are those of the attempt.
+    ``agent_order`` -- the agent's own id of the order, if it has one: opaque,
+    written once with its answer to the creation (DM-369)."""
 
     __tablename__ = "payments"
     __table_args__ = (
@@ -205,6 +209,14 @@ class Payment(Base):
         # The new orders of a connection in the last minute (migration 0007,
         # DM-315).
         Index(None, "connection", "created_at"),
+        # One order of an agent is one payment (migration 0008, DM-369).
+        Index(
+            "uq_payments_agent_order",
+            "connection",
+            "agent_order",
+            unique=True,
+            postgresql_where=text("agent_order IS NOT NULL"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True)
@@ -217,6 +229,7 @@ class Payment(Base):
     status: Mapped[str] = mapped_column(Text)
     status_changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    agent_order: Mapped[str | None] = mapped_column(Text)
 
 
 class StatusLog(Base):

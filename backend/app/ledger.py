@@ -23,6 +23,7 @@ from datetime import datetime, timedelta
 from typing import Final
 
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.models import Entity, allowed
@@ -161,6 +162,40 @@ async def create_payment(
         },
     )
     return ident
+
+
+_AGENT_ORDER = text("UPDATE payments SET agent_order = :agent_order WHERE id = :id")
+_AGENT_ORDER_OF = text("SELECT agent_order FROM payments WHERE id = :id")
+_UNIQUE_VIOLATION: Final = "23505"
+
+
+async def write_agent_order(
+    conn: AsyncConnection, payment_id: uuid.UUID, agent_order: str
+) -> bool:
+    """The agent's id of the order of the payment the caller holds locked
+    (DM-369), written once (the wall of migration 0008); false -- another
+    payment of the connection has it already, nothing is written. In a
+    savepoint: the caller's transaction goes on. A concurrent writer of the
+    same id is waited for on the index; each writes one id before the feed,
+    so two never wait for each other."""
+    try:
+        async with conn.begin_nested():
+            await conn.execute(
+                _AGENT_ORDER, {"agent_order": agent_order, "id": payment_id}
+            )
+    except IntegrityError as error:
+        if getattr(error.orig, "sqlstate", None) != _UNIQUE_VIOLATION:
+            raise
+        return False
+    return True
+
+
+async def agent_order_of(conn: AsyncConnection, payment_id: uuid.UUID) -> str | None:
+    """The agent's id of the payment's order as it is now, or ``None``
+    (DM-369) -- read right before the agent is asked."""
+    found = await conn.execute(_AGENT_ORDER_OF, {"id": payment_id})
+    order: str | None = found.scalar_one_or_none()
+    return order
 
 
 _INSERT_ACTION = text(

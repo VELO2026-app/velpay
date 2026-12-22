@@ -58,6 +58,18 @@ transitions does not allow from where the payment is, writes nothing: a
 repeat of a callback, the callback and the reconciliation of one payment --
 one transition.
 
+* ``NotAsked`` (the adapter needs the agent's id of the order, the payment
+  has none: DM-369) -- as ``OrderOdd``: closes nothing, ``overdue`` past the
+  term of a payment still started.
+
+A verdict that names another order of the agent than the one kept at the
+payment (``agent_order``, DM-369) is not of the payment, whatever it says --
+``mismatch`` before its status and its amount are read: an ``approved`` of
+another order over a paid payment may be a second charge, never a silent
+repeat. With no id kept -- a callback before the agent's answer to the
+creation is written, an agent with none -- nothing is compared, and the id
+of the verdict is not written.
+
 A verdict whose amount, currency or connection is not the payment's writes
 nothing (``MISMATCH``): the caller does not take it. The facts carry the
 invoice's amount and currency, never the amount charged (contract 5.4).
@@ -71,7 +83,7 @@ from typing import Final, Literal
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from app.agents.interface import OrderOdd, Unknown, Verified
+from app.agents.interface import NotAsked, OrderOdd, Unknown, Verified
 from app.ledger import append_fact, end_asks, open_ask, transition
 from app.models import ASK_KINDS, UNPAID, allowed
 
@@ -82,8 +94,8 @@ Settled = Literal[
 ]
 """``applied`` -- something was written; ``kept`` -- nothing to write (a
 repeat, an outcome the table does not allow, too early to expire);
-``overdue`` -- an ``OrderOdd`` past the order's term, the payment still
-started: nothing written (DM-314);
+``overdue`` -- an ``OrderOdd`` or a ``NotAsked`` past the order's term, the
+payment still started: nothing written (DM-314, DM-369);
 ``unknown_payment`` -- no such payment; ``mismatch`` -- the verdict is not
 the payment's; ``confirm`` -- an ``approved`` over an unpaid end not asked of
 the agent after that end: nothing written (DM-288)."""
@@ -103,7 +115,8 @@ _INVOICE = text(
     "SELECT key, amount, currency, status FROM invoices WHERE id = :id FOR UPDATE"
 )
 _PAYMENT = text(
-    "SELECT connection, charge, currency, status, status_changed_at, created_at"
+    "SELECT connection, charge, currency, status, status_changed_at, created_at,"
+    " agent_order"
     " FROM payments WHERE id = :id FOR UPDATE"
 )
 _EXPIRES = text("SELECT expires_at FROM payment_actions WHERE payment_id = :id")
@@ -207,7 +220,7 @@ def _ignored(
 async def settle(
     conn: AsyncConnection,
     payment_id: uuid.UUID,
-    outcome: Verified | Unknown | OrderOdd,
+    outcome: Verified | Unknown | OrderOdd | NotAsked,
     connection: str,
     lifetime_s: int,
     at: datetime,
@@ -224,6 +237,12 @@ async def settle(
     invoice = (await conn.execute(_INVOICE, {"id": invoice_id})).one()
     payment = (await conn.execute(_PAYMENT, {"id": payment_id})).one()
     if payment.connection != connection:
+        return "mismatch"
+    if (
+        isinstance(outcome, Verified)
+        and None not in (outcome.agent_order, payment.agent_order)
+        and outcome.agent_order != payment.agent_order
+    ):
         return "mismatch"
     status: str = payment.status
 
@@ -247,11 +266,11 @@ async def settle(
                 },
             )
         return "kept"
-    if isinstance(outcome, (Unknown, OrderOdd)):
+    if isinstance(outcome, (Unknown, OrderOdd, NotAsked)):
         expires = await _term(conn, payment_id, payment.created_at, lifetime_s)
         if expires > at:
             return "kept"
-        if isinstance(outcome, OrderOdd):
+        if not isinstance(outcome, Unknown):
             return "overdue" if status in ("created", "pending") else "kept"
         if status == "pending":
             after, code = "expired", "attempt_expired"

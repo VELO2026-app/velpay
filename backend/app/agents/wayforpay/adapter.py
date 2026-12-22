@@ -449,7 +449,9 @@ class WayForPay:
 
     # -- reconciliation ----------------------------------------------------------------
 
-    async def status(self, payment_id: uuid.UUID) -> Verified | Unknown | OrderOdd:
+    async def status(
+        self, payment_id: uuid.UUID, agent_order: str | None = None
+    ) -> Verified | Unknown | OrderOdd:
         """Not 200, not JSON of an object: ``FormError`` -- the agent did not
         answer as the agent; counted by the boundary only for 5xx or no
         answer at all (DM-314). Then the signature; then "not found" (the
@@ -457,7 +459,9 @@ class WayForPay:
         wrong within its answer of the order -- the signature, another
         order, the account, 1127 with a status not seen, a status or an
         amount not of the agent: ``OrderOdd`` (DM-281); the boundary tells
-        one order from a format by ``probe``."""
+        one order from a format by ``probe``. ``agent_order`` is not read:
+        the agent knows its orders by our payment id, the
+        ``orderReference``, and gives none of its own (DM-369)."""
         reference = str(payment_id)
         account = self._params.merchant_account
         response = await self._client.post(

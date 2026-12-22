@@ -20,6 +20,12 @@ carried (TZ 10.1, 10.7). The core calls an adapter only through the boundary
 (``app.agents.boundary``): a timeout and a trap on every call, the form of
 what comes back checked.
 
+The agent's own id of an order, where it has one (DM-369): an opaque string
+the adapter gives with the action of a payment made (``PageAction``) and with
+a verdict (``Verified``) that names it. The core keeps the first at the
+payment, compares the second with it, and gives it back to ``status``. An
+agent that knows its orders by velpay's payment id gives none.
+
 The decimals of a currency by ISO 4217 are ``minor_units``, given here for
 the adapters (DM-262).
 
@@ -157,11 +163,17 @@ class PageAction:
       agent's card (DM-262); the page does not open it yet.
 
     The address of ``external`` and ``frame`` is on a host of the agent's
-    ``external_hosts``; the boundary checks it (``app.agents.boundary``)."""
+    ``external_hosts``; the boundary checks it (``app.agents.boundary``).
+
+    ``agent_order`` -- the agent's own id of the order, ``None`` where the
+    order is known by velpay's payment id alone (DM-369): 1-255 of
+    ``A-Z a-z 0-9 _ . -``, never a value of ``params`` -- a secret of the
+    form is no id. It is the core's, never the page's."""
 
     kind: Literal["embedded", "frame", "external"]
     params: Mapping[str, JsonValue] = field(default_factory=dict)
     url: str | None = None
+    agent_order: str | None = None
 
 
 @dataclass(frozen=True)
@@ -175,12 +187,15 @@ class RawRequest:
 @dataclass(frozen=True)
 class Verified:
     """What a payment came to, checked by the adapter: signature, reference,
-    status, amount and currency of the agent's own answer."""
+    status, amount and currency of the agent's own answer; ``agent_order`` --
+    the agent's id of the order it speaks of, if it names one (DM-369): one
+    other than the payment's is not of the payment (``app.settle``)."""
 
     payment_id: uuid.UUID
     result: Result
     amount: int
     currency: str
+    agent_order: str | None = None
 
 
 @dataclass(frozen=True)
@@ -198,6 +213,16 @@ class OrderOdd:
     "not found", a status or an amount not of the agent. Not an error of the
     connection by itself -- one order is not the connection; the boundary
     asks ``probe`` once to tell one odd order from a format changed."""
+
+    payment_id: uuid.UUID
+
+
+@dataclass(frozen=True)
+class NotAsked:
+    """The agent was not asked (DM-369): it knows its orders by its own id
+    alone, and the payment has none -- its answer to the creation never came.
+    Says nothing of the agent and nothing of the order: the payment is not
+    closed by it."""
 
     payment_id: uuid.UUID
 
@@ -244,11 +269,15 @@ class Adapter(Protocol):
         take it answers itself, not 2xx (DM-260)."""
         ...
 
-    async def status(self, payment_id: uuid.UUID) -> Verified | Unknown | OrderOdd:
+    async def status(
+        self, payment_id: uuid.UUID, agent_order: str | None = None
+    ) -> Verified | Unknown | OrderOdd | NotAsked:
         """What the payment came to, asked of the agent (reconciliation),
         ``Unknown`` when the agent has no such order, ``OrderOdd`` when its
         answer of this order is not of its form. An answer not of the agent at
-        all (not 200, not JSON of an object) raises."""
+        all (not 200, not JSON of an object) raises. ``agent_order`` -- the
+        id kept at the payment, ``None`` with none: an adapter that cannot
+        ask without it answers ``NotAsked`` and calls nobody (DM-369)."""
         ...
 
     async def probe(self) -> None:
