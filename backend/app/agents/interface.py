@@ -36,10 +36,15 @@ person in a raw body, and the fields never written at all, only the adapter
 knows too -- it declares them in its type (``person_fields``,
 ``dropped_fields``), and the boundary takes them out of every raw body
 before the line is written (TZ 10.13, 13.11, DM-321).
+
+``Stand`` is the other thing a package of an agent may declare instead of an
+adapter (DM-368): what the measurement page of a test server needs to open
+the agent's embedded form. It is no adapter -- no connection, no channel and
+no payment can name it.
 """
 
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
@@ -282,3 +287,55 @@ class AgentType:
     person_fields: frozenset[str]
     dropped_fields: frozenset[str]
     timeouts: Mapping[Call, float] = field(default_factory=dict)
+
+
+# -- the measurement of an embedded form (DM-368) --------------------------------
+
+
+@dataclass(frozen=True)
+class StandRequest:
+    """One opening of the agent's form on the measurement page: ``run`` --
+    the code of the page's load, shown on it and written in the log;
+    ``variant`` and ``country`` -- of the lists the agent declares, ``country``
+    empty for none; ``return_url`` -- the measurement page itself, where a
+    method that leaves for another site comes back."""
+
+    run: str
+    variant: str
+    country: str
+    return_url: str
+
+
+class StandFailedError(Exception):
+    """The agent did not open its form: the HTTP status of its answer, or
+    ``None`` with no answer; its own code and the parameter it names, if
+    any -- never its text."""
+
+    def __init__(
+        self, http_status: int | None, code: str = "", param: str = ""
+    ) -> None:
+        super().__init__("the agent did not open its form")
+        self.http_status = http_status
+        self.code = code
+        self.param = param
+
+
+@dataclass(frozen=True)
+class Stand:
+    """What the package of an agent declares for the measurement page alone.
+
+    ``name`` is the name of the package; ``secrets`` checks its entry
+    ``stand-<name>`` of ``VELPAY_CONNECTION_SECRETS``; ``sources`` -- the
+    sources its form needs, by the directive of the page's policy;
+    ``script`` -- the module of the page that puts the form in; ``variants``
+    and ``countries`` -- what the person may choose; ``open`` asks the agent
+    for a form and gives the strings the script needs -- never a secret;
+    ``StandFailedError`` if it does not."""
+
+    name: str
+    secrets: type[BaseModel]
+    sources: Mapping[str, tuple[str, ...]]
+    script: bytes
+    variants: tuple[str, ...]
+    countries: tuple[str, ...]
+    open: Callable[[HttpClient, BaseModel, StandRequest], Awaitable[Mapping[str, str]]]

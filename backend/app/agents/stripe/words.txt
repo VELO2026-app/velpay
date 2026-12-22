@@ -1,0 +1,14 @@
+# The words of the agent and of its API: nowhere outside this directory and
+# its tests (ci/check_agent_words.py, TZ 3.9).
+stripe
+publishableKey
+embedded_page
+managed_payments
+redirect_on_completion
+if_required
+unit_amount
+tax_behavior
+client_secret
+fetchClientSecret
+livemode
+txcd_

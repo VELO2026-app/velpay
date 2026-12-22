@@ -1,0 +1,48 @@
+/* The measurement page (DM-368). The strip with the code of the run stays on
+   the screen while the form scrolls: every picture carries the code. */
+
+*, *::before, *::after { box-sizing: border-box; }
+
+[hidden] { display: none !important; }
+
+html, body {
+  margin: 0;
+  background: #ffffff;
+  color: #1a1a1a;
+  font-family: system-ui;
+  font-size: 16px;
+  line-height: 1.4;
+}
+
+header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+  height: 1.5rem;
+  padding: 0 0.5rem;
+  background: #1a1a1a;
+  color: #ffffff;
+  font-size: 0.8125rem;
+}
+
+header button { margin-left: auto; font-size: 0.75rem; padding: 0 0.5rem; }
+
+#notice { margin: 0; padding: 0.5rem 1rem; color: #b3261e; }
+#notice:empty { display: none; }
+
+#start { padding: 0.5rem 1rem 1rem; display: grid; gap: 0.75rem; }
+
+h1 { font-size: 1.125rem; margin: 0; }
+p { margin: 0; }
+
+#variants { display: grid; gap: 0.75rem; }
+
+#start button, #start select {
+  font: inherit;
+  width: 100%;
+  min-height: 2.75rem;
+  padding: 0.5rem 0.75rem;
+}

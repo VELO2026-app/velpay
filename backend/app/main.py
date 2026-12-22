@@ -52,6 +52,10 @@ contract 8.3): what is of the form is taken, each problem is a line of the
 log (``brand.problem``, a warning) -- the check of the package (``accepts``)
 stays strict. What was taken and how many problems -- in
 ``/health.details.brand``.
+
+On a test server whose passport has an entry ``stand-<agent>`` among the
+secrets of the connections, the root is the measurement page of that agent's
+embedded form (``app.stand_page``, DM-368); anywhere else none of it is there.
 """
 
 import asyncio
@@ -64,13 +68,13 @@ from functools import partial
 from pathlib import Path
 
 from fastapi import FastAPI
-from pydantic import JsonValue, SecretStr
+from pydantic import BaseModel, JsonValue, SecretStr
 from starlette.types import ASGIApp
 
 from app.admin_warnings import warnings_of
 from app.agents.boundary import TIMEOUTS, Connections
-from app.agents.interface import HttpClient
-from app.agents.registry import Known, discover
+from app.agents.interface import HttpClient, Stand
+from app.agents.registry import Known, discover, discover_stand
 from app.body_limit import BodyLimit, CloseOutside
 from app.brand import NEUTRAL_BRAND, Brand
 from app.brand import read as read_brand
@@ -88,6 +92,9 @@ from app.payments import router as payments_router
 from app.profile import Publisher, body
 from app.reconcile import Reconciler
 from app.stand_invoice import TEST_ROLE
+from app.stand_page import make as make_stand
+from app.stand_page import router as stand_router
+from app.stand_page import take as take_stand
 from app.state import PageState, now
 from primer_report import Limits, PrimerReport, Seams
 
@@ -124,18 +131,24 @@ logger = logging.getLogger(__name__)
 SECRETS_VARIABLE = "VELPAY_CONNECTION_SECRETS"
 
 
-def take_profile(settings: Settings, agents: Mapping[str, Known]) -> ActiveProfile:
-    """The instance's profile from the package; ``ConfigError`` is logged
-    with every problem (none carries a secret's value) and raised. What was
-    found in the secrets of the connections is logged, each an ``error``
-    (DM-327)."""
+def take_profile(
+    settings: Settings, agents: Mapping[str, Known], stand: Stand | None
+) -> tuple[ActiveProfile, BaseModel | None]:
+    """The instance's profile from the package, and the secrets of the
+    measurement if it is on (``app.stand_page.take``, DM-368);
+    ``ConfigError`` is logged with every problem (none carries a secret's
+    value) and raised. What was found in the secrets of the connections is
+    logged, each an ``error`` (DM-327)."""
     given = read_secrets(settings.connection_secrets.get_secret_value())
+    entries, measured, malformed = take_stand(
+        given.entries, settings.server_role, stand
+    )
     tariffs = read_tariffs(settings.channel_tariffs)
     try:
         active = load(
             Path(settings.config_dir),
             settings.profile,
-            given.entries,
+            entries,
             agents,
             tariffs=tariffs.entries,
             unreadable=given.unreadable,
@@ -148,9 +161,10 @@ def take_profile(settings: Settings, agents: Mapping[str, Known]) -> ActiveProfi
             extra={"event": "config.refused", "ctx": {"problems": refused.problems}},
         )
         raise
+    active.secrets.malformed.update(malformed)
     active.secrets.log()
     active.tariffs.log()
-    return active
+    return active, measured
 
 
 def take_brand(settings: Settings) -> tuple[Brand, int]:
@@ -174,12 +188,15 @@ def create_app(
     url: str | None = None,
     agents: Mapping[str, Known] | None = None,
     clock: Callable[[], datetime] = now,
+    stand: Stand | None = None,
 ) -> ASGIApp:
     """Build the app; settings and database URL default to the environment,
-    the adapters to those of this build, the clock of a request to UTC now."""
+    the adapters and the measurement to those of this build, the clock of a
+    request to UTC now."""
     settings = settings or Settings()
     known = discover() if agents is None else agents
-    active = take_profile(settings, known)
+    stand = stand or discover_stand()
+    active, measured = take_profile(settings, known, stand)
     # The keys live in the adapters alone from here (DM-327): neither the
     # environment of the process nor the factory's settings keep the text.
     os.environ.pop(SECRETS_VARIABLE, None)
@@ -270,6 +287,15 @@ def create_app(
         index=index,
         files=files,
     )
+    if stand is not None and measured is not None:
+        app.state.stand = make_stand(
+            stand,
+            measured,
+            client,
+            product_origin=settings.product_origin,
+            public_url=settings.public_url,
+        )
+        app.include_router(stand_router)  # before the page's: the root is its
     app.include_router(page_view_router)
     # Added first, so inside PageHeaders: a refusal by size has the page's
     # headers too (DM-316); both inside the middleware of the request id.

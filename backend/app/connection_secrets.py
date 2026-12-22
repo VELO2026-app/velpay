@@ -6,7 +6,9 @@ is needed only by a connection the profile names and by a connection with
 payments started on it (DM-285); every other key is not taken into memory,
 and said explicitly and loudly -- a line ``error`` at every start and
 ``details.secrets`` of ``/health`` while the key is in the passport (the
-owner, 2026-12-20). A fault of one connection never takes the instance
+owner, 2026-12-20). One entry is taken out before the profile reads them, on
+a test server alone: ``stand-<agent>``, the keys of the measurement page
+(``app.stand_page``, DM-368). A fault of one connection never takes the instance
 down: the start goes on with every other connection.
 
 ``read`` takes the text of the variable -- empty when the variable is not

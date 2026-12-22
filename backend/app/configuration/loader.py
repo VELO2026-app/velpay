@@ -355,7 +355,7 @@ def fingerprint(
     return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _of_form(entry: object, schema: type[BaseModel]) -> BaseModel | list[str]:
+def of_form(entry: object, schema: type[BaseModel]) -> BaseModel | list[str]:
     """The entry as its agent's secrets, or its problems: an object of
     strings (TZ 10.4), then the agent's schema; a problem is the path of a
     field and its kind, never a value."""
@@ -406,7 +406,7 @@ def resolve(
                 state.missing.add(ident)
             continue
         known = agents[connection.type]
-        given = _of_form(secrets[ident], known.agent.secrets)
+        given = of_form(secrets[ident], known.agent.secrets)
         if isinstance(given, list):
             state.malformed[ident] = given
             continue

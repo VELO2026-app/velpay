@@ -43,8 +43,10 @@ Where each variable comes from is ``env`` of ``primer.yaml``:
 * ``VELPAY_SERVER_ROLE`` -- the role of the server in the instance's passport
   (``server.role``: ``test``, ``prod`` or ``preview`` at the machine v0.1.21);
   taken as any non-empty word, never narrowed here: a new role of the machine
-  must not stop the start. Only the stand's command reads it, and it runs on
-  the literal ``test`` alone (``app.stand_invoice``, DM-263);
+  must not stop the start. What runs on the literal ``test`` alone: the
+  stand's command (``app.stand_invoice``, DM-263), the raw bodies of the log
+  (``app.agents.boundary``, DM-313), the measurement page (``app.stand_page``,
+  DM-368);
 * ``VELPAY_CONFIG_DIR`` -- not a key of ``env``: the machine gives it as the
   path of the product's package ``velpay-config`` mounted in velpay, the
   variable of ``accepts.velpay-config`` (contract for products 1.3); an
