@@ -1,0 +1,208 @@
+# The agent WayForPay as data (DM-371): what is its own, in the form of the
+# bricks (app/agents/bricks/form.py, schema/agent.v1.json). The same file is
+# the one velpay-config carries. The sources, the agent's documentation saved
+# as files by the owner on 2026-12-09:
+#
+#   [P] "Accept payment (Purchase)", wiki.wayforpay.com/en/view/852102
+#   [C] "Codes of responses", wiki.wayforpay.com/en/view/852131
+#   [S] "Checking of payment status (Check Status)",
+#       wiki.wayforpay.com/en/view/852117
+#   [T] "Тестові реквізити", wiki.wayforpay.com/view/852472
+#   [H] the agent's help of the statuses, help.wayforpay.com/view/3342475
+#       (TZ 13.3), and its support of 2026-12-15 (WAIT_FOR_KEEP)
+
+# The agent's name and the terms of its API: in no channel's id, and nowhere in
+# velpay outside this agent's tests (ci/check_agent_words.py, TZ 3.9).
+words:
+  - wayforpay
+  - merchantAccount
+  - merchantDomainName
+  - merchantSecretKey
+  - merchantSignature
+  - merchantAuthType
+  - merchantTransactionType
+  - merchantTransactionSecureType
+  - orderReference
+  - orderLifetime
+  - transactionStatus
+  - reasonCode
+  - authCode
+  - cardPan
+  - recToken
+  - clientName
+  - issuerBankName
+  - issuerBankCountry
+  - paymentSystems
+  - defaultPaymentSystem
+  - applePay
+  - googlePay
+  - qrCode
+  - CHECK_STATUS
+  - WaitingAuthComplete
+  - SimpleSignature
+
+# A connection gives the account and the domain of the shop's site (TZ 13.8,
+# 13.9) and, as for every agent, `pages`; its secret is the key of the
+# signatures (TZ 13.1). The merchant's password is not taken (TZ 13.9).
+params: { merchantAccount: text, merchantDomainName: domain }
+secrets: [merchantSecretKey]
+
+# The host of the page Purchase with behavior=offline answers with ([P]).
+external_hosts: [secure.wayforpay.com]
+
+# The fields of a person in a callback and in Check Status ([P], [S]): *** in a
+# raw body of the test server's log (TZ 13.11).
+person_fields: [email, phone, cardPan, clientName, issuerBankName, issuerBankCountry]
+# In no line, ever: the token of the card for charges again (TZ 13.11) and the
+# agent's signature (par0 15).
+dropped_fields: [recToken, merchantSignature]
+
+# None lower than the core's.
+timeouts: {}
+
+# The agent's code of each method ([P], paymentSystems).
+methods: { card: card, apple_pay: applePay, google_pay: googlePay, qr: qrCode }
+
+# [P], language: a tag not here is the page's default, UA, said explicitly.
+languages:
+  default: UA
+  tags:
+    { uk: UA, ru: RU, en: EN, de: DE, it: IT, ro: RO, es: ES, pl: PL, sk: SK,
+      fr: FR, lv: LV, cs: CS }
+
+# KNOWN CEILING -- the form of a fractional amount.
+# 1. Mechanics: a whole amount is recorded -- velpay sent "20" in a Purchase
+#    the agent took, and the agent answers the number 20 (DM-308). A fraction
+#    is not: [P] shows "1547.36", nothing says whether ten kopecks is "20.5" or
+#    "20.50" either way. The brick writes the shortest decimal in the field and
+#    in its signature alike; the agent's callback and answer are checked on the
+#    text of their own number, as it came, their amount taken by its value.
+# 2. Status: acknowledged by design.
+# 3. Task: DM-263 (the stand) -- the payment of 20.50 UAH.
+# 4. Trigger: a Purchase of a fractional amount refused with reasonCode 1113
+#    (invalid signature), or a callback of one refused as `unconfirmed`.
+# 5. Agreed fix: the form the stand records, one more kind of the brick
+#    `amount` chosen here.
+# 6. Rejected: a form per amount guessed from the examples; two forms tried in
+#    turn (a signature that "passes one way or another" is no check).
+amount: { kind: decimal, currency: upper }
+
+# HMAC_MD5 of the texts joined by ";" ([P]). Confirmed by the stand
+# (2026-12-14, DM-308): the example hash of [P], which is not the HMAC of its
+# own line, is not the agent's rule.
+signature: { kind: hmac, hash: md5, separator: ";", key: merchantSecretKey }
+
+# Purchase sent by the server with behavior=offline ([P], "To implement payments
+# in the mobile application"): the answer is {"url": ...}, the address of the
+# agent's payment page; without it, {"reason", "reasonCode"} -- a refusal of the
+# order. Everything the agent lets velpay set is set (TZ 10.7): SALE always (TZ
+# 13.3), apiVersion 1 always (TZ 13.7, 13.15), the channel's method alone (TZ
+# 13.5), one item (TZ 13.12). No field of the client is sent (TZ 13.15), nor
+# returnUrl: velpay has no page to come back to.
+create:
+  url: https://secure.wayforpay.com/pay?behavior=offline
+  kind: form
+  fields:
+    merchantAccount: { kind: param, name: merchantAccount }
+    merchantAuthType: { kind: const, value: SimpleSignature }
+    merchantDomainName: { kind: param, name: merchantDomainName }
+    merchantTransactionType: { kind: const, value: SALE }
+    merchantTransactionSecureType: { kind: const, value: AUTO }
+    merchantSignature:
+      kind: signature
+      of:
+        - merchantAccount
+        - merchantDomainName
+        - orderReference
+        - orderDate
+        - amount
+        - currency
+        - productName[]
+        - productCount[]
+        - productPrice[]
+    apiVersion: { kind: const, value: 1 }
+    language: { kind: payment, field: lang }
+    serviceUrl: { kind: payment, field: callback_url }
+    orderReference: { kind: reference }
+    orderDate: { kind: time }
+    amount: { kind: payment, field: amount }
+    currency: { kind: payment, field: currency }
+    orderLifetime: { kind: payment, field: lifetime_s }
+    productName[]: { kind: payment, field: item_name }
+    productPrice[]: { kind: payment, field: amount }
+    productCount[]: { kind: const, value: 1 }
+    paymentSystems: { kind: payment, field: method }
+    defaultPaymentSystem: { kind: payment, field: method }
+  page: url
+
+# A callback to serviceUrl ([P]) and the answer of Check Status ([S]) are read
+# alike: signed over the same fields in the same order.
+readings:
+  order:
+    signature:
+      kind: field
+      path: merchantSignature
+      of:
+        - merchantAccount
+        - orderReference
+        - amount
+        - currency
+        - authCode
+        - cardPan
+        - transactionStatus
+        - reasonCode
+    expects: [{ path: merchantAccount, param: merchantAccount }]
+    reference: orderReference
+    amount: amount
+    currency: currency
+    columns: { status: transactionStatus, reason: reasonCode }
+    log: { status: status, reason: reason }
+
+# The reply the agent waits for ([P]): the accept, signed.
+callback:
+  read: order
+  reply:
+    kind: json
+    fields:
+      orderReference: { kind: reference }
+      status: { kind: const, value: accept }
+      time: { kind: time }
+      signature: { kind: signature, of: [orderReference, status, time] }
+
+# Check Status ([S]). "Not found" as the stand recorded it on 2026-12-14
+# (DM-308): 1127 "Order Not Found" ([C]) with Declined, the other fields empty.
+# 1127 with any other status was not seen: odd, never unknown (the gate of
+# DM-308).
+status:
+  url: https://api.wayforpay.com/api
+  kind: json
+  fields:
+    transactionType: { kind: const, value: CHECK_STATUS }
+    merchantAccount: { kind: param, name: merchantAccount }
+    orderReference: { kind: reference }
+    merchantSignature: { kind: signature, of: [merchantAccount, orderReference] }
+    apiVersion: { kind: const, value: 1 }
+  read: order
+  not_found: { kind: field, column: reason, number: 1127, when: { status: Declined } }
+
+# The table of money (the gates of DM-283, DM-314), each value exactly as
+# written, the first row that matches; no row -- not of the agent's form.
+outcomes:
+  columns: [status, reason]
+  rows:
+    # Two codes of a Declined are the person's own end, not the bank's ([C]).
+    - { when: { status: Declined, reason: "1125" }, then: cancelled }  # "Cardholder canceled the request"
+    - { when: { status: Declined, reason: "1124" }, then: expired }    # "Cardholder session expired"
+    # Every other code of a Declined -- 1132, 1108, 1151 too, until the stand
+    # says otherwise (DM-263); with any other status the code is not read.
+    - { when: { status: Declined }, then: declined }
+    - { when: { status: Approved }, then: approved }
+    - { when: { status: InProcessing }, then: pending }         # [H]
+    - { when: { status: inProcessing }, then: pending }         # [P]
+    - { when: { status: WaitingAuthComplete }, then: pending }  # a hold is no payment (TZ 13.3)
+    - { when: { status: Pending }, then: pending }
+    - { when: { status: WAIT_FOR_KEEP }, then: pending }        # the person on the page ([H], support)
+    - { when: { status: Refunded }, then: declined }            # no money kept, in whole or in part
+    - { when: { status: RefundInProcessing }, then: declined }
+    - { when: { status: Voided }, then: declined }              # [C]
+    - { when: { status: Expired }, then: expired }

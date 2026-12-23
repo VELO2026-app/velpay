@@ -23,10 +23,9 @@ import pytest
 
 from app.agents.boundary import Connections
 from app.agents.interface import CallbackRefused, RawRequest, Verified
-from app.agents.registry import discover
 from app.configuration.loader import read_set, resolve
-from tests.agents.wayforpay.test_adapter import KEY, callback, params, raw
-from tests.fakes import tariffs_of, write_set
+from tests.agents.wayforpay.test_adapter import KEY, agent_set, callback, params, raw
+from tests.fakes import tariffs_of
 
 FAILURES = 3
 """The connection's ``health.failures``: errors in a row before it is down."""
@@ -37,8 +36,7 @@ connection down, were it counted."""
 
 @pytest.fixture
 def connections(tmp_path: Path) -> Iterator[Connections]:
-    known = discover()
-    root = write_set(
+    root = agent_set(
         tmp_path / "set",
         {
             "c1": {
@@ -47,6 +45,7 @@ def connections(tmp_path: Path) -> Iterator[Connections]:
                 "params": params(),
                 "health": {"failures": FAILURES, "retry_s": 60},
                 "attempt": {"lifetime_s": 900, "per_minute": 60},
+                "reconcile": {"first_s": 60, "every_s": 30},
             }
         },
         {
@@ -67,9 +66,9 @@ def connections(tmp_path: Path) -> Iterator[Connections]:
         },
     )
     secrets = {"c1": {"merchantSecretKey": KEY}}
-    active = resolve(
-        read_set(root, known), "p1", secrets, known, tariffs=tariffs_of(root)
-    )
+    config = read_set(root, {})
+    known = config.agents
+    active = resolve(config, "p1", secrets, known, tariffs=tariffs_of(root))
     client = httpx.AsyncClient(transport=httpx.MockTransport(_no_agent))
     yield Connections(active.connections, active.adapters, known, client)
     asyncio.run(client.aclose())

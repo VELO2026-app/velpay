@@ -21,10 +21,12 @@ from pydantic import BaseModel, ConfigDict, StringConstraints
 from starlette.types import ASGIApp
 
 from app.agents.interface import HttpClient, Stand, StandFailedError, StandRequest
-from app.agents.registry import discover, discover_stand, find, find_stand
+from app.agents.registry import discover_stand, find_stand
+from app.configuration.loader import ConfigError, read_set
 from app.main import create_app
 from app.stand_page import StandState, source_of
 from primer_report import JsonFormatter
+from tests.agent_data import write_agent
 from tests.conftest import (
     MARKER,
     TEST_ENV,
@@ -645,20 +647,28 @@ def package(
     return [str(root / name)]
 
 
-def test_this_build_measures_one_agent_that_is_no_adapter() -> None:
+def test_this_build_measures_one_agent_that_is_no_type(tmp_path: Path) -> None:
+    """Changed by DM-371: the types of agents are the package's; one under the
+    name of the measurement is refused, and the same under another is taken."""
     stand = discover_stand()
     assert stand is not None
-    assert stand.name not in discover()
+    write_agent(write_set(tmp_path / "other"))
+    assert list(read_set(tmp_path / "other", {}).agents) == ["zzpay"]
+    write_agent(write_set(tmp_path / "same"), name=stand.name)
+    with pytest.raises(ConfigError) as refused:
+        read_set(tmp_path / "same", {})
+    assert refused.value.problems == [
+        f"agents/{stand.name}.yaml: the name of a measurement of this build"
+    ]
 
 
-def test_a_measurement_is_found_apart_from_the_adapters(
+def test_a_measurement_is_found_by_walking_the_packages(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.syspath_prepend(str(tmp_path))
     paths = package(
         tmp_path, "zzstand_a", {"zzone": DECLARED.format(name="zzone", source=GOOD)}
     )
-    assert find(paths, "zzstand_a") == {}
     found = find_stand(paths, "zzstand_a")
     assert found is not None
     assert found.name == "zzone"
@@ -674,7 +684,6 @@ def test_a_measurement_is_found_apart_from_the_adapters(
         (9, ["zzone"], "https://*.com", "", "w\n", "are not https"),
         (10, ["zzone"], "https://10.0.0.1", "", "w\n", "are not https"),
         (5, ["zzone"], GOOD, "\nSTAND = 1\n", "w\n", "is not a Stand"),
-        (6, ["zzone"], GOOD, "\nAGENT_TYPE = 1\n", "w\n", "both AGENT_TYPE and STAND"),
         (7, ["zzone"], GOOD, "", None, "no words.txt"),
         (8, ["zzone", "zztwo"], GOOD, "", "w\n", "more than one STAND"),
     ],

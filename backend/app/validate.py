@@ -16,7 +16,8 @@ which the repository velpay-config runs; it stays.
 (``app.brand.load``, DM-261): exit 0 and a line of what it holds, or exit 1
 and every problem. The start itself takes the Brand as it is and logs the
 problems (DM-292); this check is where the form is a rule.
-It reads the whole set -- every profile -- by the loader of the start
+It reads the whole set -- every type of an agent with its samples, every
+profile -- by the loader of the start
 (``app.configuration.loader.read_set``); which profile the instance takes and
 its secrets are the start's to check, they are not in that container. Exit 0
 and a line of what was read, or exit 1 and every problem.
@@ -38,7 +39,6 @@ from pathlib import Path
 
 import yaml
 
-from app.agents.registry import discover
 from app.brand import (
     LOGO,
     NEUTRAL,
@@ -49,6 +49,7 @@ from app.brand import (
 )
 from app.brand import load as load_brand
 from app.configuration.loader import (
+    AGENTS,
     CONNECTIONS,
     MANIFEST,
     PROFILES,
@@ -61,7 +62,7 @@ def check_package(directory: Path) -> int:
     """The package ``velpay-config`` in ``directory``: every problem, or a
     line of what it holds."""
     try:
-        config = read_set(directory, discover())
+        config = read_set(directory, {})
     except ConfigError as refused:
         for problem in refused.problems:
             print(f"velpay-config: {problem}", file=sys.stderr)
@@ -136,6 +137,14 @@ def _write(name: str, text: str) -> Callable[[Path], None]:
     return plant
 
 
+def _write_agent(name: str, text: str) -> Callable[[Path], None]:
+    def plant(root: Path) -> None:
+        (root / AGENTS).mkdir(exist_ok=True)
+        (root / AGENTS / name).write_text(text, encoding="utf-8")
+
+    return plant
+
+
 def _remove(name: str) -> Callable[[Path], None]:
     def plant(root: Path) -> None:
         (root / name).unlink()
@@ -152,6 +161,7 @@ def _add_connection(root: Path) -> None:
         "params": {},
         "health": {"failures": 3, "retry_s": 60},
         "attempt": {"lifetime_s": 900, "per_minute": 60},
+        "reconcile": {"first_s": 60, "every_s": 30},
     }
     path.write_text(yaml.safe_dump(document), encoding="utf-8")
 
@@ -166,6 +176,7 @@ def _add_connection_without(field: str) -> Callable[[Path], None]:
             "params": {},
             "health": {"failures": 3, "retry_s": 60},
             "attempt": {"lifetime_s": 900, "per_minute": 60},
+            "reconcile": {"first_s": 60, "every_s": 30},
         }
         del planted[field]
         document["connections"]["zz-planted"] = planted
@@ -184,6 +195,7 @@ def _add_connection_attempt(attempt: dict[str, int]) -> Callable[[Path], None]:
             "params": {},
             "health": {"failures": 3, "retry_s": 60},
             "attempt": attempt,
+            "reconcile": {"first_s": 60, "every_s": 30},
         }
         path.write_text(yaml.safe_dump(document), encoding="utf-8")
 
@@ -267,6 +279,27 @@ DEFECTS: dict[str, tuple[Callable[[Path], None], str]] = {
         _add_connection_attempt({"lifetime_s": 900}),
         "connections.zz-planted.attempt.per_minute: Field required",
     ),
+    "a connection without its reconcile": (
+        _add_connection_without("reconcile"),
+        "connections.zz-planted.reconcile: Field required",
+    ),
+    # DM-371: a type of an agent is data of the package, of a closed form.
+    "an agent of another form": (
+        _write_agent("zz-planted.yaml", "words: [zz-planted]\n"),
+        "agents/zz-planted.yaml: outcomes: Field required",
+    ),
+    "an agent with a field more": (
+        _write_agent("zz-planted.yaml", "expression: a > 1\n"),
+        "agents/zz-planted.yaml: expression: Extra inputs are not permitted",
+    ),
+    "samples of no agent": (
+        _write_agent("zz-planted.samples.yaml", "samples: []\n"),
+        "agents/zz-planted.samples.yaml: samples of no type",
+    ),
+    "a file not of an agent": (
+        _write_agent("zz-planted.json", "{}\n"),
+        "agents/zz-planted.json: not a type of an agent",
+    ),
     "a contract this velpay does not read": (_contract, f"{MANIFEST}: contract"),
     "no manifest": (_remove(MANIFEST), f"{MANIFEST}: no such file"),
     "no connections": (_remove(CONNECTIONS), f"{CONNECTIONS}: no such file"),
@@ -275,7 +308,7 @@ DEFECTS: dict[str, tuple[Callable[[Path], None], str]] = {
 
 def _problems(directory: Path) -> list[str]:
     try:
-        read_set(directory, discover())
+        read_set(directory, {})
     except ConfigError as refused:
         return refused.problems
     return []

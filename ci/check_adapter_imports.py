@@ -14,8 +14,11 @@ Adapters are modules of velpay, in the core's process, with a hard border:
   ``app.agents.boundary`` (the timeouts and the health of the connections,
   DM-258);
 * the registry (``app.agents.registry``) is the one module that knows them;
-* the tests of an adapter (``backend/tests/agents/<adapter>/``) take that
-  adapter; every other test is the core's;
+* the bricks every agent is made of (``app.agents.bricks``, DM-371) are an
+  adapter to this fence: the interface and their own modules alone, and the
+  registry alone takes them;
+* the tests of an agent (``backend/tests/agents/<agent>/``) take the package
+  of its name and the bricks; every other test is the core's;
 * an adapter reaches the network only through the client the core gives it
   (``app.agents.interface.HttpClient``, DM-258): it imports no library of
   the network (``NETWORK``) -- one client, one set of timeouts, no proxy read
@@ -62,6 +65,7 @@ NETWORK = (
 )
 """Libraries of the network an adapter may not import (DM-258)."""
 ADAPTER_TESTS = ("tests", "agents")
+BRICKS = "bricks"
 
 Files = Sequence[tuple[str, bytes | None]]
 
@@ -179,7 +183,8 @@ def findings_of(module: Module, names: list[str], dynamic: list[str]) -> list[st
         target = adapter_of(name)
         if target is None or is_registry:
             continue
-        if _adapter_test(module) == target:
+        tested = _adapter_test(module)
+        if tested is not None and target in (tested, BRICKS):
             continue
         found.append(
             f"{module.path}: imports the adapter {target} ({name}):"
@@ -283,6 +288,32 @@ CASES: dict[str, tuple[Sequence[tuple[str, bytes | None]], bool]] = {
             ),
         ],
         False,
+    ),
+    "an agent's test taking the bricks": (
+        [
+            *ADAPTER,
+            (
+                "backend/tests/agents/fakepay/test_x.py",
+                b"from app.agents.bricks import adapter\n",
+            ),
+        ],
+        False,
+    ),
+    "the core taking the bricks": (
+        [_core("from app.agents.bricks.adapter import Agent\n")],
+        True,
+    ),
+    "a test of the core taking the bricks": (
+        [("backend/tests/test_x.py", b"import app.agents.bricks.form\n")],
+        True,
+    ),
+    "the bricks taking the core's settings": (
+        [("backend/app/agents/bricks/planted.py", b"import app.config\n")],
+        True,
+    ),
+    "the bricks taking the network": (
+        [("backend/app/agents/bricks/planted.py", b"import requests\n")],
+        True,
     ),
     "the core: import app.agents.fakepay": (
         [*ADAPTER, _core("import app.agents.fakepay\n")],

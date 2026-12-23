@@ -4,8 +4,8 @@
 
 The files lie beside this module (``schema/``) and are the schema of record
 of the package (TZ 10.5); ``tests/test_configuration.py`` holds them equal to
-the export. A connection's ``params`` and secrets are each agent's schema,
-declared by its adapter: here ``params`` is an object, no more.
+the export. A connection's ``params`` and secrets are each agent's own, named by
+its file: here ``params`` is an object, no more.
 """
 
 import argparse
@@ -16,11 +16,14 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
+from app.agents.registry import AGENT_FILE, SAMPLES_FILE
 from app.configuration.models import Connections, PackageProfile
 
 SCHEMA_DIR = Path(__file__).resolve().parent / "schema"
 
 FILES: dict[str, tuple[type[BaseModel], str]] = {
+    "agent.v1.json": (AGENT_FILE, "agents/<type>.yaml of velpay-config"),
+    "samples.v1.json": (SAMPLES_FILE, "agents/<type>.samples.yaml of velpay-config"),
     "connections.v1.json": (Connections, "connections.yaml of velpay-config"),
     "profile.v1.json": (PackageProfile, "profiles/<label>.yaml of velpay-config"),
 }

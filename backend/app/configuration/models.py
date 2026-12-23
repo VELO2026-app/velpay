@@ -1,14 +1,17 @@
 """The models of the configuration package: connections and profiles.
 
-Three layers (TZ 10.2): the type of an agent is code (``app.agents.interface``);
-a connection and a profile are data, the files of the package ``velpay-config``
-(contract for products 1.3), checked here:
+Three layers (TZ 10.2), each a file of the package ``velpay-config`` (contract
+for products 1.3). The type of an agent -- ``agents/<type>.yaml`` and the
+bodies that show its table of money, ``agents/<type>.samples.yaml`` (DM-371,
+TZ 10.1) -- has the form of the bricks (``app.agents.registry.AGENT_FILE``,
+``SAMPLES_FILE``). A connection and a profile are checked here:
 
 * ``connections.yaml`` -- ``connections: {<id>: {type, enabled, params,
-  health, attempt}}``: a merchant account of an agent; ``params`` is checked
+  health, attempt, reconcile}}``: a merchant account of an agent; ``params`` is checked
   by the schema of the agent's type, never here; ``health`` -- when it is
   unhealthy and tried again; ``attempt`` -- how long an attempt to pay lives
-  at the agent and how many new ones it takes a minute; no secret is in it
+  at the agent and how many new ones it takes a minute; ``reconcile`` -- how
+  often the agent is asked of its payments; no secret is in it
   (TZ 3.7);
 * ``profiles/<label>.yaml`` -- one jurisdiction: its ``currency`` and its
   ``channels`` (``PackageProfile``). A channel is a method of payment, not an
@@ -111,11 +114,24 @@ class Attempt(_Closed):
     )
 
 
+class Reconcile(_Closed):
+    """How often the agent is asked of the payments started on the connection
+    (DM-371): a payment whose status has not changed for ``first_s`` is asked,
+    then once every ``every_s`` until its end; the asks of a payment at an
+    unpaid end keep to ``every_s`` too. A property of the merchant account --
+    what its agent lets it ask -- with no default. ``every_s`` is at least 30:
+    no faster than velpay ever looked; ``first_s`` at least 20: past the
+    longest creation, twice its timeout."""
+
+    first_s: int = Field(ge=20, description="seconds before the first question")
+    every_s: int = Field(ge=30, description="seconds between questions")
+
+
 class Connection(_Closed):
     """A merchant account of an agent. Its identifier is its key in
     ``connections``."""
 
-    type: Ident = Field(description="the type of the agent: an adapter's name")
+    type: Ident = Field(description="the type of the agent: a file agents/<type>.yaml")
     enabled: bool = Field(
         description="false switches the connection off (TZ 10.10): its channels"
         " are not offered to new payments; its secrets are still needed while"
@@ -126,6 +142,7 @@ class Connection(_Closed):
     )
     health: Health
     attempt: Attempt
+    reconcile: Reconcile
 
 
 class Connections(_Closed):

@@ -1,43 +1,61 @@
-"""The registry: the one module that knows the adapters (TZ 10.14).
+"""The registry: the one module that knows the bricks and the packages of
+``app.agents`` (TZ 10.14).
 
-It finds them by walking the packages right under ``app.agents`` and names
-none of them: an adapter is a package with ``AGENT_TYPE`` (an
-``AgentType`` named as the package, its ``external_hosts`` DNS names, its
-``person_fields`` and ``dropped_fields`` sets of names apart, DM-321) and a
-``words.txt``. A package that is not of that form stops the start: an adapter
-half declared is not a guess.
+A type of an agent is data (DM-371, TZ 10.1): a file ``agents/<type>.yaml``
+of the configuration package, in the form of the bricks
+(``app.agents.bricks.form``, exported as ``AGENT_FILE``). ``known_of`` makes
+of it what the core reads -- an ``AgentType`` whose adapter is the bricks set
+by the data, and the agent's words. No type is in this build: with no
+package there is no agent. ``sample_problems`` runs the bodies recorded
+beside the type through that adapter, with no network: a table of money that
+takes a body for something else is refused (TZ 10.1).
 
-A package may declare ``STAND`` instead (a ``Stand``, DM-368): the
-measurement of an agent's embedded form on a test server. It is not among
-the adapters ``find`` gives -- the configuration knows no type of its name,
-so no connection and no channel can be of it -- and ``find_stand`` gives it
-apart: one at most, for one page. ``AGENT_TYPE`` and ``STAND`` together, or
-neither, stop the start.
-
-The first adapter came with DM-262; a connection of a type no adapter
-declares is refused by the configuration.
+A package right under ``app.agents`` may declare ``STAND`` (a ``Stand``,
+DM-368): the measurement of an agent's embedded form on a test server.
+``find_stand`` finds it by walking the packages and names none: it has its
+``words.txt``, and there is one at most, for one page. It is no type of an
+agent -- no connection and no channel can be of it, and a type of the
+package under its name is refused by the loader.
 """
 
 import importlib
 import pkgutil
 import re
+import uuid
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import partial
 from importlib.resources import files
 from types import ModuleType
+from typing import Annotated, Final, Literal
+
+from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError, create_model
+from pydantic import Field as ModelField
+from pydantic.functional_validators import AfterValidator
 
 from app import agents
-from app.agents.interface import AgentType, Stand
+from app.agents.bricks.adapter import Agent, Reader
+from app.agents.bricks.form import (
+    HOST,
+    PAGES,
+    AgentFile,
+    CallbackSample,
+    SamplesFile,
+    StatusSample,
+)
+from app.agents.bricks.money import FormError
+from app.agents.interface import (
+    AgentType,
+    CallbackRefused,
+    Connection,
+    NotOurs,
+    OrderOdd,
+    Stand,
+    Unknown,
+    Verified,
+)
 
 DICTIONARY = "words.txt"
-
-HOST = re.compile(
-    r"(?=.{1,253}\Z)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+"
-    r"[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?\Z"
-)
-"""A host of an agent's page: a lower-case DNS name of two labels at least,
-the last not numeric; no scheme, port, path or wildcard."""
-
 
 SOURCE = re.compile(r"https://(?:\*\.)?(?P<host>[a-z0-9.-]+)")
 """A source of a policy a ``Stand`` declares: https, a host or every name
@@ -49,10 +67,13 @@ DIRECTIVES = frozenset({"script-src", "frame-src", "connect-src", "img-src"})
 
 @dataclass(frozen=True)
 class Known:
-    """An adapter found: its type and its dictionary, lower case."""
+    """A type of an agent: what the core reads of it, its dictionary, lower
+    case, and its data as the package gives it -- a part of the fingerprint of
+    the configuration."""
 
     agent: AgentType
     words: frozenset[str]
+    data: Mapping[str, JsonValue] = field(default_factory=dict)
 
 
 def read_words(text: str) -> frozenset[str]:
@@ -66,15 +87,8 @@ def read_words(text: str) -> frozenset[str]:
     return frozenset(words)
 
 
-def _names(found: object) -> bool:
-    """A frozenset of names of fields: non-empty strings (DM-321)."""
-    return isinstance(found, frozenset) and all(
-        isinstance(name, str) and name != "" for name in found
-    )
-
-
 def _words(module: ModuleType, where: str) -> frozenset[str]:
-    """The dictionary of a package, of an adapter or of a ``Stand`` alike."""
+    """The dictionary of a package of a ``Stand``."""
     dictionary = files(module) / DICTIONARY
     if not dictionary.is_file():
         raise RuntimeError(f"{where}: no {DICTIONARY}")
@@ -85,49 +99,10 @@ def _words(module: ModuleType, where: str) -> frozenset[str]:
 
 
 def _packages(paths: Iterable[str], package: str) -> Iterator[tuple[str, ModuleType]]:
-    """Every package of ``paths``, declaring one thing: an adapter or a
-    ``Stand``."""
+    """Every package of ``paths``."""
     for info in pkgutil.iter_modules(list(paths)):
-        if not info.ispkg:
-            continue
-        module = importlib.import_module(f"{package}.{info.name}")
-        where = f"{package}.{info.name}"
-        stand: object = getattr(module, "STAND", None)
-        if stand is not None and hasattr(module, "AGENT_TYPE"):
-            raise RuntimeError(f"{where}: both AGENT_TYPE and STAND")
-        yield info.name, module
-
-
-def find(paths: Iterable[str], package: str) -> dict[str, Known]:
-    """Every adapter among the packages of ``paths`` (the ``__path__`` of
-    ``package``), by its name; a package of a ``Stand`` is not one."""
-    found: dict[str, Known] = {}
-    for name, module in _packages(paths, package):
-        if getattr(module, "STAND", None) is not None:
-            continue
-        agent: object = getattr(module, "AGENT_TYPE", None)
-        if not isinstance(agent, AgentType):
-            raise RuntimeError(f"{package}.{name}: no AGENT_TYPE")
-        if agent.name != name:
-            raise RuntimeError(f"{package}.{name}: AGENT_TYPE is named {agent.name!r}")
-        hosts: object = agent.external_hosts
-        if not isinstance(hosts, frozenset) or not all(
-            isinstance(host, str) and HOST.match(host) for host in hosts
-        ):
-            raise RuntimeError(f"{package}.{name}: external_hosts are not DNS names")
-        if not _names(agent.person_fields) or not _names(agent.dropped_fields):
-            raise RuntimeError(
-                f"{package}.{name}: person_fields and dropped_fields"
-                " are not sets of names"
-            )
-        if agent.person_fields & agent.dropped_fields:
-            raise RuntimeError(
-                f"{package}.{name}: a field both in person_fields and in dropped_fields"
-            )
-        if type(agent.repeats_creation) is not bool:
-            raise RuntimeError(f"{package}.{name}: repeats_creation is not a bool")
-        found[name] = Known(agent, _words(module, f"{package}.{name}"))
-    return found
+        if info.ispkg:
+            yield info.name, importlib.import_module(f"{package}.{info.name}")
 
 
 def _source(source: str) -> bool:
@@ -155,11 +130,171 @@ def find_stand(paths: Iterable[str], package: str) -> Stand | None:
     return found[0] if found else None
 
 
-def discover() -> Mapping[str, Known]:
-    """The adapters of this build."""
-    return find(agents.__path__, agents.__name__)
-
-
 def discover_stand() -> Stand | None:
     """The measurement this build carries, if any (DM-368)."""
     return find_stand(agents.__path__, agents.__name__)
+
+
+# -- a type of an agent given by data (DM-371) -----------------------------------
+
+AGENT_FILE: Final[type[BaseModel]] = AgentFile
+"""The form of ``agents/<type>.yaml``."""
+SAMPLES_FILE: Final[type[BaseModel]] = SamplesFile
+"""The form of ``agents/<type>.samples.yaml``."""
+
+DOMAIN = re.compile(r"([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
+
+
+def _domain(value: str) -> str:
+    """A lower-case DNS name: no scheme, port or path."""
+    if len(value) > 253 or DOMAIN.fullmatch(value) is None:
+        raise ValueError("not a lower-case domain name")
+    return value
+
+
+Text = Annotated[str, ModelField(min_length=1, max_length=255)]
+Secret = Annotated[str, ModelField(min_length=1)]
+KINDS: Final = {"text": Text, "domain": Annotated[str, AfterValidator(_domain)]}
+Page = Literal["frame", "external"]
+
+
+class _Given(BaseModel):
+    """What a connection gives its agent: each field under the agent's name."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+
+class _Hidden(_Given):
+    """The secrets of a connection: no text of it shows a value."""
+
+    def __repr__(self) -> str:
+        names = [f.alias for f in type(self).model_fields.values()]
+        return f"Secrets({', '.join(f'{name}=...' for name in names)})"
+
+    __str__ = __repr__
+
+
+def _model(
+    title: str, base: type[_Given], fields: Mapping[str, object]
+) -> type[BaseModel]:
+    """A closed model of ``fields``, by the agent's names (aliases: a name of
+    the agent's is never a name of the model's own)."""
+    made: dict[str, object] = {
+        f"field_{name}": (kind, ModelField(alias=name)) for name, kind in fields.items()
+    }
+    return create_model(title, __base__=base, **made)  # type: ignore[call-overload,no-any-return]
+
+
+def _pages(methods: frozenset[str]) -> object:
+    """``pages`` names exactly the agent's methods: no default, none more."""
+
+    def every(pages: dict[str, Page]) -> dict[str, Page]:
+        missing = sorted(methods - set(pages))
+        extra = sorted(set(pages) - methods)
+        if missing or extra:
+            raise ValueError(
+                f"pages names exactly the methods {sorted(methods)}:"
+                f" missing {missing}, extra {extra}"
+            )
+        return pages
+
+    return Annotated[dict[str, Page], AfterValidator(every)]
+
+
+def known_of(name: str, given: BaseModel) -> Known:
+    """The type ``name`` of a checked file (``AGENT_FILE``)."""
+    if not isinstance(given, AgentFile):
+        raise TypeError("not the file of an agent")
+    methods = frozenset(given.methods)
+    params: dict[str, object] = {n: KINDS[kind] for n, kind in given.params.items()}
+    params[PAGES] = _pages(methods)
+    secrets: dict[str, object] = dict.fromkeys(given.secrets, Secret)
+    return Known(
+        agent=AgentType(
+            name=name,
+            params=_model("Params", _Given, params),
+            secrets=_model("Secrets", _Hidden, secrets),
+            methods=methods,
+            external_hosts=frozenset(given.external_hosts),
+            factory=partial(Agent, given),
+            person_fields=frozenset(given.person_fields),
+            dropped_fields=frozenset(given.dropped_fields),
+            timeouts={call: limit for call, limit in given.timeouts.items()},
+        ),
+        words=frozenset(word.lower() for word in given.words),
+        data=given.model_dump(mode="json"),
+    )
+
+
+def approved_rows(given: BaseModel) -> frozenset[int]:
+    """The rows of the outcomes that say money was paid."""
+    if not isinstance(given, AgentFile):
+        raise TypeError("not the file of an agent")
+    rows = given.outcomes.rows
+    return frozenset(n for n, row in enumerate(rows) if row.then == "approved")
+
+
+def _came_to(
+    reader: Reader, sample: CallbackSample | StatusSample
+) -> tuple[str, int | None, str | None, bool]:
+    """The verdict of a sample, its money, and whether it is of its order."""
+    body, order = sample.body.encode("utf-8"), uuid.UUID(sample.order)
+    try:
+        answer = (
+            reader.read_callback(body)
+            if isinstance(sample, CallbackSample)
+            else reader.read_status(sample.http_status, body, order)
+        )
+    except FormError:
+        return "form", None, None, True
+    match answer:
+        case Verified():
+            mine = answer.payment_id == order
+            return answer.result, answer.amount, answer.currency, mine
+        case Unknown():
+            return "unknown", None, None, True
+        case OrderOdd():
+            return "order_odd", None, None, True
+        case NotOurs():
+            return "not_ours", None, None, True
+        case CallbackRefused():
+            return answer.reason, None, None, True
+
+
+def sample_problems(known: Known, given: BaseModel, samples: BaseModel) -> list[str]:
+    """What of the samples does not come to what they say, and every row of
+    the outcomes that says ``approved`` with no sample in it: a payment the
+    table takes is shown by a body of the agent (TZ 10.1). A problem names
+    no value of a secret."""
+    if not isinstance(given, AgentFile) or not isinstance(samples, SamplesFile):
+        raise TypeError("not the files of an agent")
+    try:
+        connection = Connection(
+            id="samples",
+            params=known.agent.params.model_validate(samples.params),
+            secrets=known.agent.secrets.model_validate(samples.secrets),
+        )
+    except ValidationError as error:
+        return [
+            f"{'.'.join(map(str, item['loc']))}: {item['type']}"
+            for item in error.errors(include_input=False, include_url=False)
+        ]
+    reader = Reader(given, connection)
+    problems: list[str] = []
+    shown: set[int | None] = set()
+    for number, sample in enumerate(samples.samples):
+        verdict, amount, currency, mine = _came_to(reader, sample)
+        expected = (sample.verdict, sample.amount, sample.currency, True)
+        if (verdict, amount, currency, mine) != expected:
+            problems.append(
+                f"samples.{number}: {verdict} {amount} {currency}"
+                f"{'' if mine else ' of another order'}, expected"
+                f" {sample.verdict} {sample.amount} {sample.currency}"
+            )
+        elif verdict == "approved":
+            shown.add(reader.row(sample.call, sample.body.encode("utf-8")))
+    problems += [
+        f"no sample of outcomes.rows.{row}, which says approved"
+        for row in sorted(approved_rows(given) - shown)
+    ]
+    return problems

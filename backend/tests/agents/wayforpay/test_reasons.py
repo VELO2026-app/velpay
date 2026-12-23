@@ -22,8 +22,8 @@ from decimal import Decimal
 import pytest
 
 from app.agents.interface import CallbackRefused, Verified
-from app.agents.wayforpay.adapter import REASONS, STATUSES
 from tests.agents.wayforpay.test_adapter import (
+    FILE,
     PAYMENT,
     answering,
     callback,
@@ -31,6 +31,7 @@ from tests.agents.wayforpay.test_adapter import (
     make,
     raw,
     run,
+    statuses,
 )
 from tests.conftest import query_scalar
 from tests.test_settle import LATER, apply
@@ -51,8 +52,18 @@ def outcome(**changed: object) -> str:
 # -- the table --------------------------------------------------------------------
 
 
+def reasons() -> dict[tuple[str, str], str]:
+    """The rows of the data by the status and the code."""
+    return {
+        (row.when["status"], row.when["reason"]): row.then
+        for row in FILE.outcomes.rows
+        if set(row.when) == {"status", "reason"}
+    }
+
+
 def test_the_table_of_reasons_is_the_two_codes_of_the_page() -> None:
-    assert REASONS == {
+    """Changed by DM-371: read in the rows of the data, first of the table."""
+    assert reasons() == {
         ("Declined", "1125"): "cancelled",
         ("Declined", "1124"): "expired",
     }
@@ -60,8 +71,8 @@ def test_the_table_of_reasons_is_the_two_codes_of_the_page() -> None:
 
 def test_no_code_of_a_reason_is_a_payment() -> None:
     """Only ``Approved`` is ``approved`` (TZ 13.3), and only by its status."""
-    assert [r for r in REASONS.values() if r == "approved"] == []
-    assert [s for s, r in STATUSES.items() if r == "approved"] == ["Approved"]
+    assert [r for r in reasons().values() if r == "approved"] == []
+    assert [s for s, r in statuses().items() if r == "approved"] == ["Approved"]
 
 
 # -- Declined -----------------------------------------------------------------------

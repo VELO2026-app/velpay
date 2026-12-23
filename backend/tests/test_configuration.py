@@ -493,16 +493,20 @@ def test_secrets_of_another_form_are_malformed_without_their_value(
 
 
 def test_the_fingerprint_is_the_sha256_of_the_canonical_json(tmp_path: Path) -> None:
-    """Written out as the consumer would compute it, not by the loader."""
+    """Written out as the consumer would compute it, not by the loader.
+    Changed by DM-371: the types of the agents are in it -- the fake has no
+    data."""
     write_set(tmp_path, {"c1": connection()}, {"p1": profile(channel())})
     active = resolve(
         read_set(tmp_path, AGENTS), "p1", SECRETS, AGENTS, tariffs=tariffs_of(tmp_path)
     )
     canonical = (
-        '{"connections":{"c1":{"attempt":{"lifetime_s":900,"per_minute":60},'
+        '{"agents":{"fakeagent":{}},'
+        '"connections":{"c1":{"attempt":{"lifetime_s":900,"per_minute":60},'
         '"enabled":true,'
         '"health":{"failures":3,'
         '"retry_s":60},"params":{"account":"acc-1"},'
+        '"reconcile":{"every_s":30,"first_s":60},'
         '"type":"fakeagent"}},"label":"p1","profile":{"channels":[{"connection":'
         '"c1","direction":"topup","fee":{"fixed":0,"payer":"person","percent":"0"},'
         '"id":"card","kind":"card","limits":{"max":null,"min":100},'

@@ -25,9 +25,7 @@ import pytest
 
 from app.agents import boundary as boundary_module
 from app.agents.boundary import ConnectionFailedError, Connections
-from app.agents.registry import discover
-from app.agents.wayforpay import adapter as module
-from app.agents.wayforpay.adapter import API_URL, PURCHASE_URL
+from app.agents.bricks import adapter as module
 from app.configuration.loader import read_set, resolve
 from tests.agents.wayforpay.test_adapter import (
     KEY,
@@ -35,6 +33,7 @@ from tests.agents.wayforpay.test_adapter import (
     PAGE,
     PAYMENT,
     _dumps,
+    agent_set,
     callback,
     found,
     not_found,
@@ -42,7 +41,10 @@ from tests.agents.wayforpay.test_adapter import (
     raw,
     request,
 )
-from tests.fakes import tariffs_of, write_set
+from tests.fakes import tariffs_of
+
+PURCHASE_URL = "https://secure.wayforpay.com/pay?behavior=offline"
+API_URL = "https://api.wayforpay.com/api"
 
 FAILURES = 3
 RETRY_S = 30.0
@@ -133,8 +135,7 @@ def fixed_now(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def build(tmp_path: Path) -> tuple[World, httpx.AsyncClient]:
     """The world of one connection ``c1``, its clock ``World.t``."""
-    known = discover()
-    root = write_set(
+    root = agent_set(
         tmp_path / "set",
         {
             "c1": {
@@ -143,6 +144,7 @@ def build(tmp_path: Path) -> tuple[World, httpx.AsyncClient]:
                 "params": params(),
                 "health": {"failures": FAILURES, "retry_s": int(RETRY_S)},
                 "attempt": {"lifetime_s": 900, "per_minute": 60},
+                "reconcile": {"first_s": 60, "every_s": 30},
             }
         },
         {
@@ -162,8 +164,10 @@ def build(tmp_path: Path) -> tuple[World, httpx.AsyncClient]:
             }
         },
     )
+    config = read_set(root, {})
+    known = config.agents
     active = resolve(
-        read_set(root, known),
+        config,
         "p1",
         {"c1": {"merchantSecretKey": KEY}},
         known,
@@ -348,13 +352,13 @@ def test_a_timeout_of_a_callback_parse_is_not_counted(
     """TZ 10.8: a parse not finished -- by its timeout too -- never counts,
     a signed callback or not."""
     monkeypatch.setitem(boundary_module.TIMEOUTS, "parse_callback", 0.01)
-    slow = module.WayForPay.parse_callback
+    slow = module.Agent.parse_callback
 
-    async def sleeping(self: module.WayForPay, request: object) -> object:
+    async def sleeping(self: module.Agent, request: object) -> object:
         await asyncio.sleep(0.05)
         return await slow(self, request)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(module.WayForPay, "parse_callback", sleeping)
+    monkeypatch.setattr(module.Agent, "parse_callback", sleeping)
     made, client = build(tmp_path)
     try:
         for _ in range(FAILURES + 2):

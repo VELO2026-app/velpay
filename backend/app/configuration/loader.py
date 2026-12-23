@@ -9,16 +9,22 @@ holds nothing else of the instance (the check runs in a throwaway container
 with no network and no environment of the instance but the path):
 
 * the directory exists and holds ``primer-package.yaml``, ``connections.yaml``
-  and ``profiles/`` with at least one ``<label>.yaml``; ``*.md`` may lie in its
-  root; an entry whose name starts with ``.`` is the repository's (the package
-  is a git worktree on the box: ``.git``, ``.github``) and is not read; any
-  other entry is refused;
+  and ``profiles/`` with at least one ``<label>.yaml``; ``agents/``, where a
+  connection has an agent; ``*.md`` may lie in its root; an entry whose name
+  starts with ``.`` is the repository's (the package is a git worktree on the
+  box: ``.git``, ``.github``) and is not read; any other entry is refused;
 * a YAML file is one mapping, without a key twice;
 * each file has the form of its model (``app.configuration.models``);
-* a connection's type is an adapter of this build (``app.agents.registry``)
-  and its ``params`` pass that adapter's schema;
+* a type of an agent (DM-371) is ``agents/<type>.yaml`` in the form of the
+  bricks (``app.agents.registry``), its timeouts lower than the core's, its
+  name not the one of a measurement of this build; every body of
+  ``agents/<type>.samples.yaml`` comes to the verdict it says, and every row
+  of the type's table that says ``approved`` is shown by one (TZ 10.1) -- at
+  the start as in the check: one reading;
+* a connection's type is one of these, and its ``params`` pass the type's
+  schema;
 * a channel names a connection of the set and a method of the connection's
-  agent, and its ``id`` holds no word of any adapter's dictionary.
+  agent, and its ``id`` holds no word of any agent's dictionary.
 
 ``resolve`` -- the instance's part, at the start: the profile of
 ``VELPAY_PROFILE`` is in the set (or the start is refused), and the entries
@@ -51,15 +57,17 @@ connections the profile names are those of every channel of the package,
 priced or not: a key of such a connection is never extra (DM-327).
 
 Its fingerprint is the sha256 of the canonical JSON of the profile of the
-start -- its channels with their tariffs -- with the connections it names,
-the label with it: comments, the order of keys and the other profiles do not
-change it; a tariff changed does.
+start -- its channels with their tariffs -- with the connections it names and
+the types of agents they are of (DM-371: a table of money changed is seen in
+``/health``), the label with it: comments, the order of keys and the other
+profiles do not change it; a tariff changed does.
 
 Every problem found is reported at once; none carries a secret's value.
 """
 
 import hashlib
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -67,11 +75,21 @@ from pathlib import Path
 import yaml
 from pydantic import BaseModel, ValidationError
 
+from app.agents.boundary import TIMEOUTS
 from app.agents.interface import Connection as AdapterConnection
-from app.agents.registry import Known
+from app.agents.registry import (
+    AGENT_FILE,
+    SAMPLES_FILE,
+    Known,
+    approved_rows,
+    discover_stand,
+    known_of,
+    sample_problems,
+)
 from app.channel_tariffs import TariffsState, priced
 from app.config import PROFILE_LABEL
 from app.configuration.models import (
+    IDENT_PATTERN,
     Channel,
     Connection,
     Connections,
@@ -85,6 +103,9 @@ MANIFEST = "primer-package.yaml"
 CONNECTIONS = "connections.yaml"
 PROFILES = "profiles"
 PROFILE_SUFFIX = ".yaml"
+AGENTS = "agents"
+AGENT_SUFFIX = ".yaml"
+SAMPLES_SUFFIX = ".samples.yaml"
 
 
 class ConfigError(Exception):
@@ -97,8 +118,10 @@ class ConfigError(Exception):
 
 @dataclass(frozen=True)
 class ConfigSet:
-    """A checked package: connections by identifier, profiles by label."""
+    """A checked package: the types of agents by name, connections by
+    identifier, profiles by label."""
 
+    agents: Mapping[str, Known]
     connections: Mapping[str, Connection]
     profiles: Mapping[str, PackageProfile]
 
@@ -123,6 +146,8 @@ class ActiveProfile:
     package: frozenset[str]
     """The identifiers of every connection of the package: what is not here
     is gone from it."""
+    agents: Mapping[str, Known]
+    """The types of agents of the package, by name (DM-371)."""
     fingerprint: str
     secrets: SecretsState
     """What was found in ``VELPAY_CONNECTION_SECRETS`` (DM-327)."""
@@ -216,7 +241,7 @@ def _entries(directory: Path, problems: list[str]) -> None:
             continue
         if name in (MANIFEST, CONNECTIONS) and entry.is_file():
             continue
-        if name == PROFILES and entry.is_dir():
+        if name in (PROFILES, AGENTS) and entry.is_dir():
             continue
         if name.endswith(".md") and entry.is_file():
             continue
@@ -251,11 +276,78 @@ def _profiles(directory: Path, problems: list[str]) -> dict[str, PackageProfile]
     return found
 
 
+def _agent_types(directory: Path, problems: list[str]) -> dict[str, Known]:
+    """The types of agents of ``agents/``, each with its samples run."""
+    folder = directory / AGENTS
+    if not folder.is_dir():
+        return {}
+    named: dict[str, Path] = {}
+    samples: dict[str, Path] = {}
+    for entry in sorted(folder.iterdir()):
+        kept, suffix = (
+            (samples, SAMPLES_SUFFIX)
+            if entry.name.endswith(SAMPLES_SUFFIX)
+            else (named, AGENT_SUFFIX)
+        )
+        name = entry.name.removesuffix(suffix)
+        if (
+            not entry.is_file()
+            or not entry.name.endswith(suffix)
+            or re.fullmatch(IDENT_PATTERN, name) is None
+        ):
+            problems.append(
+                f"{AGENTS}/{entry.name}: not a type of an agent --"
+                f" <type>{AGENT_SUFFIX} or <type>{SAMPLES_SUFFIX}"
+            )
+            continue
+        kept[name] = entry
+    problems += [
+        f"{AGENTS}/{path.name}: samples of no type"
+        for name, path in samples.items()
+        if name not in named
+    ]
+    found: dict[str, Known] = {}
+    for name, path in named.items():
+        known = _agent_type(name, path, samples.get(name), problems)
+        if known is not None:
+            found[name] = known
+    return found
+
+
+def _agent_type(
+    name: str, path: Path, samples: Path | None, problems: list[str]
+) -> Known | None:
+    where = f"{AGENTS}/{path.name}"
+    data = _load(path, where, problems)
+    given = None if data is None else _validated(AGENT_FILE, data, where, problems)
+    if given is None:
+        return None
+    known = known_of(name, given)
+    stand = discover_stand()
+    if stand is not None and stand.name == name:
+        problems.append(f"{where}: the name of a measurement of this build")
+    problems += [
+        f"{where}: timeouts.{call}: more than the core's {TIMEOUTS[call]:g} s"
+        for call, limit in known.agent.timeouts.items()
+        if limit > TIMEOUTS[call]
+    ]
+    if samples is None:
+        if approved_rows(given):
+            problems.append(f"{AGENTS}/{name}{SAMPLES_SUFFIX}: no such file")
+        return known
+    where = f"{AGENTS}/{samples.name}"
+    data = _load(samples, where, problems)
+    checked = None if data is None else _validated(SAMPLES_FILE, data, where, problems)
+    if checked is not None:
+        problems += [f"{where}: {p}" for p in sample_problems(known, given, checked)]
+    return known
+
+
 def _agent_problems(
     connections: Mapping[str, Connection], agents: Mapping[str, Known]
 ) -> list[str]:
-    """Each connection's type is an adapter, its params pass the adapter's
-    schema."""
+    """Each connection's type is one of the package's, its params pass the
+    type's schema."""
     problems: list[str] = []
     for ident, connection in sorted(connections.items()):
         where = f"{CONNECTIONS}: connections.{ident}"
@@ -303,7 +395,9 @@ def _channel_problems(
 
 
 def read_set(directory: Path, agents: Mapping[str, Known]) -> ConfigSet:
-    """The checked set of ``directory``; ``ConfigError`` with every problem."""
+    """The checked set of ``directory``; ``ConfigError`` with every problem.
+    ``agents`` -- types given beside the package's, none on a server: the
+    strict fake of the tests is one; a name in both is refused."""
     if not directory.is_dir():
         raise ConfigError([f"{directory}: no such directory"])
     problems: list[str] = []
@@ -316,6 +410,13 @@ def read_set(directory: Path, agents: Mapping[str, Known]) -> ConfigSet:
             _validated(PackageManifest, data, MANIFEST, problems)
     else:
         problems.append(f"{MANIFEST}: no such file")
+
+    found = _agent_types(directory, problems)
+    problems += [
+        f"{AGENTS}/{name}{AGENT_SUFFIX}: a type given twice"
+        for name in sorted(found.keys() & agents.keys())
+    ]
+    agents = {**agents, **found}
 
     connections: dict[str, Connection] = {}
     path = directory / CONNECTIONS
@@ -334,11 +435,14 @@ def read_set(directory: Path, agents: Mapping[str, Known]) -> ConfigSet:
         problems += _channel_problems(label, profile, connections, agents)
     if problems:
         raise ConfigError(problems)
-    return ConfigSet(connections=connections, profiles=profiles)
+    return ConfigSet(agents=agents, connections=connections, profiles=profiles)
 
 
 def fingerprint(
-    label: str, profile: Profile, connections: Mapping[str, Connection]
+    label: str,
+    profile: Profile,
+    connections: Mapping[str, Connection],
+    agents: Mapping[str, Known],
 ) -> str:
     """``sha256:<hex>`` of the canonical JSON of what the instance takes."""
     document = {
@@ -347,6 +451,10 @@ def fingerprint(
         "connections": {
             ident: connection.model_dump(mode="json")
             for ident, connection in sorted(connections.items())
+        },
+        "agents": {
+            name: dict(agents[name].data)
+            for name in sorted({c.type for c in connections.values()})
         },
     }
     text = json.dumps(
@@ -385,6 +493,7 @@ def resolve(
 ) -> ActiveProfile:
     """The profile of ``label`` with the connections it names; ``secrets`` is
     ``VELPAY_CONNECTION_SECRETS`` read (``app.connection_secrets.read``),
+    ``agents`` -- the types of the set (``ConfigSet.agents``),
     ``unreadable`` -- it was not JSON of an object, and no entry came;
     ``tariffs`` is ``VELPAY_CHANNEL_TARIFFS`` read
     (``app.channel_tariffs.read``), ``tariffs_unreadable`` the same. A
@@ -441,7 +550,8 @@ def resolve(
         adapters=adapters,
         finishing=finishing,
         package=frozenset(config.connections),
-        fingerprint=fingerprint(label, profile, connections),
+        agents=agents,
+        fingerprint=fingerprint(label, profile, connections, agents),
         secrets=state,
         tariffs=found,
     )
@@ -463,7 +573,7 @@ def load(
         config,
         label,
         secrets,
-        agents,
+        config.agents,
         tariffs=tariffs,
         unreadable=unreadable,
         tariffs_unreadable=tariffs_unreadable,

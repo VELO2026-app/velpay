@@ -33,7 +33,7 @@ from app.configuration.loader import read_set, resolve
 from app.database import make_engine
 from app.ledger import create_invoice, create_payment, transition
 from app.models import THREE_YEARS_S
-from app.reconcile import AFTER_S, BATCH, Reconciler
+from app.reconcile import BATCH, Reconciler
 from app.settle import settle
 from tests.conftest import MARKER
 from tests.fakes import (
@@ -93,7 +93,10 @@ class World:
         self.reconciler = Reconciler(self.engine, connections, active, lambda: self.at)
 
     def step(self) -> None:
+        """A step at ``at``, which then moves to the connections' next moment,
+        ``every_s`` on (DM-371): two steps at one moment ask an agent once."""
         asyncio.run(self.reconciler.step())
+        self.at += timedelta(seconds=30)
 
 
 @pytest.fixture
@@ -184,9 +187,9 @@ def status_of(url: str, ident: uuid.UUID) -> str:
 
 
 def test_the_moment_is_past_due() -> None:
-    """The literal every test stands on: ``LATE`` is past ``AFTER_S`` of the
+    """The literal every test stands on: ``LATE`` is past ``first_s`` of the
     last payment made below (``AT`` + 200 s)."""
-    assert LATE - timedelta(seconds=AFTER_S) > AT + timedelta(seconds=200)
+    assert LATE - timedelta(seconds=60) > AT + timedelta(seconds=200)
 
 
 def test_payments_of_a_connection_down_do_not_starve_the_others(

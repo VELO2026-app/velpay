@@ -3,29 +3,34 @@
     python ci/check_agent_words.py              check, print every finding
     python ci/check_agent_words.py --selftest   planted defects must be found
 
-An agent is not special: its name and the terms of its API live only in the
-directory of its adapter and of the adapter's tests; the core, the models, the
-migrations, the API and the facts know none of them. Each adapter declares its
-agent's words itself, in its own directory:
+An agent is not special: its name and the terms of its API live only in its
+data and its tests; the core, the bricks, the models, the migrations, the API
+and the facts know none of them. An agent is a file of the configuration
+package (DM-371), and velpay holds one among the agent's tests -- the package
+of the tests, of the same form; its ``words`` are the dictionary. The one
+package of an agent in the code, the measurement of a form (DM-368), declares
+its words in its own directory:
 
-    backend/app/agents/<adapter>/words.txt      one word a line; # a comment
-    backend/tests/agents/<adapter>/             the adapter's tests
+    backend/tests/agents/<agent>/package/agents/<agent>.yaml    words: [...]
+    backend/app/agents/<agent>/words.txt       one word a line; # a comment
 
-A word of the adapter ``A`` found anywhere else -- in the path or the text of
+``backend/app/agents/bricks`` is no agent (``BRICKS``): the code every agent
+is made of has no word and may hold none.
+
+A word of the agent ``A`` found anywhere else than in ``backend/app/agents/A/``
+and ``backend/tests/agents/A/`` -- in the path or the text of
 any file git lists, another adapter's directory too -- is a finding. A word is
 found from the start of a word, any case, as the guard of the clients' words
 finds its words (``starts_word`` of ci/check_consumer_words.py, one rule for
 both): ``wordpay`` finds ``WordPay`` and ``callWordpay``, not ``xwordpay``.
 
-The form is checked too: a directory of an adapter without ``words.txt``, a
-dictionary with no word, a word with a space or a dictionary that is not
-UTF-8 are findings. A file that is not UTF-8 cannot be read for words and is
-a finding; a listing with no file is a finding: a check that reads nothing
-proves nothing.
+The form is checked too: a directory of an agent without its dictionary, a
+dictionary with no word, a word with a space, a dictionary that is not UTF-8
+or whose file is no YAML of ``words`` are findings; so is no dictionary at
+all: with no word to look for the check would prove nothing. A file that is
+not UTF-8 cannot be read for words and is a finding; a listing with no file is
+a finding: a check that reads nothing proves nothing.
 
-With no adapter (DM-254: the skeleton has none) there is no word to look
-for; what is checked then is the form -- that no directory of an adapter goes
-without its dictionary -- and that the listing is not empty. The run says so.
 """
 
 import argparse
@@ -34,62 +39,99 @@ import sys
 from collections.abc import Sequence
 from pathlib import PurePosixPath
 
+import yaml
+
 from check_consumer_words import ROOT, starts_word, tree
 
 SELF = "ci/check_agent_words.py"
 ADAPTERS = "backend/app/agents"
 ADAPTER_TESTS = "backend/tests/agents"
 DICTIONARY = "words.txt"
+BRICKS = "bricks"
 
 Files = Sequence[tuple[str, bytes | None]]
 
 
-def adapters(files: Files) -> list[str]:
-    """The adapters: every directory right under ``ADAPTERS`` holding a file."""
+def _under(files: Files, base: str) -> set[str]:
+    """Every directory right under ``base`` holding a file, the bricks not."""
     names: set[str] = set()
     for path, _ in files:
         parts = PurePosixPath(path).parts
-        base = PurePosixPath(ADAPTERS).parts
-        if len(parts) > len(base) + 1 and parts[: len(base)] == base:
-            names.add(parts[len(base)])
-    return sorted(names)
+        root = PurePosixPath(base).parts
+        if len(parts) > len(root) + 1 and parts[: len(root)] == root:
+            names.add(parts[len(root)])
+    return names - {BRICKS}
+
+
+def data_of(name: str) -> str:
+    """The file of the agent ``name`` in the package of its tests."""
+    return f"{ADAPTER_TESTS}/{name}/package/agents/{name}.yaml"
+
+
+def adapters(files: Files) -> list[str]:
+    """The agents: a directory of the code or of the tests of one."""
+    return sorted(_under(files, ADAPTERS) | _under(files, ADAPTER_TESTS))
+
+
+def _lines(text: str) -> list[tuple[int, str]]:
+    """The words of a ``words.txt`` with the number of their line."""
+    found = []
+    for number, line in enumerate(text.splitlines(), start=1):
+        word = line.split("#", 1)[0].strip()
+        if word:
+            found.append((number, word))
+    return found
+
+
+def _listed(text: str) -> list[tuple[int, str]]:
+    """The ``words`` of the file of an agent, numbered from 1; ``ValueError``
+    if it holds no list of texts under that name."""
+    try:
+        document = yaml.safe_load(text)
+    except yaml.YAMLError as error:
+        raise ValueError("not YAML") from error
+    words = document.get("words") if isinstance(document, dict) else None
+    if not isinstance(words, list) or not all(isinstance(w, str) for w in words):
+        raise ValueError("no list of words")
+    return list(enumerate(words, start=1))
 
 
 def dictionaries(
     files: Files, names: Sequence[str]
 ) -> tuple[dict[str, list[str]], list[str]]:
-    """The words of every adapter and the findings of their form."""
+    """The words of every agent and the findings of their form."""
     content = dict(files)
     words: dict[str, list[str]] = {}
     findings: list[str] = []
     for name in names:
-        path = f"{ADAPTERS}/{name}/{DICTIONARY}"
-        raw = content.get(path)
-        if path not in content or raw is None:
-            findings.append(f"{ADAPTERS}/{name}: an adapter without {DICTIONARY}")
-            continue
-        try:
-            text = raw.decode("utf-8")
-        except UnicodeDecodeError:
-            findings.append(f"{path}: not UTF-8, its words cannot be read")
+        kinds = ((f"{ADAPTERS}/{name}/{DICTIONARY}", _lines), (data_of(name), _listed))
+        there = [(path, read) for path, read in kinds if content.get(path) is not None]
+        if not there:
+            findings.append(f"{name}: an agent without its dictionary")
             continue
         found: list[str] = []
-        for number, line in enumerate(text.splitlines(), start=1):
-            word = line.split("#", 1)[0].strip()
-            if not word:
+        for path, read in there:
+            try:
+                numbered = read((content[path] or b"").decode("utf-8"))
+            except UnicodeDecodeError:
+                findings.append(f"{path}: not UTF-8, its words cannot be read")
                 continue
-            if len(word.split()) != 1:
-                findings.append(f"{path}:{number}: not one word: {word!r}")
+            except ValueError as error:
+                findings.append(f"{path}: {error}")
                 continue
-            found.append(word.lower())
-        if not found:
-            findings.append(f"{path}: no word -- the adapter declares nothing")
+            if not numbered:
+                findings.append(f"{path}: no word -- the agent declares nothing")
+            for number, word in numbered:
+                if len(word.split()) != 1:
+                    findings.append(f"{path}:{number}: not one word: {word!r}")
+                    continue
+                found.append(word.lower())
         words[name] = found
     return words, findings
 
 
 def _own(path: str, name: str) -> bool:
-    """Whether ``path`` is in the directory of the adapter ``name`` or of its
+    """Whether ``path`` is in the directory of the agent ``name`` or of its
     tests: the only places its words may be."""
     return path.startswith((f"{ADAPTERS}/{name}/", f"{ADAPTER_TESTS}/{name}/"))
 
@@ -122,25 +164,21 @@ def scan(files: Files) -> tuple[list[str], str]:
                 continue
             for word in own:
                 if _found(path, word):
-                    findings.append(f"{path}: path has {word!r} of the adapter {name}")
+                    findings.append(f"{path}: path has {word!r} of the agent {name}")
                 for number, line in enumerate(text.splitlines(), start=1):
                     if _found(line, word):
                         findings.append(
-                            f"{path}:{number}: {word!r} of the adapter {name}"
+                            f"{path}:{number}: {word!r} of the agent {name}"
                         )
     if checked == 0:
         findings.append("no file to read: nothing was checked")
     count = sum(len(own) for own in words.values())
-    if names:
-        done = (
-            f"{checked} files, {len(names)} adapters, {count} words,"
-            " no word outside its adapter"
-        )
-    else:
-        done = (
-            f"{checked} files, no adapter under {ADAPTERS}: no word to look for,"
-            " the form is checked"
-        )
+    if count == 0:
+        findings.append("no word of an agent: nothing was looked for")
+    done = (
+        f"{checked} files, {len(names)} agents, {count} words,"
+        " no word outside its agent"
+    )
     return findings, done
 
 
@@ -163,6 +201,12 @@ ADAPTER = [
     (f"{FAKE}/__init__.py", b'"""The adapter of WordPay."""\n'),
     (f"{FAKE}/client.py", b"MERCHANT_WORD_KEY = 'merchantWordKey'\n"),
     (f"{ADAPTER_TESTS}/wordpay/test_client.py", b"def test_wordpay(): ...\n"),
+]
+
+DATA = data_of("datapay")
+AS_DATA = [
+    (DATA, b"# the agent\nwords: [datapay, merchantDataKey]\n"),
+    (f"{ADAPTER_TESTS}/datapay/test_x.py", b"KEY = 'merchantDataKey'\n"),
 ]
 
 # name -> (files added to the tree, whether a finding is due)
@@ -214,6 +258,33 @@ CASES: dict[str, tuple[Sequence[tuple[str, bytes | None]], bool]] = {
         [*ADAPTER, (f"{ADAPTERS}/boundary.py", b"# wordpay times out\n")],
         True,
     ),
+    "an agent as data with its words at home": (AS_DATA, False),
+    "a name of an agent as data in the core": (
+        [*AS_DATA, ("backend/app/core.py", b"AGENT = 'datapay'\n")],
+        True,
+    ),
+    "a term of an agent as data in the bricks": (
+        [*AS_DATA, (f"{ADAPTERS}/{BRICKS}/adapter.py", b"x = 'merchantDataKey'\n")],
+        True,
+    ),
+    "a term of an agent as data in the tests of the bricks": (
+        [*AS_DATA, (f"{ADAPTER_TESTS}/{BRICKS}/test_x.py", b"'merchantDataKey'\n")],
+        True,
+    ),
+    "a term of an agent as data in another agent's tests": (
+        [*AS_DATA, *ADAPTER, (f"{ADAPTER_TESTS}/wordpay/x.py", b"# datapay\n")],
+        True,
+    ),
+    "an agent as data without its file": (
+        [(f"{ADAPTER_TESTS}/datapay/test_x.py", b"x = 1\n")],
+        True,
+    ),
+    "an agent as data without words": (
+        [(DATA, b"params: {}\n")],
+        True,
+    ),
+    "an agent as data with an empty list of words": ([(DATA, b"words: []\n")], True),
+    "an agent as data not YAML": ([(DATA, b"words: [\n")], True),
     "an adapter without its dictionary": (
         [(f"{FAKE}/client.py", b"x = 1\n")],
         True,
@@ -251,6 +322,9 @@ def selftest() -> int:
         return 1
     if not scan([])[0]:
         print("selftest: an empty listing passed", file=sys.stderr)
+        return 1
+    if not scan([(SELF, b""), ("backend/app/core.py", b"x = 1\n")])[0]:
+        print("selftest: a tree with no dictionary passed", file=sys.stderr)
         return 1
     wrong: list[str] = []
     for name, (added, due) in CASES.items():

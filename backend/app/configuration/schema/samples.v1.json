@@ -1,0 +1,260 @@
+{
+  "$defs": {
+    "CallbackSample": {
+      "additionalProperties": false,
+      "properties": {
+        "amount": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "minor units; null where the verdict is not of money",
+          "title": "Amount"
+        },
+        "body": {
+          "title": "Body",
+          "type": "string"
+        },
+        "call": {
+          "const": "callback",
+          "title": "Call",
+          "type": "string"
+        },
+        "currency": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Currency"
+        },
+        "order": {
+          "description": "the payment the body is of",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+          "title": "Order",
+          "type": "string"
+        },
+        "origin": {
+          "maxLength": 300,
+          "minLength": 1,
+          "title": "Origin",
+          "type": "string"
+        },
+        "source": {
+          "description": "recorded: byte for byte from the agent; documented: put together by its documentation",
+          "enum": [
+            "recorded",
+            "documented"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "verdict": {
+          "anyOf": [
+            {
+              "enum": [
+                "approved",
+                "declined",
+                "cancelled",
+                "expired",
+                "pending",
+                "failed"
+              ],
+              "type": "string"
+            },
+            {
+              "enum": [
+                "unknown",
+                "order_odd",
+                "not_ours",
+                "form",
+                "unconfirmed"
+              ],
+              "type": "string"
+            }
+          ],
+          "title": "Verdict"
+        }
+      },
+      "required": [
+        "source",
+        "origin",
+        "order",
+        "body",
+        "verdict",
+        "amount",
+        "currency",
+        "call"
+      ],
+      "title": "CallbackSample",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "StatusSample": {
+      "additionalProperties": false,
+      "properties": {
+        "amount": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "minor units; null where the verdict is not of money",
+          "title": "Amount"
+        },
+        "body": {
+          "title": "Body",
+          "type": "string"
+        },
+        "call": {
+          "const": "status",
+          "title": "Call",
+          "type": "string"
+        },
+        "currency": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Currency"
+        },
+        "http_status": {
+          "maximum": 599,
+          "minimum": 100,
+          "title": "Http Status",
+          "type": "integer"
+        },
+        "order": {
+          "description": "the payment the body is of",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+          "title": "Order",
+          "type": "string"
+        },
+        "origin": {
+          "maxLength": 300,
+          "minLength": 1,
+          "title": "Origin",
+          "type": "string"
+        },
+        "source": {
+          "description": "recorded: byte for byte from the agent; documented: put together by its documentation",
+          "enum": [
+            "recorded",
+            "documented"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "verdict": {
+          "anyOf": [
+            {
+              "enum": [
+                "approved",
+                "declined",
+                "cancelled",
+                "expired",
+                "pending",
+                "failed"
+              ],
+              "type": "string"
+            },
+            {
+              "enum": [
+                "unknown",
+                "order_odd",
+                "not_ours",
+                "form",
+                "unconfirmed"
+              ],
+              "type": "string"
+            }
+          ],
+          "title": "Verdict"
+        }
+      },
+      "required": [
+        "source",
+        "origin",
+        "order",
+        "body",
+        "verdict",
+        "amount",
+        "currency",
+        "call",
+        "http_status"
+      ],
+      "title": "StatusSample",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "``agents/<type>.samples.yaml``: the money table checked on bodies of\nthe agent (TZ 10.1). ``params`` and ``secrets`` are the agent's public\ntest merchant's alone (par0 13).",
+  "properties": {
+    "params": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "propertyNames": {
+        "maxLength": 100,
+        "minLength": 1
+      },
+      "title": "Params",
+      "type": "object"
+    },
+    "samples": {
+      "items": {
+        "discriminator": {
+          "mapping": {
+            "callback": "#/$defs/CallbackSample",
+            "status": "#/$defs/StatusSample"
+          },
+          "propertyName": "call"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/$defs/CallbackSample"
+          },
+          {
+            "$ref": "#/$defs/StatusSample"
+          }
+        ]
+      },
+      "minItems": 1,
+      "title": "Samples",
+      "type": "array"
+    },
+    "secrets": {
+      "patternProperties": {
+        "^[A-Za-z][A-Za-z0-9]{0,62}$": {
+          "type": "string"
+        }
+      },
+      "title": "Secrets",
+      "type": "object"
+    }
+  },
+  "required": [
+    "params",
+    "secrets",
+    "samples"
+  ],
+  "title": "agents/<type>.samples.yaml of velpay-config",
+  "type": "object"
+}

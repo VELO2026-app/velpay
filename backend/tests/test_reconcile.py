@@ -29,7 +29,7 @@ from app.configuration.loader import read_set, resolve
 from app.database import make_engine
 from app.ledger import create_invoice, create_payment, transition
 from app.models import THREE_YEARS_S
-from app.reconcile import AFTER_S, BATCH, STEP_S, Reconciler
+from app.reconcile import BATCH, OWN_STEP_S, Reconciler
 from tests.conftest import MARKER, execute, query_scalar
 from tests.fakes import (
     AGENTS,
@@ -43,6 +43,10 @@ from tests.fakes import (
 from tests.test_reconcile_fair import LATE, payments, status_of, verdict
 from tests.test_reconcile_fair import World as FairWorld
 from tests.test_settle import AT, IAT, apply, make, state
+
+FIRST_S = 60
+EVERY_S = 30
+"""``reconcile`` of the connections (``tests.fakes.connection``)."""
 
 PENDING_SINCE = AT + timedelta(seconds=1)
 
@@ -95,7 +99,7 @@ def world(tmp_path: Path, migrated_db: str) -> Iterator[World]:
 
 
 def due() -> datetime:
-    return PENDING_SINCE + timedelta(seconds=AFTER_S)
+    return PENDING_SINCE + timedelta(seconds=FIRST_S)
 
 
 def approved(ident: object) -> Verified:
@@ -103,7 +107,8 @@ def approved(ident: object) -> Verified:
 
 
 def test_the_numbers_of_the_task() -> None:
-    assert (STEP_S, AFTER_S, BATCH) == (30.0, 60, 50)
+    """Changed by DM-371: how often an agent is asked is its connection's."""
+    assert (OWN_STEP_S, BATCH) == (30.0, 50)
 
 
 def test_a_lost_callback_is_found_by_the_reconciliation(
@@ -129,7 +134,7 @@ def test_a_created_payment_left_behind_is_asked_too(
     """The page fell between its two transactions."""
     ident = make(migrated_db, "created")
     script("c1").expect("status", given=ident, returns=approved(ident))
-    world.step(AT + timedelta(seconds=AFTER_S))
+    world.step(AT + timedelta(seconds=FIRST_S))
     assert state(migrated_db)["payment"] == "approved"
 
 
@@ -145,7 +150,7 @@ def test_pending_at_the_agent_stays_and_is_asked_again(
     )
     world.step(due())
     assert state(migrated_db)["payment"] == "pending"
-    world.step(due() + timedelta(seconds=STEP_S))
+    world.step(due() + timedelta(seconds=EVERY_S))
     assert state(migrated_db)["payment"] == "approved"
 
 
@@ -165,7 +170,7 @@ def test_an_error_of_the_connection_writes_nothing_and_takes_it_down(
     world.step(due())
     assert state(migrated_db)["facts"] == []
     assert world.connections.details()["c1"] == {"state": "unhealthy", "failures": 1}
-    world.step(due() + timedelta(seconds=STEP_S))  # unhealthy: not asked
+    world.step(due() + timedelta(seconds=EVERY_S))  # unhealthy: not asked
 
 
 def test_a_payment_of_a_disabled_connection_waits(

@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 import app.main as main
 from app.main import create_app
-from tests.agents.wayforpay.test_adapter import KEY, callback, params, raw
+from tests.agents.wayforpay.test_adapter import KEY, agent_set, callback, params, raw
 from tests.conftest import (
     TEST_ENV,
     client_for,
@@ -18,7 +18,6 @@ from tests.conftest import (
     package_tariffs,
     query_scalar,
 )
-from tests.fakes import write_set
 from tests.test_invoice_page import NOW, token
 
 FAILURES = 3  # health.failures of velpay-config, both connections
@@ -54,7 +53,7 @@ def client(
         }
         for ident in ("card", "apple_pay", "google_pay", "qr")
     ]
-    root = write_set(
+    root = agent_set(
         tmp_path / "set",
         {
             "c1": {
@@ -63,6 +62,7 @@ def client(
                 "params": params(),
                 "health": {"failures": FAILURES, "retry_s": 30},
                 "attempt": {"lifetime_s": 900, "per_minute": 60},
+                "reconcile": {"first_s": 60, "every_s": 30},
             }
         },
         {"p1": {"currency": "UAH", "channels": channels}},

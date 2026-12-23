@@ -103,7 +103,7 @@ def clock() -> Clock:
 @pytest.fixture(autouse=True)
 def no_reconciliation(monkeypatch: pytest.MonkeyPatch) -> None:
     """The reconciliation is not under test here: a clock moved past its
-    ``AFTER_S`` would have it ask the agent while the test plans the calls."""
+    ``first_s`` would have it ask the agent while the test plans the calls."""
 
     async def idle(self: object) -> None:
         await asyncio.Event().wait()

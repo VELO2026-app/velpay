@@ -24,11 +24,12 @@ from pydantic import JsonValue
 from sqlalchemy import text
 
 from app.agents.interface import AgentType
-from app.agents.registry import Known, find
-from app.configuration.loader import ActiveProfile, read_set, resolve
+from app.agents.registry import Known
+from app.configuration.loader import ActiveProfile, ConfigError, read_set, resolve
 from app.database import make_engine
 from app.main import create_app
 from app.profile import Publisher, body
+from tests.agent_data import agent_document, write_agent
 from tests.conftest import (
     MARKER,
     TEST_ENV,
@@ -50,7 +51,6 @@ from tests.fakes import (
     tariffs_of,
     write_set,
 )
-from tests.test_config_start import ADAPTER, _package
 from tests.test_connections_app import take_down
 from tests.test_invoice_page import CARD, QR
 
@@ -193,37 +193,35 @@ def test_a_channel_that_takes_no_amount_is_not_shown(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "hosts",
     [
-        'frozenset({"https://pay.zz.example"})',
-        'frozenset({"pay.zz.example:443"})',
-        'frozenset({"*.zz.example"})',
-        'frozenset({"Pay.zz.example"})',
-        'frozenset({"example"})',
-        'frozenset({"pay.zz.example/"})',
-        "frozenset({1})",
-        '{"pay.zz.example"}',
-        '["pay.zz.example"]',
+        ["https://pay.zz.example"],
+        ["pay.zz.example:443"],
+        ["*.zz.example"],
+        ["Pay.zz.example"],
+        ["example"],
+        ["10.0.0.1"],
+        ["pay.zz.example/"],
+        [1],
+        "pay.zz.example",
+        [],
     ],
 )
-def test_hosts_not_of_dns_names_stop_the_registry(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hosts: str
-) -> None:
-    package = "zzhosts" + hashlib.sha256(hosts.encode()).hexdigest()[:8]
-    monkeypatch.syspath_prepend(str(tmp_path))
-    _package(tmp_path, package, "zzh", ADAPTER.format(hosts=hosts, name="zzh"), "w\n")
-    with pytest.raises(RuntimeError, match="external_hosts are not DNS names"):
-        find([str(tmp_path / package)], package)
+def test_hosts_not_of_dns_names_are_refused(tmp_path: Path, hosts: object) -> None:
+    """Changed by DM-371 (was: of an adapter's package): the hosts are of the
+    agent's data. None at all is refused too: its page could be nowhere."""
+    root = write_agent(
+        write_set(tmp_path), {**agent_document(), "external_hosts": hosts}
+    )
+    with pytest.raises(ConfigError, match=r"agents/zzpay\.yaml: external_hosts"):
+        read_set(root, {})
 
 
-@pytest.mark.parametrize(
-    "hosts", ["frozenset()", 'frozenset({"pay.zz.example", "a-b.c1.example"})']
-)
-def test_dns_names_or_none_are_taken(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hosts: str
-) -> None:
-    package = "zzhostsok" + hashlib.sha256(hosts.encode()).hexdigest()[:8]
-    monkeypatch.syspath_prepend(str(tmp_path))
-    _package(tmp_path, package, "zzh", ADAPTER.format(hosts=hosts, name="zzh"), "w\n")
-    assert list(find([str(tmp_path / package)], package)) == ["zzh"]
+def test_dns_names_are_taken(tmp_path: Path) -> None:
+    hosts = ["pay.zz.example", "a-b.c1.example"]
+    root = write_agent(
+        write_set(tmp_path), {**agent_document(), "external_hosts": hosts}
+    )
+    agent = read_set(root, {}).agents["zzpay"].agent
+    assert agent.external_hosts == frozenset(hosts)
 
 
 def test_the_fake_agent_declares_its_hosts() -> None:

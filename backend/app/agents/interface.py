@@ -1,14 +1,16 @@
-"""What an adapter declares and what it does, in the core's words only.
+"""What a type of an agent is and what its adapter does, in the core's words
+only.
 
 The configuration has three layers (TZ 10.2): the type of an agent, a
-connection, a profile. The first is code: an adapter declares its type in
-``AGENT_TYPE`` of its package -- the schema of a connection's ``params``, the
-schema of the connection's secrets, the codes of the agent's methods, and the
-``factory`` that makes the adapter of one connection (DM-258).
+connection, a profile. The first is data over the bricks (DM-371, TZ 10.1):
+the registry makes an ``AgentType`` of the agent's file in the package -- the
+schema of a connection's ``params``, the schema of the connection's secrets,
+the codes of the agent's methods, and the ``factory`` that makes the adapter
+of one connection (DM-258).
 
-An adapter's dictionary -- the agent's name and the terms of its API -- is the
-``words.txt`` of its package, the file the guard of the agents' words reads
-(par0 10); the registry reads the same file, so there is one list.
+An agent's dictionary -- its name and the terms of its API -- is the ``words``
+of its file, the list the guard of the agents' words reads (par0 10) and the
+registry too: there is one.
 
 An adapter is an object per connection (``Adapter``): it gets its own
 connection -- identifier, parameters, secrets, never another's -- and the
@@ -111,7 +113,7 @@ Call = Literal[
 
 Result = Literal["approved", "declined", "cancelled", "expired", "pending", "failed"]
 """The closed set of what a payment came to, in the core's words; an adapter
-translates the agent's statuses into it (the table is the adapter's card)."""
+translates the agent's statuses into it (the table is the data of its file)."""
 
 RESULTS: tuple[Result, ...] = (
     "approved",
@@ -338,22 +340,22 @@ class Repeats(Protocol):
 
 @dataclass(frozen=True)
 class AgentType:
-    """The type of an agent as an adapter declares it.
+    """The type of an agent, as the registry makes it of the agent's file.
 
-    ``name`` is the name of the adapter's package and the ``type`` a
+    ``name`` is the name of the file and the ``type`` a
     connection of the package names; ``params`` checks a connection's
     ``params`` and ``secrets`` its entry of ``VELPAY_CONNECTION_SECRETS``;
     ``methods`` are the codes a channel may name as its ``method``;
     ``external_hosts`` are the hosts of the agent's pages a product may open
     in an external window (contract 3.5, 4.7: lower-case DNS names, no
-    scheme, port or wildcard -- the registry checks the form; empty for an
+    scheme, port or wildcard -- the form of the data checks it; empty for an
     agent with no external window); ``factory`` makes the adapter of a
     connection; ``person_fields`` -- the names of the fields of a person in
     the agent's bodies, their values written as ``***`` in a raw body of the
     log, the field kept to show the form; ``dropped_fields`` -- the names of
     the fields never written at all, taken out of a raw body whole (TZ
     10.13, 13.11, DM-321): both at any depth, both declared, none by default
-    (the registry checks the form); ``timeouts`` may lower the core's
+    (the form of the data checks it); ``timeouts`` may lower the core's
     timeout of a call, never raise it; ``repeats_creation`` -- the agent
     knows its orders by its own id alone, and a creation repeated with the
     same key gives the same order (DM-370): the adapter gives that id with

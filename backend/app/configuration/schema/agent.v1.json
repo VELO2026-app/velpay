@@ -1,0 +1,932 @@
+{
+  "$defs": {
+    "Amount": {
+      "additionalProperties": false,
+      "description": "How the agent writes money.",
+      "properties": {
+        "currency": {
+          "description": "the case of the ISO 4217 code",
+          "enum": [
+            "upper",
+            "lower"
+          ],
+          "title": "Currency",
+          "type": "string"
+        },
+        "kind": {
+          "description": "decimal: a number of major units; minor: whole minor units",
+          "enum": [
+            "decimal",
+            "minor"
+          ],
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "currency"
+      ],
+      "title": "Amount",
+      "type": "object"
+    },
+    "Callback": {
+      "additionalProperties": false,
+      "properties": {
+        "read": {
+          "description": "a name of readings",
+          "pattern": "^[A-Za-z][A-Za-z0-9]{0,62}$",
+          "title": "Read",
+          "type": "string"
+        },
+        "reply": {
+          "discriminator": {
+            "mapping": {
+              "empty": "#/$defs/ReplyEmpty",
+              "json": "#/$defs/ReplyJson"
+            },
+            "propertyName": "kind"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ReplyJson"
+            },
+            {
+              "$ref": "#/$defs/ReplyEmpty"
+            }
+          ],
+          "title": "Reply"
+        }
+      },
+      "required": [
+        "read",
+        "reply"
+      ],
+      "title": "Callback",
+      "type": "object"
+    },
+    "Const": {
+      "additionalProperties": false,
+      "description": "A text or a whole number sent as it is.",
+      "properties": {
+        "kind": {
+          "const": "const",
+          "title": "Kind",
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "maxLength": 100,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "integer"
+            }
+          ],
+          "title": "Value"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "title": "Const",
+      "type": "object"
+    },
+    "Create": {
+      "additionalProperties": false,
+      "description": "The creation of a payment: a POST whose answer, 200 and a JSON object,\nholds the address of the agent's page at ``page``.",
+      "properties": {
+        "fields": {
+          "additionalProperties": {
+            "discriminator": {
+              "mapping": {
+                "const": "#/$defs/Const",
+                "param": "#/$defs/Param",
+                "payment": "#/$defs/Payment",
+                "reference": "#/$defs/Reference",
+                "signature": "#/$defs/Signed",
+                "time": "#/$defs/Moment"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/Const"
+              },
+              {
+                "$ref": "#/$defs/Param"
+              },
+              {
+                "$ref": "#/$defs/Reference"
+              },
+              {
+                "$ref": "#/$defs/Payment"
+              },
+              {
+                "$ref": "#/$defs/Moment"
+              },
+              {
+                "$ref": "#/$defs/Signed"
+              }
+            ]
+          },
+          "minProperties": 1,
+          "propertyNames": {
+            "maxLength": 100,
+            "minLength": 1
+          },
+          "title": "Fields",
+          "type": "object"
+        },
+        "kind": {
+          "enum": [
+            "form",
+            "json"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "page": {
+          "maxLength": 200,
+          "pattern": "^[^.\\s]+(\\.[^.\\s]+)*$",
+          "title": "Page",
+          "type": "string"
+        },
+        "url": {
+          "maxLength": 500,
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "kind",
+        "fields",
+        "page"
+      ],
+      "title": "Create",
+      "type": "object"
+    },
+    "Expected": {
+      "additionalProperties": false,
+      "description": "A field that must be the connection's parameter: another merchant's\nanswer is not this connection's.",
+      "properties": {
+        "param": {
+          "pattern": "^[A-Za-z][A-Za-z0-9]{0,62}$",
+          "title": "Param",
+          "type": "string"
+        },
+        "path": {
+          "maxLength": 200,
+          "pattern": "^[^.\\s]+(\\.[^.\\s]+)*$",
+          "title": "Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "param"
+      ],
+      "title": "Expected",
+      "type": "object"
+    },
+    "Languages": {
+      "additionalProperties": false,
+      "description": "The agent's code of the invoice's language, by the primary subtag.",
+      "properties": {
+        "default": {
+          "maxLength": 100,
+          "minLength": 1,
+          "title": "Default",
+          "type": "string"
+        },
+        "tags": {
+          "patternProperties": {
+            "^[a-z]{2,8}$": {
+              "maxLength": 100,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "title": "Tags",
+          "type": "object"
+        }
+      },
+      "required": [
+        "default",
+        "tags"
+      ],
+      "title": "Languages",
+      "type": "object"
+    },
+    "Logged": {
+      "additionalProperties": false,
+      "description": "The columns the log writes as the agent's status and code of reason.",
+      "properties": {
+        "reason": {
+          "pattern": "^[A-Za-z][A-Za-z0-9]{0,62}$",
+          "title": "Reason",
+          "type": "string"
+        },
+        "status": {
+          "pattern": "^[A-Za-z][A-Za-z0-9]{0,62}$",
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "reason"
+      ],
+      "title": "Logged",
+      "type": "object"
+    },
+    "Moment": {
+      "additionalProperties": false,
+      "description": "Now, in seconds of Unix time; one moment for a whole request.",
+      "properties": {
+        "kind": {
+          "const": "time",
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "Moment",
+      "type": "object"
+    },
+    "NotFoundByField": {
+      "additionalProperties": false,
+      "description": "The agent has no such order: the column ``column`` is ``number`` by its\nvalue (``1127``, ``\"1127\"``, ``1127.0``) and every column of ``when`` is\nexactly as written. The number with anything else in ``when`` is an answer\nnot seen: the order is odd, never unknown and never an outcome.",
+      "properties": {
+        "column": {
+          "pattern": "^[A-Za-z][A-Za-z0-9]{0,62}$",
+          "title": "Column",
+          "type": "string"
+        },
+        "kind": {
+          "const": "field",
+          "title": "Kind",
+          "type": "string"
+        },
+        "number": {
+          "title": "Number",
+          "type": "integer"
+        },
+        "when": {
+          "minProperties": 1,
+          "patternProperties": {
+            "^[A-Za-z][A-Za-z0-9]{0,62}$": {
+              "type": "string"
+            }
+          },
+          "title": "When",
+          "type": "object"
+        }
+      },
+      "required": [
+        "kind",
+        "column",
+        "number",
+        "when"
+      ],
+      "title": "NotFoundByField",
+      "type": "object"
+    },
+    "NotFoundByHttp": {
+      "additionalProperties": false,
+      "description": "The agent has no such order: its answer has this HTTP status.",
+      "properties": {
+        "kind": {
+          "const": "http",
+          "title": "Kind",
+          "type": "string"
+        },
+        "status": {
+          "maximum": 499,
+          "minimum": 400,
+          "title": "Status",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "status"
+      ],
+      "title": "NotFoundByHttp",
+      "type": "object"
+    },
+    "Outcomes": {
+      "additionalProperties": false,
+      "description": "The one table of money of the agent: the first row that matches; no\nrow -- the answer is not of the agent's form.",
+      "properties": {
+        "columns": {
+          "items": {
+            "pattern": "^[A-Za-z][A-Za-z0-9]{0,62}$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Columns",
+          "type": "array"
+        },
+        "rows": {
+          "items": {
+            "$ref": "#/$defs/Row"
+          },
+          "minItems": 1,
+          "title": "Rows",
+          "type": "array"
+        }
+      },
+      "required": [
+        "columns",
+        "rows"
+      ],
+      "title": "Outcomes",
+      "type": "object"
+    },
+    "Param": {
+      "additionalProperties": false,
+      "description": "A parameter of the connection.",
+      "properties": {
+        "kind": {
+          "const": "param",
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "pattern": "^[A-Za-z][A-Za-z0-9]{0,62}$",
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "name"
+      ],
+      "title": "Param",
+      "type": "object"
+    },
+    "Payment": {
+      "additionalProperties": false,
+      "description": "A field of the payment asked for: ``amount`` in the agent's form,\n``method`` and ``lang`` in the agent's codes.",
+      "properties": {
+        "field": {
+          "enum": [
+            "amount",
+            "currency",
+            "method",
+            "lang",
+            "item_name",
+            "callback_url",
+            "lifetime_s"
+          ],
+          "title": "Field",
+          "type": "string"
+        },
+        "kind": {
+          "const": "payment",
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "field"
+      ],
+      "title": "Payment",
+      "type": "object"
+    },
+    "ReadSignature": {
+      "additionalProperties": false,
+      "description": "The signature inside a body: at ``path``, of the texts ``of``.",
+      "properties": {
+        "kind": {
+          "const": "field",
+          "title": "Kind",
+          "type": "string"
+        },
+        "of": {
+          "items": {
+            "maxLength": 200,
+            "pattern": "^[^.\\s]+(\\.[^.\\s]+)*$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Of",
+          "type": "array"
+        },
+        "path": {
+          "maxLength": 200,
+          "pattern": "^[^.\\s]+(\\.[^.\\s]+)*$",
+          "title": "Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "path",
+        "of"
+      ],
+      "title": "ReadSignature",
+      "type": "object"
+    },
+    "Reading": {
+      "additionalProperties": false,
+      "description": "How a body of the agent is read, a callback's or an answer's.",
+      "properties": {
+        "amount": {
+          "maxLength": 200,
+          "pattern": "^[^.\\s]+(\\.[^.\\s]+)*$",
+          "title": "Amount",
+          "type": "string"
+        },
+        "columns": {
+          "minProperties": 1,
+          "patternProperties": {
+            "^[A-Za-z][A-Za-z0-9]{0,62}$": {
+              "maxLength": 200,
+              "pattern": "^[^.\\s]+(\\.[^.\\s]+)*$",
+              "type": "string"
+            }
+          },
+          "title": "Columns",
+          "type": "object"
+        },
+        "currency": {
+          "maxLength": 200,
+          "pattern": "^[^.\\s]+(\\.[^.\\s]+)*$",
+          "title": "Currency",
+          "type": "string"
+        },
+        "expects": {
+          "items": {
+            "$ref": "#/$defs/Expected"
+          },
+          "title": "Expects",
+          "type": "array"
+        },
+        "log": {
+          "$ref": "#/$defs/Logged"
+        },
+        "reference": {
+          "maxLength": 200,
+          "pattern": "^[^.\\s]+(\\.[^.\\s]+)*$",
+          "title": "Reference",
+          "type": "string"
+        },
+        "signature": {
+          "$ref": "#/$defs/ReadSignature"
+        }
+      },
+      "required": [
+        "signature",
+        "expects",
+        "reference",
+        "amount",
+        "currency",
+        "columns",
+        "log"
+      ],
+      "title": "Reading",
+      "type": "object"
+    },
+    "Reference": {
+      "additionalProperties": false,
+      "description": "velpay's payment id, the order's reference at the agent; in a reply,\nthe reference of the callback.",
+      "properties": {
+        "kind": {
+          "const": "reference",
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "Reference",
+      "type": "object"
+    },
+    "ReplyEmpty": {
+      "additionalProperties": false,
+      "description": "200 with no body.",
+      "properties": {
+        "kind": {
+          "const": "empty",
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "ReplyEmpty",
+      "type": "object"
+    },
+    "ReplyJson": {
+      "additionalProperties": false,
+      "description": "200 and a JSON object of these fields.",
+      "properties": {
+        "fields": {
+          "additionalProperties": {
+            "discriminator": {
+              "mapping": {
+                "const": "#/$defs/Const",
+                "param": "#/$defs/Param",
+                "reference": "#/$defs/Reference",
+                "signature": "#/$defs/Signed",
+                "time": "#/$defs/Moment"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/Const"
+              },
+              {
+                "$ref": "#/$defs/Param"
+              },
+              {
+                "$ref": "#/$defs/Reference"
+              },
+              {
+                "$ref": "#/$defs/Moment"
+              },
+              {
+                "$ref": "#/$defs/Signed"
+              }
+            ]
+          },
+          "minProperties": 1,
+          "propertyNames": {
+            "maxLength": 100,
+            "minLength": 1
+          },
+          "title": "Fields",
+          "type": "object"
+        },
+        "kind": {
+          "const": "json",
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "fields"
+      ],
+      "title": "ReplyJson",
+      "type": "object"
+    },
+    "Row": {
+      "additionalProperties": false,
+      "description": "The columns of ``when`` exactly as written, any other of any value ->\n``then``; ``not_ours`` -- an event of no payment of velpay.",
+      "properties": {
+        "then": {
+          "anyOf": [
+            {
+              "enum": [
+                "approved",
+                "declined",
+                "cancelled",
+                "expired",
+                "pending",
+                "failed"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "not_ours",
+              "type": "string"
+            }
+          ],
+          "title": "Then"
+        },
+        "when": {
+          "minProperties": 1,
+          "patternProperties": {
+            "^[A-Za-z][A-Za-z0-9]{0,62}$": {
+              "type": "string"
+            }
+          },
+          "title": "When",
+          "type": "object"
+        }
+      },
+      "required": [
+        "when",
+        "then"
+      ],
+      "title": "Row",
+      "type": "object"
+    },
+    "Signature": {
+      "additionalProperties": false,
+      "description": "How the agent and velpay sign: the texts of the fields, in the order\neach place names them, joined by ``separator``.",
+      "properties": {
+        "hash": {
+          "const": "md5",
+          "title": "Hash",
+          "type": "string"
+        },
+        "key": {
+          "description": "the secret of the connection that is the key",
+          "pattern": "^[A-Za-z][A-Za-z0-9]{0,62}$",
+          "title": "Key",
+          "type": "string"
+        },
+        "kind": {
+          "const": "hmac",
+          "title": "Kind",
+          "type": "string"
+        },
+        "separator": {
+          "maxLength": 5,
+          "minLength": 1,
+          "title": "Separator",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "hash",
+        "separator",
+        "key"
+      ],
+      "title": "Signature",
+      "type": "object"
+    },
+    "Signed": {
+      "additionalProperties": false,
+      "description": "The signature of the fields ``of`` this same request, in that order.",
+      "properties": {
+        "kind": {
+          "const": "signature",
+          "title": "Kind",
+          "type": "string"
+        },
+        "of": {
+          "items": {
+            "maxLength": 100,
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Of",
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "of"
+      ],
+      "title": "Signed",
+      "type": "object"
+    },
+    "Status": {
+      "additionalProperties": false,
+      "description": "The question of an order: a POST, its answer read by ``read``.",
+      "properties": {
+        "fields": {
+          "additionalProperties": {
+            "discriminator": {
+              "mapping": {
+                "const": "#/$defs/Const",
+                "param": "#/$defs/Param",
+                "reference": "#/$defs/Reference",
+                "signature": "#/$defs/Signed",
+                "time": "#/$defs/Moment"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/Const"
+              },
+              {
+                "$ref": "#/$defs/Param"
+              },
+              {
+                "$ref": "#/$defs/Reference"
+              },
+              {
+                "$ref": "#/$defs/Moment"
+              },
+              {
+                "$ref": "#/$defs/Signed"
+              }
+            ]
+          },
+          "minProperties": 1,
+          "propertyNames": {
+            "maxLength": 100,
+            "minLength": 1
+          },
+          "title": "Fields",
+          "type": "object"
+        },
+        "kind": {
+          "enum": [
+            "form",
+            "json"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "not_found": {
+          "discriminator": {
+            "mapping": {
+              "field": "#/$defs/NotFoundByField",
+              "http": "#/$defs/NotFoundByHttp"
+            },
+            "propertyName": "kind"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/NotFoundByField"
+            },
+            {
+              "$ref": "#/$defs/NotFoundByHttp"
+            }
+          ],
+          "title": "Not Found"
+        },
+        "read": {
+          "description": "a name of readings",
+          "pattern": "^[A-Za-z][A-Za-z0-9]{0,62}$",
+          "title": "Read",
+          "type": "string"
+        },
+        "url": {
+          "maxLength": 500,
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "kind",
+        "fields",
+        "read",
+        "not_found"
+      ],
+      "title": "Status",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "``agents/<type>.yaml``: a type of an agent, its name the file's.",
+  "properties": {
+    "amount": {
+      "$ref": "#/$defs/Amount"
+    },
+    "callback": {
+      "$ref": "#/$defs/Callback"
+    },
+    "create": {
+      "$ref": "#/$defs/Create"
+    },
+    "dropped_fields": {
+      "description": "in no line of the log",
+      "items": {
+        "maxLength": 100,
+        "minLength": 1,
+        "type": "string"
+      },
+      "title": "Dropped Fields",
+      "type": "array"
+    },
+    "external_hosts": {
+      "description": "the hosts of the agent's pages",
+      "items": {
+        "maxLength": 253,
+        "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$",
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "External Hosts",
+      "type": "array"
+    },
+    "languages": {
+      "$ref": "#/$defs/Languages"
+    },
+    "methods": {
+      "minProperties": 1,
+      "patternProperties": {
+        "^[a-z0-9][a-z0-9_-]{0,62}$": {
+          "maxLength": 100,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "title": "Methods",
+      "type": "object"
+    },
+    "outcomes": {
+      "$ref": "#/$defs/Outcomes"
+    },
+    "params": {
+      "description": "the parameters of a connection, beside pages",
+      "patternProperties": {
+        "^[A-Za-z][A-Za-z0-9]{0,62}$": {
+          "enum": [
+            "text",
+            "domain"
+          ],
+          "type": "string"
+        }
+      },
+      "title": "Params",
+      "type": "object"
+    },
+    "person_fields": {
+      "description": "*** in the log's raw bodies",
+      "items": {
+        "maxLength": 100,
+        "minLength": 1,
+        "type": "string"
+      },
+      "title": "Person Fields",
+      "type": "array"
+    },
+    "readings": {
+      "minProperties": 1,
+      "patternProperties": {
+        "^[A-Za-z][A-Za-z0-9]{0,62}$": {
+          "$ref": "#/$defs/Reading"
+        }
+      },
+      "title": "Readings",
+      "type": "object"
+    },
+    "secrets": {
+      "items": {
+        "pattern": "^[A-Za-z][A-Za-z0-9]{0,62}$",
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Secrets",
+      "type": "array"
+    },
+    "signature": {
+      "$ref": "#/$defs/Signature"
+    },
+    "status": {
+      "$ref": "#/$defs/Status"
+    },
+    "timeouts": {
+      "additionalProperties": {
+        "exclusiveMinimum": 0,
+        "type": "number"
+      },
+      "description": "seconds of a call, lower than the core's",
+      "propertyNames": {
+        "enum": [
+          "create_payment",
+          "parse_callback",
+          "callback_reply",
+          "status",
+          "probe"
+        ]
+      },
+      "title": "Timeouts",
+      "type": "object"
+    },
+    "words": {
+      "description": "the agent's name and terms: in no channel's id",
+      "items": {
+        "pattern": "^\\S{1,100}$",
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Words",
+      "type": "array"
+    }
+  },
+  "required": [
+    "words",
+    "params",
+    "secrets",
+    "external_hosts",
+    "person_fields",
+    "dropped_fields",
+    "timeouts",
+    "methods",
+    "languages",
+    "amount",
+    "signature",
+    "create",
+    "readings",
+    "callback",
+    "status",
+    "outcomes"
+  ],
+  "title": "agents/<type>.yaml of velpay-config",
+  "type": "object"
+}

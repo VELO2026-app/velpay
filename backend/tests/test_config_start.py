@@ -1,13 +1,12 @@
 """The configuration at the start and before a deploy (DM-255): a package of
 a wrong form, a label it does not hold or a missing secret stops the start
 and ``/ready`` is never green; the command of ``accepts.velpay-config`` reads
-the package with nothing of the instance but its path; the registry finds the
-adapters by walking its package and names none."""
+the package with nothing of the instance but its path; the types of agents are
+the package's (DM-371)."""
 
 import json
 import logging
 import os
-import re
 import shlex
 import socket
 import subprocess
@@ -20,9 +19,9 @@ import pytest
 import yaml
 
 from app.agents.interface import AgentType
-from app.agents.registry import discover, find
-from app.configuration.loader import ConfigError
+from app.configuration.loader import ConfigError, read_set
 from app.main import create_app
+from tests.agent_data import agent_document, write_agent
 from tests.conftest import (
     BACKEND,
     CONFIG_SET,
@@ -288,143 +287,55 @@ def test_the_selftest_of_the_command_refuses_each_defect(base: Path | None) -> N
     assert done.stdout.count(" refused: ") >= 20
 
 
-# -- the registry ----------------------------------------------------------------
+# -- the types of agents ---------------------------------------------------------
 
 
-def test_this_build_has_one_adapter() -> None:
-    """Changed by DM-262: the build had no adapter; it has the first one
-    now, of the registry's form -- named as its package, its words read."""
-    found = discover()
-    assert len(found) == 1
-    ((name, known),) = found.items()
-    assert known.agent.name == name
-    assert known.words
-
-
-TEMPLATE = """
-from pydantic import BaseModel
-from app.agents.interface import AgentType
-
-class P(BaseModel):
-    pass
-
-AGENT_TYPE = AgentType(
-    name={name!r}, params=P, secrets=P, methods=frozenset({{"m"}}),
-    external_hosts={hosts}, factory=lambda connection, client: None,
-    person_fields={person}, dropped_fields={dropped},
-)
-"""
-
-
-HOSTS = 'frozenset({"pay.zz-agent.example"})'
-PERSON = 'frozenset({"zzmail"})'
-DROPPED = 'frozenset({"zztoken"})'
-ADAPTER = TEMPLATE.replace("{person}", PERSON.replace("{", "{{").replace("}", "}}"))
-ADAPTER = ADAPTER.replace("{dropped}", DROPPED.replace("{", "{{").replace("}", "}}"))
-"""An adapter of the form: its lists of fields declared (DM-321)."""
-
-
-def _package(root: Path, package: str, name: str, body: str, words: str | None) -> None:
-    folder = root / package / name
-    folder.mkdir(parents=True)
-    (root / package / "__init__.py").write_text("", encoding="utf-8")
-    (folder / "__init__.py").write_text(body, encoding="utf-8")
-    if words is not None:
-        (folder / "words.txt").write_text(words, encoding="utf-8")
-
-
-def test_the_registry_finds_an_adapter_by_walking_its_package(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Pair of ``test_this_build_has_no_adapter``: a package of the form is
-    found, with its words, by no name written in the registry."""
-    monkeypatch.syspath_prepend(str(tmp_path))
-    _package(
-        tmp_path,
-        "zzfound",
-        "zzone",
-        ADAPTER.format(hosts=HOSTS, name="zzone"),
-        "ZzOne  # the name\nzzterm\n",
-    )
-    (tmp_path / "zzfound" / "plain.py").write_text("", encoding="utf-8")
-    found = find([str(tmp_path / "zzfound")], "zzfound")
-    assert list(found) == ["zzone"]
-    assert isinstance(found["zzone"].agent, AgentType)
-    assert found["zzone"].words == frozenset({"zzone", "zzterm"})
+def test_this_build_has_no_agent_and_a_package_brings_its_own(tmp_path: Path) -> None:
+    """Changed by DM-371 (was: the build has one adapter): no type of an agent
+    is in velpay; one is the file of the package, named by it, its words
+    read."""
+    assert read_set(write_set(tmp_path / "none"), {}).agents == {}
+    found = read_set(write_agent(write_set(tmp_path / "one")), {}).agents
+    assert list(found) == ["zzpay"]
+    assert isinstance(found["zzpay"].agent, AgentType)
+    assert found["zzpay"].agent.name == "zzpay"
+    assert found["zzpay"].words == frozenset({"zzpay", "zzterm"})
 
 
 @pytest.mark.parametrize(
-    ("body", "words", "problem"),
+    ("field", "value", "problem"),
     [
-        ("", "w\n", "no AGENT_TYPE"),
-        (
-            ADAPTER.format(hosts=HOSTS, name="other"),
-            "w\n",
-            "AGENT_TYPE is named 'other'",
-        ),
-        (ADAPTER.format(hosts=HOSTS, name="{n}"), None, "no words.txt"),
-        (
-            ADAPTER.format(hosts=HOSTS, name="{n}"),
-            "# none\n\n",
-            "words.txt has no word",
-        ),
+        ("words", None, "words: Field required"),
+        ("words", [], "words: List should have at least 1 item"),
+        ("person_fields", None, "person_fields: Field required"),
+        ("dropped_fields", None, "dropped_fields: Field required"),
+        ("person_fields", [""], "person_fields.0: String should have at least 1"),
+        ("dropped_fields", [1], "dropped_fields.0: Input should be a valid string"),
+        ("person_fields", {"zzmail": 1}, "person_fields: Input should be a valid list"),
+        ("person_fields", ["zztoken"], "both in person_fields and in dropped_fields"),
     ],
 )
-def test_a_package_half_declared_stops_the_registry(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    body: str,
-    words: str | None,
-    problem: str,
+def test_the_words_and_the_lists_of_fields_are_declared(
+    tmp_path: Path, field: str, value: object, problem: str
 ) -> None:
-    package = "zzbad_" + re.sub(r"\W", "", problem).lower()
-    monkeypatch.syspath_prepend(str(tmp_path))
-    _package(tmp_path, package, "zztwo", body.replace("{n}", "zztwo"), words)
-    with pytest.raises(RuntimeError, match=problem):
-        find([str(tmp_path / package)], package)
+    """Changed by DM-371 (was: of an adapter's package): what the boundary
+    takes out of a raw body (DM-321) and the agent's words are the data's --
+    missing, or of another form, the package is refused."""
+    document = agent_document()
+    if value is None:
+        del document[field]
+    else:
+        document[field] = value
+    root = write_agent(write_set(tmp_path), document)
+    with pytest.raises(ConfigError) as refused:
+        read_set(root, {})
+    (found,) = refused.value.problems
+    assert problem in found
 
 
-@pytest.mark.parametrize(
-    ("person", "dropped", "problem"),
-    [
-        ('{"zzmail"}', DROPPED, "are not sets of names"),
-        (PERSON, '["zztoken"]', "are not sets of names"),
-        ('frozenset({""})', DROPPED, "are not sets of names"),
-        (PERSON, "frozenset({1})", "are not sets of names"),
-        (
-            'frozenset({"zzmail", "zztoken"})',
-            DROPPED,
-            "both in person_fields and in dropped_fields",
-        ),
-    ],
-)
-def test_the_lists_of_fields_are_sets_of_names_apart(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    person: str,
-    dropped: str,
-    problem: str,
-) -> None:
-    """DM-321: what the boundary takes out of a raw body is declared by the
-    adapter as two frozensets of non-empty names with no name in both -- a
-    list of another form stops the start, never a guess."""
-    package = "zzfields_" + re.sub(r"\W", "", person + dropped)
-    monkeypatch.syspath_prepend(str(tmp_path))
-    body = TEMPLATE.format(hosts=HOSTS, name="zzthree", person=person, dropped=dropped)
-    _package(tmp_path, package, "zzthree", body, "w\n")
-    with pytest.raises(RuntimeError, match=problem):
-        find([str(tmp_path / package)], package)
-
-
-def test_empty_lists_of_fields_are_of_the_form(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_empty_lists_of_fields_are_of_the_form(tmp_path: Path) -> None:
     """The pair: an agent with no field of a person says so, explicitly."""
-    monkeypatch.syspath_prepend(str(tmp_path))
-    body = TEMPLATE.format(
-        hosts=HOSTS, name="zzfour", person="frozenset()", dropped="frozenset()"
-    )
-    _package(tmp_path, "zzempty", "zzfour", body, "w\n")
-    found = find([str(tmp_path / "zzempty")], "zzempty")
-    assert found["zzfour"].agent.person_fields == frozenset()
-    assert found["zzfour"].agent.dropped_fields == frozenset()
+    document = {**agent_document(), "person_fields": [], "dropped_fields": []}
+    found = read_set(write_agent(write_set(tmp_path), document), {}).agents
+    assert found["zzpay"].agent.person_fields == frozenset()
+    assert found["zzpay"].agent.dropped_fields == frozenset()

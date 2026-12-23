@@ -74,7 +74,7 @@ from starlette.types import ASGIApp
 from app.admin_warnings import warnings_of
 from app.agents.boundary import TIMEOUTS, Connections
 from app.agents.interface import HttpClient, Stand
-from app.agents.registry import Known, discover, discover_stand
+from app.agents.registry import Known, discover_stand
 from app.body_limit import BodyLimit, CloseOutside
 from app.brand import NEUTRAL_BRAND, Brand
 from app.brand import read as read_brand
@@ -191,12 +191,12 @@ def create_app(
     stand: Stand | None = None,
 ) -> ASGIApp:
     """Build the app; settings and database URL default to the environment,
-    the adapters and the measurement to those of this build, the clock of a
-    request to UTC now."""
+    the measurement to the one of this build, the clock of a request to UTC
+    now. ``agents`` -- types of agents beside the package's own, none on a
+    server (``app.configuration.loader.read_set``)."""
     settings = settings or Settings()
-    known = discover() if agents is None else agents
     stand = stand or discover_stand()
-    active, measured = take_profile(settings, known, stand)
+    active, measured = take_profile(settings, agents or {}, stand)
     # The keys live in the adapters alone from here (DM-327): neither the
     # environment of the process nor the factory's settings keep the text.
     os.environ.pop(SECRETS_VARIABLE, None)
@@ -220,13 +220,13 @@ def create_app(
     )
     publisher = Publisher(
         engine,
-        lambda: body(active, connections.available(), known),
+        lambda: body(active, connections.available(), active.agents),
         lambda: clock(),
     )
     connections = Connections(
         active.connections,
         active.adapters,
-        known,
+        active.agents,
         client,
         finishing=active.finishing,
         package=active.package,
@@ -307,7 +307,7 @@ def create_app(
             engine=engine,
             key=settings.api_key.get_secret_value().encode("utf-8"),
             head=head,
-            profile=lambda: body(active, connections.available(), known),
+            profile=lambda: body(active, connections.available(), active.agents),
         ),
     )
     # Outermost of the app's own: every answer to a request from outside --

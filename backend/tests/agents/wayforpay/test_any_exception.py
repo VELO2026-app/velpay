@@ -33,6 +33,9 @@ from fastapi.testclient import TestClient
 
 from app.agents import boundary as boundary_module
 from app.agents.boundary import ConnectionFailedError, Connections
+from app.agents.bricks import adapter as module
+from app.agents.bricks.money import from_agent
+from app.agents.bricks.signature import sign
 from app.agents.interface import (
     CallbackRefused,
     Connection,
@@ -40,22 +43,23 @@ from app.agents.interface import (
     RawRequest,
     Verified,
 )
-from app.agents.registry import discover
-from app.agents.wayforpay import adapter as module
-from app.agents.wayforpay.config import Params, Secrets
 from app.configuration.loader import read_set, resolve
 from app.main import create_app
 from tests.agents.wayforpay.test_adapter import (
+    FILE,
     KEY,
     PAYMENT,
+    Params,
+    Secrets,
     _dumps,
+    agent_set,
     callback,
     found,
     params,
     raw,
 )
 from tests.conftest import TEST_ENV, make_settings, package_tariffs
-from tests.fakes import tariffs_of, write_set
+from tests.fakes import tariffs_of
 
 FAILURES = 3
 """The connection's ``health.failures``."""
@@ -77,7 +81,7 @@ RAISED = [ValueError("x"), LookupError("x"), ArithmeticError("x"), UnnamedError(
 
 
 def package(root: Path) -> Path:
-    return write_set(
+    return agent_set(
         root,
         {
             "c1": {
@@ -86,6 +90,7 @@ def package(root: Path) -> Path:
                 "params": params(),
                 "health": {"failures": FAILURES, "retry_s": 60},
                 "attempt": {"lifetime_s": 900, "per_minute": 60},
+                "reconcile": {"first_s": 60, "every_s": 30},
             }
         },
         {
@@ -115,9 +120,10 @@ class World:
     Check Status with ``self.answer``."""
 
     def __init__(self, root: Path) -> None:
-        known = discover()
+        config = read_set(package(root), {})
+        known = config.agents
         active = resolve(
-            read_set(package(root), known),
+            config,
             "p1",
             SECRETS,
             known,
@@ -205,7 +211,8 @@ def test_any_kind_raised_by_compare_digest_never_counts(
 def test_a_cancellation_passes(monkeypatch: pytest.MonkeyPatch) -> None:
     """``CancelledError`` is no ``Exception``: not taken for unconfirmed."""
     monkeypatch.setattr(module, "sign", _raising(asyncio.CancelledError()))  # type: ignore[arg-type]
-    adapter = module.WayForPay(
+    adapter = module.Agent(
+        FILE,
         Connection(
             id="c1",
             params=Params.model_validate(params()),
@@ -301,7 +308,7 @@ def blocked(caplog: pytest.LogCaptureFixture) -> list[object]:
 def test_an_unconfirmed_parse_that_blocked_is_logged_never_counted(
     slow: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    monkeypatch.setattr(module, "sign", _sleeping(module.sign))
+    monkeypatch.setattr(module, "sign", _sleeping(sign))
     with caplog.at_level(logging.WARNING, logger="app.agents.boundary"):
         for _ in range(TIMES):
             assert slow.parse(NOT_ASCII) == CallbackRefused(reason="unconfirmed")
@@ -317,7 +324,7 @@ def test_a_confirmed_parse_that_blocked_is_not_counted_either(
 ) -> None:
     """The signature held, the loop stood still: logged, refused, not counted.
     Changed by DM-314 (TZ 10.8): a parse not finished never counts."""
-    monkeypatch.setattr(module, "from_agent", _sleeping(module.from_agent))
+    monkeypatch.setattr(module, "from_agent", _sleeping(from_agent))
     with (
         caplog.at_level(logging.WARNING, logger="app.agents.boundary"),
         pytest.raises(ConnectionFailedError),
@@ -348,7 +355,7 @@ def app(
             "VELPAY_CONNECTION_SECRETS": json.dumps(SECRETS),
         }
     )
-    with TestClient(create_app(settings, migrated_db, discover())) as client:
+    with TestClient(create_app(settings, migrated_db)) as client:
         yield client
 
 

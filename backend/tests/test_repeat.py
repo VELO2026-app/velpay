@@ -30,7 +30,6 @@ from app.agents.interface import (
     Unknown,
     Verified,
 )
-from app.agents.registry import find
 from app.database import make_engine
 from app.ledger import keep_agent_order, write_agent_order
 from app.settle import settle
@@ -523,21 +522,3 @@ def test_a_repeat_that_hangs_is_cut(tmp_path: Path) -> None:
         asyncio.run(made.connections.repeat("c1", REQUEST))
     assert (failed.value.kind, failed.value.answered) == ("TimeoutError", False)
     asyncio.run(made.client.aclose())
-
-
-def test_the_registry_wants_a_word_of_the_repeat(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    root = tmp_path / "zzrepeat"
-    (root / "zzone").mkdir(parents=True)
-    (root / "__init__.py").write_text("", encoding="utf-8")
-    (root / "zzone" / "words.txt").write_text("zzone\n", encoding="utf-8")
-    (root / "zzone" / "__init__.py").write_text(
-        "from dataclasses import replace\n"
-        "from tests.fakes import FAKE\n"
-        "AGENT_TYPE = replace(FAKE, name='zzone', repeats_creation='yes')\n",
-        encoding="utf-8",
-    )
-    monkeypatch.syspath_prepend(str(tmp_path))
-    with pytest.raises(RuntimeError, match="repeats_creation is not a bool"):
-        find([str(root)], "zzrepeat")

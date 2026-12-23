@@ -244,6 +244,8 @@ def connection(
     retry_s: int = 60,
     lifetime_s: int = 900,
     per_minute: int = 60,
+    first_s: int = 60,
+    every_s: int = 30,
 ) -> dict[str, object]:
     return {
         "type": "fakeagent",
@@ -251,6 +253,7 @@ def connection(
         "params": {"account": account},
         "health": {"failures": failures, "retry_s": retry_s},
         "attempt": {"lifetime_s": lifetime_s, "per_minute": per_minute},
+        "reconcile": {"first_s": first_s, "every_s": every_s},
     }
 
 

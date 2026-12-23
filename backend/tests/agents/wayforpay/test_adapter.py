@@ -1,5 +1,5 @@
-"""The adapter of WayForPay (DM-262), on the forms of the agent's
-documentation, saved as files on 2026-12-09:
+"""WayForPay as data on the bricks (DM-371; the adapter of DM-262), on the forms
+of the agent's documentation, saved as files on 2026-12-09:
 
 * [P] "Accept payment (Purchase)", wiki.wayforpay.com/en/view/852102;
 * [C] "Codes of responses", wiki.wayforpay.com/en/view/852131;
@@ -13,6 +13,10 @@ No call goes to the agent: the core's client gets a ``httpx.MockTransport``.
 Every signature expected is a literal computed apart by
 ``openssl dgst -md5 -hmac`` of the string written beside it -- never by the
 adapter's own function.
+
+Changed by DM-371: the agent is made of its file
+(``package/agents/wayforpay.yaml``) by the registry, no longer a module of
+velpay; every value expected is the literal it was.
 """
 
 import asyncio
@@ -20,17 +24,25 @@ import hashlib
 import hmac
 import json
 import logging
+import shutil
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
 from decimal import Decimal
+from pathlib import Path
 from typing import Final
 from urllib.parse import parse_qs
 
 import httpx
 import pytest
+import yaml
 from pydantic import ValidationError
 
+from app.agents.bricks import adapter as module
+from app.agents.bricks.adapter import Agent
+from app.agents.bricks.form import AgentFile
+from app.agents.bricks.money import FormError, from_agent, to_agent
+from app.agents.bricks.signature import sign
 from app.agents.interface import (
     TRACE,
     CallbackRefused,
@@ -45,20 +57,8 @@ from app.agents.interface import (
     Unknown,
     Verified,
 )
-from app.agents.registry import discover
-from app.agents.wayforpay import AGENT_TYPE
-from app.agents.wayforpay import adapter as module
-from app.agents.wayforpay.adapter import (
-    CODES,
-    STATUSES,
-    FormError,
-    WayForPay,
-    from_agent,
-    language,
-    sign,
-    to_agent,
-)
-from app.agents.wayforpay.config import Params, Secrets
+from app.agents.registry import known_of
+from tests.fakes import write_set
 from tests.test_settle import apply
 from tests.test_settle import make as make_payment
 
@@ -78,6 +78,25 @@ PAGES: Final = {
     "google_pay": "external",
 }
 
+PACKAGE: Final = Path(__file__).parent / "package"
+"""The agent as the configuration package carries it."""
+FILE: Final = AgentFile.model_validate(
+    yaml.safe_load((PACKAGE / "agents/wayforpay.yaml").read_text(encoding="utf-8"))
+)
+KNOWN: Final = known_of("wayforpay", FILE)
+AGENT_TYPE: Final = KNOWN.agent
+Params: Final = AGENT_TYPE.params
+Secrets: Final = AGENT_TYPE.secrets
+
+
+def agent_set(
+    root: Path, connections: dict[str, object], profiles: dict[str, object]
+) -> Path:
+    """A package with the file of the agent and its samples in it."""
+    shutil.copytree(PACKAGE / "agents", root / "agents", dirs_exist_ok=True)
+    return write_set(root, connections, profiles)
+
+
 Handler = Callable[[httpx.Request], httpx.Response]
 
 
@@ -90,7 +109,7 @@ def params(**changed: object) -> dict[str, object]:
     }
 
 
-def make(handler: Handler | None = None) -> tuple[WayForPay, list[httpx.Request]]:
+def make(handler: Handler | None = None) -> tuple[Agent, list[httpx.Request]]:
     """The adapter of the test merchant and the requests it sent."""
     sent: list[httpx.Request] = []
 
@@ -106,7 +125,7 @@ def make(handler: Handler | None = None) -> tuple[WayForPay, list[httpx.Request]
         secrets=Secrets.model_validate({"merchantSecretKey": KEY}),
     )
     client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
-    return WayForPay(connection, client), sent
+    return Agent(FILE, connection, client), sent
 
 
 @pytest.fixture(autouse=True)
@@ -223,7 +242,10 @@ def test_the_base_line_of_the_example_of_purchase_and_its_hmac() -> None:
         "1000",
         "547.36",
     ]
-    assert sign("dhkq3vUi94{Z!5frxs(02ML", parts) == "4941ea0c7f5b4833c2bd06b1fefcdc0b"
+    assert (
+        sign("dhkq3vUi94{Z!5frxs(02ML", parts, ";", "md5")
+        == "4941ea0c7f5b4833c2bd06b1fefcdc0b"
+    )
 
 
 # -- money ---------------------------------------------------------------------
@@ -245,8 +267,8 @@ def test_the_base_line_of_the_example_of_purchase_and_its_hmac() -> None:
 def test_an_amount_both_ways_by_iso_4217(amount: int, currency: str, text: str) -> None:
     """The one turn of TZ 13.4, every currency of 0, 2 and 3 decimals; UAH is
     the currency of every profile."""
-    assert to_agent(amount, currency) == text
-    assert from_agent(Decimal(text), currency) == amount
+    assert to_agent(amount, currency, FILE.amount) == text
+    assert from_agent(Decimal(text), currency, FILE.amount) == amount
 
 
 @pytest.mark.parametrize(
@@ -257,7 +279,7 @@ def test_an_amount_not_of_its_currency_is_not_of_the_form(
     value: str, currency: str
 ) -> None:
     with pytest.raises(FormError):
-        from_agent(Decimal(value), currency)
+        from_agent(Decimal(value), currency, FILE.amount)
 
 
 # -- create_payment -----------------------------------------------------------------
@@ -323,8 +345,8 @@ def test_each_method_is_its_code_alone_and_its_page(
 
 def test_the_methods_are_velpay_s_and_each_has_a_code_of_the_page() -> None:
     assert AGENT_TYPE.methods == {"card", "apple_pay", "google_pay", "qr"}
-    assert set(CODES) == AGENT_TYPE.methods
-    assert set(CODES.values()) == {"card", "applePay", "googlePay", "qrCode"}
+    assert set(FILE.methods) == AGENT_TYPE.methods
+    assert set(FILE.methods.values()) == {"card", "applePay", "googlePay", "qrCode"}
 
 
 @pytest.mark.parametrize(
@@ -343,8 +365,11 @@ def test_the_methods_are_velpay_s_and_each_has_a_code_of_the_page() -> None:
     ],
 )
 def test_the_language_of_the_page_of_the_agent(tag: str, code: str) -> None:
-    """[P], language; a tag the page has not is its default, UA, said."""
-    assert language(tag) == code
+    """[P], language; a tag the page has not is its default, UA, said.
+    Changed by DM-371: read in the request sent, where the agent reads it."""
+    adapter, sent = make(offline())
+    run(adapter.create_payment(request(lang=tag)))
+    assert parse_qs(sent[0].content.decode())["language"] == [code]
 
 
 def test_no_field_of_the_client_and_no_return_address() -> None:
@@ -468,8 +493,19 @@ def test_each_status_of_the_page_is_its_outcome(status: str, result: str) -> Non
     assert verdict.result == result
 
 
+def statuses() -> dict[str, str]:
+    """The rows of the data by the status alone."""
+    return {
+        row.when["status"]: row.then
+        for row in FILE.outcomes.rows
+        if set(row.when) == {"status"}
+    }
+
+
 def test_the_table_is_exactly_the_statuses_of_the_page() -> None:
-    assert set(STATUSES) == {
+    """Changed by DM-371: the table is of the data; the set is the literal
+    it was."""
+    assert set(statuses()) == {
         "InProcessing",
         "inProcessing",
         "WAIT_FOR_KEEP",
@@ -482,7 +518,7 @@ def test_the_table_is_exactly_the_statuses_of_the_page() -> None:
         "Declined",
         "RefundInProcessing",
     }
-    assert [s for s, r in STATUSES.items() if r == "approved"] == ["Approved"]
+    assert [s for s, r in statuses().items() if r == "approved"] == ["Approved"]
 
 
 @pytest.mark.parametrize(
@@ -936,8 +972,9 @@ def test_the_secret_is_never_shown() -> None:
 
 
 def test_the_registry_finds_the_type() -> None:
-    known = discover()["wayforpay"]
-    assert known.agent is AGENT_TYPE
+    """Changed by DM-371: the type is of the package, named by its file."""
+    known = KNOWN
+    assert AGENT_TYPE.name == "wayforpay"
     assert AGENT_TYPE.external_hosts == {"secure.wayforpay.com"}
     assert {
         "wayforpay",

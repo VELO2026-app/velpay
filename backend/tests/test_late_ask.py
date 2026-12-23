@@ -246,12 +246,14 @@ def test_a_control_ask_is_not_due_before_its_term_and_margin(
 ) -> None:
     """Fork 4: due at the term (``NOW`` + 900 s, later than the end) plus the
     length of the term -- ``NOW`` + 1800 s. A microsecond before: not asked,
-    not in ``/health``; at it: asked."""
+    not in ``/health``; at the connection's next step: asked. Changed by
+    DM-371: that step is ``every_s`` later; asked at the very moment -- the
+    test below."""
     ident = declined(migrated_db)
     world.at = NOW + 2 * TERM - timedelta(microseconds=1)
     world.step()  # the strict fake: no status planned
     assert confirm(world) is None
-    world.at = NOW + 2 * TERM
+    world.at = NOW + 2 * TERM + timedelta(seconds=30)
     script("c1").expect("status", given=ident, returns=verified(ident, "declined"))
     world.step()
     assert asks(migrated_db) == [("control", "unpaid")]

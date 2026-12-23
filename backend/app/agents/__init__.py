@@ -1,6 +1,10 @@
-"""The agents' adapters: one package per agent right under this one.
+"""The agents: the bricks every one of them is made of, and the border the core
+calls them through.
 
-The core takes only ``app.agents.interface`` (what an adapter declares) and
-``app.agents.registry`` (the one module that finds them); no module of the
-core names an adapter (TZ 10.14, the fence of ``ci/check_adapter_imports.py``).
+An agent is data of the configuration package (DM-371). The core takes only
+``app.agents.interface`` (what a type of an agent is and does),
+``app.agents.registry`` (the one module that takes the bricks,
+``app.agents.bricks``) and ``app.agents.boundary``; no module of velpay names
+an agent (TZ 10.14, the fence of ``ci/check_adapter_imports.py``) but the
+measurement of a form (DM-368), in a package of its own.
 """

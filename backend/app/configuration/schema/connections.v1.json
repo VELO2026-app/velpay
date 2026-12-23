@@ -47,8 +47,11 @@
           "title": "Params",
           "type": "object"
         },
+        "reconcile": {
+          "$ref": "#/$defs/Reconcile"
+        },
         "type": {
-          "description": "the type of the agent: an adapter's name",
+          "description": "the type of the agent: a file agents/<type>.yaml",
           "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
           "title": "Type",
           "type": "string"
@@ -59,7 +62,8 @@
         "enabled",
         "params",
         "health",
-        "attempt"
+        "attempt",
+        "reconcile"
       ],
       "title": "Connection",
       "type": "object"
@@ -88,7 +92,31 @@
       "title": "Health",
       "type": "object"
     },
-    "JsonValue": {}
+    "JsonValue": {},
+    "Reconcile": {
+      "additionalProperties": false,
+      "description": "How often the agent is asked of the payments started on the connection\n(DM-371): a payment whose status has not changed for ``first_s`` is asked,\nthen once every ``every_s`` until its end; the asks of a payment at an\nunpaid end keep to ``every_s`` too. A property of the merchant account --\nwhat its agent lets it ask -- with no default. ``every_s`` is at least 30:\nno faster than velpay ever looked; ``first_s`` at least 20: past the\nlongest creation, twice its timeout.",
+      "properties": {
+        "every_s": {
+          "description": "seconds between questions",
+          "minimum": 30,
+          "title": "Every S",
+          "type": "integer"
+        },
+        "first_s": {
+          "description": "seconds before the first question",
+          "minimum": 20,
+          "title": "First S",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "first_s",
+        "every_s"
+      ],
+      "title": "Reconcile",
+      "type": "object"
+    }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,

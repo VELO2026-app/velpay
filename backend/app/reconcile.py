@@ -1,11 +1,22 @@
-"""The reconciliation and the terms (DM-260): one task of the app, a step
-every ``STEP_S``.
+"""The reconciliation and the terms (DM-260): one task of the app.
+
+Two clocks (DM-371). velpay's own work -- the terms of the invoices, the
+connections let go, the counts of ``/health`` -- is done every
+``OWN_STEP_S`` and calls no agent. The agent of a connection is asked by the
+connection's own clock, ``reconcile`` of the package: its step comes once
+``every_s`` has passed since the last one ended, and takes the payments whose
+status has not changed for ``first_s``; the asks due are asked in the same
+step. Each connection has its own cursors too: with one for all, the walk of
+the others would run past the payments of a connection whose step has not
+come. The clocks live in the memory of the task: after a restart every
+connection is asked at once.
 
 * Invoices ``open`` whose ``exp`` has passed -> ``expired`` with
   ``invoice.expired`` (the invoice held, its status and ``exp`` checked again
   under the lock).
 * Payments ``created`` or ``pending`` whose status has not changed for
-  ``AFTER_S``, of a connection available now -- at most ``BATCH`` a step --
+  its connection's ``first_s``, of a connection available now whose step has
+  come -- at most ``BATCH`` of each connection a step --
   are asked of the agent, one ``status()`` each, through the boundary; the
   answer goes to ``app.settle.settle``, as a callback would. A lost callback
   does not lose the outcome (TZ 5.9). The agent's ``Unknown`` expires the
@@ -55,9 +66,10 @@ every ``STEP_S``.
 * The asks of payments at an unpaid end (DM-319, migration 0006) -- a signed
   success not confirmed at once (``callback``), one more question after
   every unpaid end (``control``) -- open and due, of a connection available
-  now or finishing and not resting, at most ``BATCH`` a step in the order of
-  ``(due_at, id)`` with a cursor of their own (``_DUE_ASKS``), after the
-  payments of the walk and with the same connections down: each payment
+  now or finishing and not resting whose step has come, at most ``BATCH`` of
+  each connection a step in the order of ``(due_at, id)`` with a cursor of
+  their own (``_DUE_ASKS``), after the payments of the walk and with the same
+  connections down: each payment
   once, asked as the others and settled with the moment it was asked -- an
   answer understood ends its asks (``app.settle``), any other leaves them
   for the next round. The agent does not send a callback again (TZ 13.2):
@@ -65,13 +77,13 @@ every ``STEP_S``.
   and open, goes to ``/health`` (``confirm``, ``Connections.asks_due``) on
   every step, from the database -- a restart loses nothing.
 
-The walk is fair (DM-278): the connections available are a condition of the
-query, never a filter after its ``LIMIT`` -- payments of a connection that
-is down do not take the places of the others'; and a cursor on
-``(status_changed_at, id)``, kept by the task (one process, DM-258), moves
+The walk is fair (DM-278): the connection is a condition of the query, never
+a filter after its ``LIMIT`` -- payments of one connection do not take the
+places of another's; and a cursor on ``(status_changed_at, id)`` for each
+connection, kept by the task (one process, DM-258), moves
 on from the last payment asked, so a payment the agent keeps ``pending``
-does not hold the first places for ever. A step that finds fewer than
-``BATCH`` starts the next from the beginning.
+does not hold the first places for ever. A step that finds
+fewer than ``BATCH`` of a connection starts its next from the beginning.
 
 An answer of one order not of the agent's form (``OrderOdd``, DM-281) is
 not an error of the connection: the step collects them, asks the
@@ -173,9 +185,12 @@ from app.settle import settle
 
 logger = logging.getLogger(__name__)
 
-STEP_S: Final = 30.0
-AFTER_S: Final = 60
+OWN_STEP_S: Final = 30.0
+"""Seconds between the steps of velpay's own work: no agent is called by it."""
 BATCH: Final = 50
+"""The payments, and the asks, of one connection a step takes at most."""
+LEAST_S: Final = 1.0
+"""The least pause between two steps of the task."""
 
 _DUE_INVOICES = text(
     "SELECT id FROM invoices WHERE status = 'open' AND exp <= :now"
@@ -288,16 +303,19 @@ class Reconciler:
         self._connections = connections
         self._active = active
         self._clock = clock
-        self._cursor: tuple[datetime, uuid.UUID] = _START
+        self._asked: dict[str, datetime] = {}
+        """When the last step of a connection ended, by the clock of the
+        reconciliation (DM-371)."""
+        self._cursors: dict[str, tuple[datetime, uuid.UUID]] = {}
         self._odd_logged: dict[uuid.UUID, float] = {}
         self._overdue: dict[uuid.UUID, str] = {}
         """A payment whose last answer, past its term, was odd -> its
         connection (DM-314)."""
         self._stranded_logged: dict[str, float] = {}
         self._rest: dict[str, datetime] = {}
-        self._ask_cursor: tuple[datetime, int] = _ASK_START
         """A finishing connection whose agent failed -> until when it rests
         (DM-290)."""
+        self._ask_cursors: dict[str, tuple[datetime, int]] = {}
 
     async def expire_invoices(self) -> int:
         """Every due invoice, one transaction each; how many expired."""
@@ -329,34 +347,68 @@ class Reconciler:
             await append_fact(conn, "invoice.expired", row.key, {}, now)
         return 1
 
+    def _left_s(self, connection: str, now: datetime) -> float:
+        """Seconds until the step of a connection, 0 -- it has come: none
+        before, ``every_s`` past the end of the last, or the clock gone back
+        behind it (a step late asks nobody; one too many costs a question)."""
+        last = self._asked.get(connection)
+        if last is None or now < last:
+            return 0.0
+        every_s = self._active.connection(connection).reconcile.every_s
+        return max(0.0, every_s - (now - last).total_seconds())
+
+    def _asks_now(self) -> set[str]:
+        """The connections whose agent may be asked: available, or finishing
+        and not resting."""
+        finishing = self._connections.finishing() - self._rest.keys()
+        return {*self._connections.available(), *finishing}
+
     async def reconcile(self) -> int:
-        """The next ``BATCH`` due payments of the available and the finishing
-        connections after the cursor, each asked once; how many outcomes were
-        written."""
+        """A step of every connection whose moment has come: its next
+        ``BATCH`` due payments after its cursor, each asked once, then its
+        asks; how many outcomes were written."""
         now = self._clock()
         for ident in [i for i, until in self._rest.items() if until <= now]:
             del self._rest[ident]
-        finishing = self._connections.finishing() - self._rest.keys()
-        available = sorted(self._connections.available() | finishing)
-        after_at, after_id = self._cursor
+        come = sorted(i for i in self._asks_now() if self._left_s(i, now) == 0)
+        if not come:
+            return 0
+        try:
+            return await self._step_of(come, now)
+        finally:  # a step that failed waits for its next moment too
+            self._asked.update(dict.fromkeys(come, self._clock()))
+
+    async def _step_of(self, come: list[str], now: datetime) -> int:
+        """The payments and the asks of the connections ``come``. The cursors
+        move once every query has answered: a database failing between two
+        leaves no payment out of the walk."""
+        due: list[tuple[uuid.UUID, str]] = []
+        cursors: dict[str, tuple[datetime, uuid.UUID]] = {}
         async with self._engine.connect() as conn:
-            due = (
-                await conn.execute(
-                    _DUE_PAYMENTS,
-                    {
-                        "before": now - timedelta(seconds=AFTER_S),
-                        "available": available,
-                        "after_at": after_at,
-                        "after_id": after_id,
-                        "n": BATCH,
-                    },
+            for connection in come:
+                first_s = self._active.connection(connection).reconcile.first_s
+                after_at, after_id = self._cursors.get(connection, _START)
+                rows = (
+                    await conn.execute(
+                        _DUE_PAYMENTS,
+                        {
+                            "before": now - timedelta(seconds=first_s),
+                            "available": [connection],
+                            "after_at": after_at,
+                            "after_id": after_id,
+                            "n": BATCH,
+                        },
+                    )
+                ).all()
+                cursors[connection] = (
+                    (rows[-1][2], rows[-1][0]) if len(rows) == BATCH else _START
                 )
-            ).all()
-        self._cursor = (due[-1][2], due[-1][0]) if len(due) == BATCH else _START
+                due += [(payment_id, connection) for payment_id, _, _ in rows]
+        self._cursors.update(cursors)
         written = 0
         odd: dict[str, list[uuid.UUID]] = {}
         down: set[str] = set()
-        for payment_id, connection, _ in due:
+        for payment_id, connection in due:
             if connection in down:
                 continue  # asked again on the next round of the walk
             try:
@@ -373,7 +425,7 @@ class Reconciler:
                 odd.setdefault(connection, []).append(payment_id)
             else:
                 written += asked
-        written += await self._asks(now, available, down, odd)
+        written += await self._asks(now, come, down, odd)
         for connection, orders in sorted(odd.items()):
             if connection not in down:
                 await self._odd(connection, orders)
@@ -382,32 +434,39 @@ class Reconciler:
     async def _asks(
         self,
         now: datetime,
-        available: list[str],
+        come: list[str],
         down: set[str],
         odd: dict[str, list[uuid.UUID]],
     ) -> int:
-        """The next ``BATCH`` open asks due after their cursor (DM-319):
-        each payment asked once, the connections down in this step skipped
-        -- their asks wait for the next round; how many outcomes were
-        written."""
-        after_at, after_id = self._ask_cursor
+        """The next ``BATCH`` open asks due of each connection after its
+        cursor (DM-319): each payment asked once, the connections down in
+        this step skipped -- their asks wait for the next round; how many
+        outcomes were written."""
+        due: list[tuple[uuid.UUID, str]] = []
+        cursors: dict[str, tuple[datetime, int]] = {}
         async with self._engine.connect() as conn:
-            due = (
-                await conn.execute(
-                    _DUE_ASKS,
-                    {
-                        "now": now,
-                        "available": available,
-                        "after_at": after_at,
-                        "after_id": after_id,
-                        "n": BATCH,
-                    },
+            for connection in come:
+                after_at, after_id = self._ask_cursors.get(connection, _ASK_START)
+                rows = (
+                    await conn.execute(
+                        _DUE_ASKS,
+                        {
+                            "now": now,
+                            "available": [connection],
+                            "after_at": after_at,
+                            "after_id": after_id,
+                            "n": BATCH,
+                        },
+                    )
+                ).all()
+                cursors[connection] = (
+                    (rows[-1][2], rows[-1][3]) if len(rows) == BATCH else _ASK_START
                 )
-            ).all()
-        self._ask_cursor = (due[-1][2], due[-1][3]) if len(due) == BATCH else _ASK_START
+                due += [(payment_id, connection) for payment_id, _, _, _ in rows]
+        self._ask_cursors.update(cursors)
         written = 0
         asked: set[uuid.UUID] = set()
-        for payment_id, connection, _, _ in due:
+        for payment_id, connection in due:
             if connection in down or payment_id in asked:
                 continue
             asked.add(payment_id)
@@ -686,22 +745,39 @@ class Reconciler:
             self._active.let_go(ident)
         return gone
 
-    async def step(self) -> None:
+    async def step(self, own: bool = True) -> None:
         """One step: the finishing connections with nothing started let go,
-        the terms of invoices, the payments and the asks, the payments nobody
-        can finish, the odd ones past their term, then the asks due."""
+        the terms of invoices, the payments and the asks of the connections
+        whose moment has come, the payments nobody can finish, the odd ones
+        past their term, then the asks due; without ``own`` -- the
+        connections alone."""
         try:
-            await self.let_go()
-            await self.expire_invoices()
+            if own:
+                await self.let_go()
+                await self.expire_invoices()
             await self.reconcile()
-            await self.stranded()
-            await self.overdue()
-            await self.asks_due()
+            if own:
+                await self.stranded()
+                await self.overdue()
+                await self.asks_due()
         except Exception as error:  # logged; the next step tries again
             _failed(error)
 
+    def _wait_s(self, own_s: float) -> float:
+        """Seconds to the nearest moment: velpay's own work in ``own_s``, or
+        the step of a connection. At least ``LEAST_S``: a step that failed
+        before its connections were asked is not tried without a pause."""
+        now = self._clock()
+        moments = (self._left_s(ident, now) for ident in self._asks_now())
+        return max(LEAST_S, min([own_s, *moments]))
+
     async def run(self) -> None:
-        """For ever, a step every ``STEP_S``."""
+        """For ever: velpay's own work every ``OWN_STEP_S`` from the end of
+        the last, the step of each connection by its own clock."""
+        own_at = time.monotonic()
         while True:
-            await self.step()
-            await asyncio.sleep(STEP_S)
+            own = time.monotonic() >= own_at
+            await self.step(own)
+            if own:
+                own_at = time.monotonic() + OWN_STEP_S
+            await asyncio.sleep(self._wait_s(own_at - time.monotonic()))

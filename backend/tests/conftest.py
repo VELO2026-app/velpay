@@ -158,14 +158,16 @@ start logged."""
 
 # What the app reports of CONFIG_SET in /health.details.config: the profile's
 # label and the sha256 of the canonical JSON
-# {"connections":{},"label":"p1","profile":{"channels":[],"currency":"EUR"}},
+# {"agents":{},"connections":{},"label":"p1",
+#  "profile":{"channels":[],"currency":"EUR"}} -- one line, no space --
 # written out, not computed by the code under test. Changed by DM-257: the
 # set's currency is EUR -- XTS, the code ISO 4217 keeps for tests, has no minor
-# unit and is no money currency (app/iso4217.py).
+# unit and is no money currency (app/iso4217.py). Changed by DM-371: the types
+# of the agents of the profile are in it, none here.
 CONFIG_DETAILS = {
     "profile": "p1",
     "fingerprint": (
-        "sha256:fefddccda5d8fc688c8a194b387a2686899aee4840cdf2c658efa8b2d489b4fb"
+        "sha256:351d9a76d6de7849ee4c816a86b4bc0f08aebd7d1b4606ba8fae8aefed1ff3d6"
     ),
 }
 
