@@ -112,7 +112,8 @@ def test_a_verified_callback_is_settled_and_taken(
 def test_the_same_callback_again_is_taken_and_writes_nothing(
     client: TestClient, migrated_db: str
 ) -> None:
-    """Twin REPEAT: the agent sends it again for days (TZ 13.2)."""
+    """Twin REPEAT: the agent may send a callback more than once, on no
+    schedule; velpay counts on no repeat (TZ 13.2)."""
     ident = attempt(client)
     verdict = verified(ident)
     for _ in range(3):
@@ -256,8 +257,8 @@ def test_a_failure_of_the_database_is_not_taken(
 def test_a_broken_reply_is_not_taken_but_the_outcome_is_kept(
     client: TestClient, migrated_db: str
 ) -> None:
-    """The commit comes first: the agent sends again, and the repeat is
-    nothing."""
+    """The commit comes first: whether the agent sends it again or not (TZ
+    13.2), the outcome is there, and a repeat writes nothing."""
     ident = attempt(client)
     verdict = verified(ident)
     script("c1").expect("parse_callback", returns=verdict).expect(

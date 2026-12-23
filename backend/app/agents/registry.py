@@ -124,6 +124,8 @@ def find(paths: Iterable[str], package: str) -> dict[str, Known]:
             raise RuntimeError(
                 f"{package}.{name}: a field both in person_fields and in dropped_fields"
             )
+        if type(agent.repeats_creation) is not bool:
+            raise RuntimeError(f"{package}.{name}: repeats_creation is not a bool")
         found[name] = Known(agent, _words(module, f"{package}.{name}"))
     return found
 

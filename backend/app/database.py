@@ -54,7 +54,11 @@ POOL_RECYCLE_S = 1800
 
 def make_pool(url: str) -> AsyncEngine:
     """The engine of the app: a pool, each connection pinged before a use --
-    one the server dropped is replaced, not handed out."""
+    one the server dropped is replaced, not handed out. The text of its
+    errors holds no parameter of a statement (``hide_parameters``, DM-373):
+    a failed write of an action would put the address of the agent's page in
+    the log. What the server's own text of an error holds of the row is not
+    hidden by it: ``app.payments`` keeps that one from the log."""
     return create_async_engine(
         url,
         pool_size=POOL_SIZE,
@@ -62,6 +66,7 @@ def make_pool(url: str) -> AsyncEngine:
         pool_timeout=POOL_TIMEOUT_S,
         pool_recycle=POOL_RECYCLE_S,
         pool_pre_ping=True,
+        hide_parameters=True,
         connect_args={"timeout": CONNECT_TIMEOUT_S},
     )
 

@@ -22,6 +22,7 @@ import json
 import logging
 import uuid
 from collections.abc import Callable
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Final
 from urllib.parse import parse_qs
@@ -34,9 +35,11 @@ from app.agents.interface import (
     TRACE,
     CallbackRefused,
     Connection,
+    NotOurs,
     OrderOdd,
     PageAction,
     PaymentRequest,
+    RawReply,
     RawRequest,
     Trace,
     Unknown,
@@ -121,6 +124,7 @@ def request(**changed: object) -> PaymentRequest:
         "item_name": "Balance top-up",
         "callback_url": "https://pay.instance.test/v1/callback/c1",
         "lifetime_s": 900,
+        "created_at": datetime(2026, 12, 9, 10, 0, tzinfo=UTC),
         **changed,
     }
     return PaymentRequest(**fields)  # type: ignore[arg-type]
@@ -585,24 +589,49 @@ def test_a_callback_without_a_signed_field_is_not_taken(field: str) -> None:
     "changed",
     [
         {"merchantAccount": "another_merchant"},
-        {"orderReference": "DH783023"},
-        {"orderReference": "ABCDEF00-0000-4000-8000-000000000001"},
+        {"merchantAccount": "another_merchant", "orderReference": "DH783023"},
         {"currency": "XTS"},
     ],
-    ids=[
-        "another account",
-        "not velpay's reference",
-        "a reference in capitals",
-        "no money",
-    ],
+    ids=["another account", "another account's order", "no money"],
 )
 def test_a_signed_callback_not_of_this_connection_or_form_is_not_taken(
     changed: dict[str, object],
 ) -> None:
+    """Changed by DM-370: a reference not in velpay's form is no refusal any
+    more (``test_a_signed_callback_of_no_payment_of_velpay_is_taken``)."""
     adapter, _ = make()
     assert run(adapter.parse_callback(raw(callback(**changed)))) == CallbackRefused(
         reason="form"
     )
+
+
+@pytest.mark.parametrize(
+    "reference", ["DH783023", "ABCDEF00-0000-4000-8000-000000000001"]
+)
+def test_a_signed_callback_of_no_payment_of_velpay_is_taken(reference: str) -> None:
+    """DM-370: an order of another site of the merchant -- ``NotOurs``, and
+    the agent gets its ``accept`` of that reference, signed ([P]). The same
+    unsigned is ``unconfirmed``; the same as an answer of Check Status is an
+    answer of another order: ``OrderOdd``."""
+    adapter, _ = make()
+    body = callback(orderReference=reference)
+    verdict = run(adapter.parse_callback(raw(body)))
+    assert verdict == NotOurs(reference=reference)
+    reply = run(adapter.callback_reply(NotOurs(reference=reference)))
+    assert isinstance(reply, RawReply)
+    assert reply.status == 200
+    assert json.loads(reply.body) == {
+        "orderReference": reference,
+        "status": "accept",
+        "time": NOW,
+        "signature": signed_by_hand(reference, "accept", str(NOW)),
+    }
+    forged = {**body, "merchantSignature": "0" * 32}
+    assert run(adapter.parse_callback(raw(forged))) == CallbackRefused(
+        reason="unconfirmed"
+    )
+    asked, _ = make(lambda _: httpx.Response(200, content=raw(body).body))
+    assert run(asked.status(PAYMENT)) == OrderOdd(payment_id=PAYMENT)
 
 
 @pytest.mark.parametrize(

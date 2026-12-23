@@ -20,7 +20,8 @@ takes, in its own transaction, only what it needs, and always in this order:
                         is written; held to its end;
     3. the payment   -- SELECT ... FOR UPDATE; the agent's id of its order
                         (``agent_order``, DM-369) is written once under it,
-                        by the second transaction of an attempt alone;
+                        by the second transaction of an attempt, or by the
+                        reconciliation after a creation repeated (DM-370);
     4. the action    -- INSERT only (``payment_actions``, DM-281): the
                         second transaction of an attempt, the payment held;
     5. the asks      -- INSERT and the one UPDATE that ends a row
@@ -193,7 +194,11 @@ class Payment(Base):
     are identifiers of the configuration, which is not in the database; the
     amount charged, the fee and the currency are those of the attempt.
     ``agent_order`` -- the agent's own id of the order, if it has one: opaque,
-    written once with its answer to the creation (DM-369)."""
+    written once with its answer to the creation (DM-369), or by the
+    reconciliation when that answer was lost (DM-370). ``request`` -- the
+    fields of the request to the agent that come from the configuration and
+    the Brand (``app.ledger.Asked``), as they were at the attempt: a creation
+    repeated is the same request (DM-370); nothing of a person, no secret."""
 
     __tablename__ = "payments"
     __table_args__ = (
@@ -230,6 +235,7 @@ class Payment(Base):
     status_changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     agent_order: Mapped[str | None] = mapped_column(Text)
+    request: Mapped[dict[str, object] | None] = mapped_column(JSONB)
 
 
 class StatusLog(Base):

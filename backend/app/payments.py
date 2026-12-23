@@ -58,7 +58,10 @@ Two transactions and the agent's call between them, never under a lock:
    the moment read under these locks (DM-331: the wait for the pool and for
    the invoice is before it, the call right after the commit -- the window
    of ``attempt_open`` and the terms run from it, not from the request's
-   start) -- committed, so a callback that comes at once finds it;
+   start) -- and with it the fields of the request to the agent the row
+   does not hold (``request``, DM-370: a creation repeated later is the same
+   request, whatever the configuration by then) -- committed, so a callback
+   that comes at once finds it;
 2. ``create_payment`` through the boundary -- the item's name is the
    Brand's ``item_name`` in the invoice's language (TZ 13.12, DM-262), or
    the neutral one where the Brand has a gap (``Brand.item_name``, DM-292);
@@ -66,7 +69,8 @@ Two transactions and the agent's call between them, never under a lock:
    payment, held: the action is written whatever the status by then (a
    callback may have come first: the action is still what the page was
    told; DM-281), and with it the agent's own id of the order, if it gave
-   one (``agent_order``, DM-369: this transaction is its one writer). An id
+   one (``agent_order``, DM-369; the other writer is the reconciliation,
+   for an answer lost: DM-370). An id
    another payment of the connection has already is no order of this one: the
    page gets no form, an error (``payment.agent_order_taken``), and the
    attempt goes on as with a call failed; still ``created`` -- ``pending``,
@@ -74,6 +78,12 @@ Two transactions and the agent's call between them, never under a lock:
    ``invoice.attempt_failed agent_unavailable`` and a ``control`` ask
    (``app.settle.open_control``, DM-319) when the call failed; no longer
    ``created`` -- no transition.
+
+A failure of the database in the third step is its line
+(``payment.attempt_not_kept``: the connection, the payment, the kind of the
+error) and ``AttemptNotKeptError``, a 500 as before (DM-373): the text of the
+database's own error may hold the row it refused -- the address of the
+agent's page -- and never goes to the log.
 
 The page never moves a payment to an end of the agent's or an invoice to
 ``paid`` or ``expired``: only ``created``, ``pending`` and ``failed`` of its
@@ -95,8 +105,13 @@ connection left in the pool -- velpay answers itself ``503`` with no
 body: not taken. The agent does not send a callback again, on a ``503`` nor
 after ``accept`` (TZ 13.2, v0.16): a started payment is finished by the
 reconciliation (TZ 10.9). A verified callback of no payment of velpay is
-taken (``callback.unknown_payment``): a payment deleted after its term or an
-order of another site of the merchant.
+taken (``callback.unknown_payment``): a payment deleted after its term, or a
+row the database lost -- so an ``approved`` one is a warning, the only trace
+of its money; any other is for the record (DM-370). A callback the adapter
+confirms as of no payment of velpay (``NotOurs``, DM-370: another kind of
+event, an order of another site of the merchant) is taken with the adapter's
+reply, ``ignored``: its line alone, nothing written, no counter moved. Both
+come only after the signature holds: nobody outside makes them.
 
 An ``approved`` over an unpaid end of the payment (``settle`` answers
 ``confirm``, nothing written: DM-288) is a message of the past -- a refund
@@ -146,19 +161,21 @@ from app.agents.boundary import NOT_TAKEN, ConnectionFailedError
 from app.agents.interface import (
     CallbackRefused,
     NotAsked,
+    NotOurs,
     OrderOdd,
-    PaymentRequest,
     RawReply,
     RawRequest,
     Verified,
 )
 from app.invoices import RefusalError, accept, check
 from app.ledger import (
+    Asked,
     agent_order_of,
     append_fact,
     create_payment,
     open_ask,
     orders_of,
+    payment_request,
     transition,
     write_action,
     write_agent_order,
@@ -183,6 +200,10 @@ _OPEN_ATTEMPTS = text(
     " WHERE p.invoice_id = :id AND p.status IN ('created', 'pending')"
     " AND p.connection = ANY(:available) ORDER BY p.created_at, p.id"
 )
+
+
+class AttemptNotKeptError(Exception):
+    """The database failed after the agent's call; no word of its error."""
 
 
 class _Open(NamedTuple):
@@ -236,9 +257,9 @@ async def page_payment(request: Request) -> JSONResponse:
        never reached the person, no field of the client went to the agent,
        and the reconciliation ends the orphan by the agent's answer, or with
        its term when the agent has no such order (DM-282; an odd answer ends
-       nothing, DM-314). An agent asked by its own id alone (DM-369) is not
-       asked of the orphan -- the id was lost with the write -- and it stays
-       started, counted in ``odd`` (``app.reconcile``, ``NotAsked``).
+       nothing, DM-314). An agent that knows its orders by its own id alone
+       lost it with the write: the reconciliation has the creation repeated,
+       and then asks by the id (DM-370, ``app.reconcile``).
     2. Status: acknowledged by design.
     3. Task: none -- the path needs a failure of velpay's own database
        between the call and the write; nothing outside can make it (owner,
@@ -304,32 +325,33 @@ async def page_payment(request: Request) -> JSONResponse:
             # The window of ``attempt_open``, the term of an attempt with no
             # action and the term of its action are counted from it.
             called = state.clock()
+            fields = Asked(
+                method=quote.channel.method,
+                lang=outcome.invoice.lang,
+                item_name=state.brand.item_name(outcome.invoice.lang),
+                callback_url=f"{state.public_url}v1/callback/{through}",
+                lifetime_s=state.lifetime_s(through),
+            )
             payment_id = await create_payment(
                 conn,
                 invoice_id=invoice_id,
                 channel=quote.channel.id,
-                connection=quote.channel.connection,
+                connection=through,
                 charge=quote.charge,
                 fee=quote.fee,
                 currency=state.active.profile.currency,
                 at=called,
+                request=fields,
             )
     except RefusalError as refusal:
         return refused(refusal.code)
 
     ident = quote.channel.connection
-    payment_request = PaymentRequest(
-        payment_id=payment_id,
-        charge=quote.charge,
-        currency=state.active.profile.currency,
-        method=quote.channel.method,
-        lang=outcome.invoice.lang,
-        item_name=state.brand.item_name(outcome.invoice.lang),
-        callback_url=f"{state.public_url}v1/callback/{ident}",
-        lifetime_s=state.lifetime_s(ident),
+    wanted = payment_request(
+        payment_id, quote.charge, state.active.profile.currency, called, fields
     )
     try:
-        action = await state.connections.create_payment(ident, payment_request)
+        action = await state.connections.create_payment(ident, wanted)
     except ConnectionFailedError:
         action = None
     # The moment of the agent's answer, or of its failure -- the call may take
@@ -337,51 +359,72 @@ async def page_payment(request: Request) -> JSONResponse:
     # ``at`` before the call (DM-277).
     done = state.clock()
 
-    async with state.engine.begin() as conn:
-        key = (await conn.execute(_HOLD_INVOICE, {"id": invoice_id})).scalar_one()
-        status = (await conn.execute(_HOLD_PAYMENT, {"id": payment_id})).scalar_one()
-        order = None if action is None else action.agent_order
-        if order is not None and not await write_agent_order(conn, payment_id, order):
-            logger.error(
-                "the agent gave payment %s the order of another payment",
-                payment_id,
-                extra={
-                    "event": "payment.agent_order_taken",
-                    "ctx": {
-                        "connection": ident,
-                        "payment": str(payment_id),
-                        "agent_order": order,
+    try:
+        async with state.engine.begin() as conn:
+            key = (await conn.execute(_HOLD_INVOICE, {"id": invoice_id})).scalar_one()
+            status = (
+                await conn.execute(_HOLD_PAYMENT, {"id": payment_id})
+            ).scalar_one()
+            order = None if action is None else action.agent_order
+            if order is not None and not await write_agent_order(
+                conn, payment_id, order
+            ):
+                logger.error(
+                    "the agent gave payment %s the order of another payment",
+                    payment_id,
+                    extra={
+                        "event": "payment.agent_order_taken",
+                        "ctx": {
+                            "connection": ident,
+                            "payment": str(payment_id),
+                            "agent_order": order,
+                        },
                     },
-                },
-            )
-            action = None
-        if action is not None:
-            await write_action(
-                conn,
-                payment_id=payment_id,
-                invoice_id=invoice_id,
-                kind=action.kind,
-                url=action.url,
-                params=action.params,
-                expires_at=called + timedelta(seconds=payment_request.lifetime_s),
-                at=done,
-            )
-        if status == "created":
-            after = "pending" if action is not None else "failed"
-            await transition(
-                conn, "payment", payment_id, invoice_id, "created", after, done
-            )
-            if action is None:
-                await open_control(
-                    conn, payment_id, called, payment_request.lifetime_s, done
                 )
-                await append_fact(
+                action = None
+            if action is not None:
+                await write_action(
                     conn,
-                    "invoice.attempt_failed",
-                    key,
-                    {"code": "agent_unavailable"},
-                    done,
+                    payment_id=payment_id,
+                    invoice_id=invoice_id,
+                    kind=action.kind,
+                    url=action.url,
+                    params=action.params,
+                    expires_at=called + timedelta(seconds=wanted.lifetime_s),
+                    at=done,
                 )
+            if status == "created":
+                after = "pending" if action is not None else "failed"
+                await transition(
+                    conn, "payment", payment_id, invoice_id, "created", after, done
+                )
+                if action is None:
+                    await open_control(
+                        conn, payment_id, called, wanted.lifetime_s, done
+                    )
+                    await append_fact(
+                        conn,
+                        "invoice.attempt_failed",
+                        key,
+                        {"code": "agent_unavailable"},
+                        done,
+                    )
+    except DBAPIError as error:
+        kind = type(error).__name__
+        logger.error(
+            "payment %s: the database failed after the agent's call (%s)",
+            payment_id,
+            kind,
+            extra={
+                "event": "payment.attempt_not_kept",
+                "ctx": {
+                    "connection": ident,
+                    "payment": str(payment_id),
+                    "error_class": kind,
+                },
+            },
+        )
+        raise AttemptNotKeptError(kind) from None
     if action is None:
         return refused("agent_unavailable")
     return _action(str(payment_id), action.kind, action.params, action.url)
@@ -452,6 +495,9 @@ async def callback(connection: str, request: Request) -> Response:
     if isinstance(verdict, CallbackRefused):
         _log(connection, body, f"refused:{verdict.reason}")
         return _reply(NOT_TAKEN)
+    if isinstance(verdict, NotOurs):
+        _log(connection, body, "not_ours", "ignored")
+        return _reply(await state.connections.callback_reply(connection, verdict))
     try:
         async with state.engine.begin() as conn:
             outcome = await settle(
@@ -488,7 +534,8 @@ async def callback(connection: str, request: Request) -> Response:
     if outcome == "confirm":
         return await _confirm(state, connection, body, verdict)
     if outcome == "unknown_payment":
-        logger.warning(
+        logger.log(
+            logging.WARNING if verdict.result == "approved" else logging.INFO,
             "a callback of %s names no payment",
             connection,
             extra={

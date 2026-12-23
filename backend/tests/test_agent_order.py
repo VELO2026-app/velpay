@@ -8,6 +8,11 @@ to ``status``; a verdict that names another order is not of the payment.
 The agent is the strict fake (tests/fakes.py): a ``status`` with an id is
 planned as the pair ``(payment, id)``, one with none by the payment alone --
 "passed" and "not passed" are measured. The ids are invented.
+
+Changed by DM-370: ``NotAsked`` is an answer of an agent that knows its orders
+by its own id alone (``REPEATING_AGENTS``), and the reconciliation asks such
+a one for the id first -- here a payment that kept no request, so there is
+nothing to repeat; the repeat itself is tests/test_repeat.py.
 """
 
 import asyncio
@@ -36,12 +41,11 @@ from app.database import make_engine
 from app.ledger import agent_order_of, write_agent_order
 from app.settle import settle
 from tests.conftest import execute, query_scalar
-from tests.fakes import PATIENT_AGENTS, script
+from tests.fakes import PATIENT_AGENTS, REPEATING_AGENTS, script
 from tests.test_agent_log import PAYMENT, REQUEST, Log
 from tests.test_attempt_reuse import pay, query
 from tests.test_callback import REPLY, call
-from tests.test_invoice_page import token
-from tests.test_late_ask import ended_at, make_world
+from tests.test_invoice_page import NOW, token
 from tests.test_reconcile_fair import AT, World, payments, status_of
 from tests.test_refund_late import app_client, client, no_reconciliation
 
@@ -403,6 +407,14 @@ def world(tmp_path: Path, migrated_db: str) -> Iterator[World]:
     asyncio.run(made.engine.dispose())
 
 
+@pytest.fixture
+def repeating(tmp_path: Path, migrated_db: str) -> Iterator[World]:
+    made = World(tmp_path / "repeating", migrated_db, agents=REPEATING_AGENTS)
+    yield made
+    asyncio.run(made.client.aclose())
+    asyncio.run(made.engine.dispose())
+
+
 def test_the_reconciliation_asks_by_the_id_and_without_one(
     world: World, migrated_db: str
 ) -> None:
@@ -523,19 +535,18 @@ def odd_of(world: World) -> object:
 
 
 def test_an_agent_not_asked_closes_nothing_and_is_no_error(
-    world: World, migrated_db: str, caplog: pytest.LogCaptureFixture
+    repeating: World, migrated_db: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Within the term: left, a warning. Past it: left all the same, an error
     of the log, counted in ``odd``. No ``probe`` (the strict fake plans
     none), no counter moved: an error of the connection before stays one."""
+    world = repeating
     [ident] = payments(migrated_db, ("c1", 1))
     script("c1").expect("status", raises=RuntimeError("down"))
+    with pytest.raises(ConnectionFailedError):
+        asyncio.run(world.connections.status("c1", ident, ORDER))
     world.at = AT + timedelta(minutes=5)
-    world.step()
-
-    def step() -> None:
-        script("c1").expect("status", given=ident, returns=NotAsked(ident))
-        world.step()
+    step = world.step  # the strict fake: nobody is called
 
     step()
     ctx = {"connection": "c1", "payment": str(ident)}
@@ -553,34 +564,39 @@ def test_an_agent_not_asked_closes_nothing_and_is_no_error(
     details = world.connections.details()["c1"]
     assert isinstance(details, dict)
     assert (details["state"], details["failures"]) == ("healthy", 1)
-    script("c1").expect("status", given=ident, returns=verdict(ident, None))
+    keep(migrated_db, ident, ORDER)
+    script("c1").expect("status", given=(ident, ORDER), returns=verdict(ident))
     world.step()
     assert odd_of(world) is None
     assert status_of(migrated_db, ident) == "approved"
 
 
 def test_a_late_success_not_asked_is_taken_and_its_ask_stays(
-    client: TestClient,
     tmp_path: Path,
     migrated_db: str,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """The log says the agent was not asked, never that it knows no order."""
     caplog.set_level(logging.INFO)
-    ident = ended_at(client, migrated_db, "declined")
-    told = verdict(ident)
-    script("c1").expect("parse_callback", returns=told)
-    script("c1").expect("status", given=ident, returns=NotAsked(ident))
-    script("c1").expect("callback_reply", given=told, returns=REPLY)
-    assert call(client) == (200, b"accept")
+    for app in app_client(tmp_path / "set", migrated_db, REPEATING_AGENTS):
+        script("c1").expect("create_payment", raises=RuntimeError("lost"))
+        assert pay(app) == (422, {"code": "agent_unavailable"})
+        [(found,)] = query(migrated_db, "SELECT id FROM payments")
+        ident = uuid.UUID(str(found))
+        told = verdict(ident)
+        script("c1").expect("parse_callback", returns=told)
+        script("c1").expect("status", given=ident, returns=NotAsked(ident))
+        script("c1").expect("callback_reply", given=told, returns=REPLY)
+        assert call(app) == (200, b"accept")
     said = [ctx["verdict"] for _, ctx in lines(caplog, "callback.received")]
-    assert said == ["declined", "approved", "checked:not_asked"]
-    world = make_world(tmp_path / "late", migrated_db)
-    script("c1").expect("status", given=ident, returns=NotAsked(ident))
+    assert said == ["approved", "checked:not_asked"]
+    world = World(tmp_path / "late", migrated_db, agents=REPEATING_AGENTS)
+    world.at = NOW + timedelta(minutes=10)
+    script("c1").expect("repeat", raises=RuntimeError("lost"))
     world.step()
     asyncio.run(world.client.aclose())
     asyncio.run(world.engine.dispose())
-    assert status_of(migrated_db, ident) == "declined"
+    assert status_of(migrated_db, ident) == "failed"
     assert (
         query_scalar(
             migrated_db, "SELECT count(*) FROM payment_asks WHERE ended_at IS NULL"
@@ -594,7 +610,7 @@ def test_a_late_success_not_asked_is_taken_and_its_ask_stays(
 
 @pytest.fixture(params=[True, False], ids=["test server", "production"])
 def log(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[Log]:
-    made = Log(tmp_path / "log", raw=request.param)
+    made = Log(tmp_path / "log", raw=request.param, agents=REPEATING_AGENTS)
     yield made
     asyncio.run(made.client.aclose())
 
@@ -662,7 +678,7 @@ def test_the_id_is_in_the_line_of_each_call_that_has_one(
         "callback_reply", returns=RawReply(status=200, headers={}, body=b"")
     )
     script("c1").expect("status", returns=NotAsked(PAYMENT))
-    script("c1").expect("create_payment", returns=action(None))
+    script("c1").expect("status", returns=Unknown(PAYMENT))
 
     async def go() -> None:
         await c.create_payment("c1", REQUEST)
@@ -672,7 +688,7 @@ def test_the_id_is_in_the_line_of_each_call_that_has_one(
         await c.parse_callback("c1", RawRequest({}, b"{}"))
         await c.callback_reply("c1", told)
         await c.status("c1", PAYMENT)
-        await c.create_payment("c1", REQUEST)
+        await c.status("c1", PAYMENT)
 
     with caplog.at_level(logging.INFO):
         asyncio.run(go())
@@ -684,7 +700,7 @@ def test_the_id_is_in_the_line_of_each_call_that_has_one(
         ("parse_callback", "verified:approved", ORDER),
         ("callback_reply", "reply", ORDER),
         ("status", "not_asked", "-"),
-        ("create_payment", "page:external", "-"),
+        ("status", "unknown", "-"),
     ]
     assert [
         (ctx["counted"], ctx["reason"])

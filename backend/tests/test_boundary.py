@@ -7,6 +7,7 @@ import asyncio
 import logging
 import uuid
 from collections.abc import Coroutine, Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
@@ -55,6 +56,7 @@ REQUEST = PaymentRequest(
     item_name="Balance top-up",
     callback_url="https://velpay.example/v1/callback/c1",
     lifetime_s=900,
+    created_at=datetime(2026, 12, 8, 10, 0, tzinfo=UTC),
 )
 ACTION = PageAction(kind="external", url="https://pay.fake-agent.example/pay/1")
 APPROVED = Verified(
@@ -192,6 +194,7 @@ def test_the_core_s_timeouts_by_kind_of_call() -> None:
         "probe": 10.0,
         "parse_callback": 2.0,
         "callback_reply": 2.0,
+        "repeat": 10.0,
     }
 
 

@@ -80,6 +80,7 @@ COLUMNS = {
         "status_changed_at",
         "created_at",
         "agent_order",  # DM-369: the agent's own id of the order, opaque
+        "request",  # DM-370: what the agent was asked, to ask it again
     ],
     "payment_actions": [  # DM-281: what the page was told, insert only
         "payment_id",

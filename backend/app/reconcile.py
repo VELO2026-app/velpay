@@ -95,10 +95,26 @@ with an ask open is asked on, and its odd answer is logged at most once in
 ``ODD_LOG_S`` as any. Ended by a callback, out of the task, it is seen by
 the next step (``overdue``); nothing of a payment no longer started stays.
 
-A payment whose agent knows its orders by its own id alone, with none kept
-(``NotAsked``, DM-369: the answer to its creation never came), was not asked:
-nothing is known of the agent, so no ``probe``, and nothing is closed. It is
-left as an odd one is -- logged at most once in ``ODD_LOG_S``
+A payment whose agent knows its orders by its own id alone
+(``repeats_creation``), with none kept -- the answer to its creation never
+came, or the database failed before it was written -- is asked in two steps
+(DM-370): the creation is repeated with the same key and the same request
+(``app.ledger.request_of``, ``Connections.repeat``), and then
+
+* an id -- kept at the payment under its locks, and the agent asked by it at
+  once, as any;
+* ``Unknown`` -- the agent refused to create it, so it has no such order:
+  settled as any ``Unknown`` -- kept within the term, closed past it. It is
+  the agent's answer (TZ 10.9), and nobody could have paid: with no action
+  kept the page never got a form;
+* no answer, an error of the agent, an answer that says neither, an id
+  another payment has (``payment.agent_order_taken``, an error), a payment
+  with no request kept -- nothing is known of the order (``NotAsked``,
+  DM-369): no ``probe``, nothing is closed, the next round repeats. Only no
+  answer at all takes the connection down for the step: an error the agent
+  keeps under the key is not the agent down.
+
+Such a payment is left as an odd one is -- logged at most once in ``ODD_LOG_S``
 (``reconcile.not_asked``, past its term an error
 ``reconcile.not_asked_overdue``) and counted past its term in the same
 ``odd``. The id is read right before each question, never with the batch: a
@@ -144,9 +160,15 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.agents.boundary import ConnectionFailedError, Connections, Stranded
-from app.agents.interface import NotAsked, OrderOdd
+from app.agents.interface import NotAsked, OrderOdd, Unknown
 from app.configuration.loader import ActiveProfile
-from app.ledger import agent_order_of, append_fact, transition
+from app.ledger import (
+    agent_order_of,
+    append_fact,
+    keep_agent_order,
+    request_of,
+    transition,
+)
 from app.settle import settle
 
 logger = logging.getLogger(__name__)
@@ -460,11 +482,9 @@ class Reconciler:
             self._overdue[payment_id] = connection
         else:
             self._overdue.pop(payment_id, None)
-        now = time.monotonic()
-        last = self._odd_logged.get(payment_id)
-        if last is not None and now - last < ODD_LOG_S:
+        if not self._says(payment_id):
             return
-        self._odd_logged[payment_id] = now
+        self._odd_logged[payment_id] = time.monotonic()
         event, message, late = _LEFT[type(answer)]
         logger.log(
             logging.ERROR if overdue else logging.WARNING,
@@ -480,12 +500,25 @@ class Reconciler:
         """How many outcomes the answer wrote (0 or 1); ``None`` for an answer
         of the order not of the agent's form (``OrderOdd``): nothing written,
         the step tells it from a format changed; an agent not asked
-        (``NotAsked``) is settled here, no ``probe``. A failed call raises
+        (``NotAsked``) is settled here, no ``probe``; an id lost is asked for
+        first (``_repeated``). A failed call raises
         ``ConnectionFailedError``: the step takes the connection down."""
         asked_at = self._clock()
         async with self._engine.connect() as conn:
             order = await agent_order_of(conn, payment_id)
-        answer = await self._connections.status(connection, payment_id, order)
+        found = (
+            await self._repeated(payment_id, connection)
+            if order is None and self._connections.repeats(connection)
+            else order
+        )
+        if isinstance(found, NotAsked):
+            await self._left(found, connection)
+            return 0
+        answer = (
+            found
+            if isinstance(found, Unknown)
+            else await self._connections.status(connection, payment_id, found)
+        )
         if isinstance(answer, OrderOdd):
             return None
         if isinstance(answer, NotAsked):
@@ -523,6 +556,54 @@ class Reconciler:
                 },
             )
         return 1 if outcome == "applied" else 0
+
+    async def _repeated(
+        self, payment_id: uuid.UUID, connection: str
+    ) -> str | Unknown | NotAsked:
+        """The creation of a payment with no id of the agent's repeated
+        (DM-370, the module's docstring): the id, kept; ``Unknown``; or
+        ``NotAsked`` -- nothing learnt of the order. No answer at all raises
+        ``ConnectionFailedError``, the payment left first."""
+        nothing = NotAsked(payment_id=payment_id)
+        async with self._engine.connect() as conn:
+            request = await request_of(conn, payment_id)
+        if request is None:
+            return nothing
+        try:
+            answer = await self._connections.repeat(connection, request)
+        except ConnectionFailedError as failed:
+            if failed.answered:
+                return nothing
+            await self._left(nothing, connection)
+            raise
+        if isinstance(answer, Unknown):
+            return answer
+        if isinstance(answer, OrderOdd):
+            return nothing
+        async with self._engine.begin() as conn:
+            known = await keep_agent_order(conn, payment_id, answer.agent_order)
+        if known is None:
+            if self._says(payment_id):
+                logger.error(
+                    "the agent gave payment %s the order of another payment",
+                    payment_id,
+                    extra={
+                        "event": "payment.agent_order_taken",
+                        "ctx": {
+                            "connection": connection,
+                            "payment": str(payment_id),
+                            "agent_order": answer.agent_order,
+                        },
+                    },
+                )
+            return nothing
+        return known
+
+    def _says(self, payment_id: uuid.UUID) -> bool:
+        """Whether an order left may be logged now: at most once in
+        ``ODD_LOG_S``."""
+        last = self._odd_logged.get(payment_id)
+        return last is None or time.monotonic() - last >= ODD_LOG_S
 
     async def stranded(self) -> dict[str, Stranded]:
         """The payments started on connections with no adapter, by connection,

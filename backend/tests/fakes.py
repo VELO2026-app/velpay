@@ -19,6 +19,10 @@ Changed by DM-369: ``status`` takes the agent's id of the order. A call with
 none is expected as before, by the payment alone; one with an id is expected
 as the pair ``(payment, id)`` -- so a plan by the payment alone fails on an
 id nobody announced, and the other way round.
+
+Changed by DM-370: ``REPEATING_AGENTS`` -- the same fake as an agent that
+knows its orders by its own id alone and repeats a creation; its ``repeat``
+goes to the script as any call, its input the whole request.
 """
 
 import asyncio
@@ -42,6 +46,8 @@ from app.agents.interface import (
     Connection,
     HttpClient,
     NotAsked,
+    NotOurs,
+    Ordered,
     OrderOdd,
     PageAction,
     PaymentRequest,
@@ -141,10 +147,12 @@ class FakeAdapter:
     async def create_payment(self, request: PaymentRequest) -> PageAction:
         return await self.script.take("create_payment", request)  # type: ignore[return-value]
 
-    async def parse_callback(self, request: RawRequest) -> Verified | CallbackRefused:
+    async def parse_callback(
+        self, request: RawRequest
+    ) -> Verified | NotOurs | CallbackRefused:
         return await self.script.take("parse_callback", request)  # type: ignore[return-value]
 
-    async def callback_reply(self, verdict: Verified) -> RawReply:
+    async def callback_reply(self, verdict: Verified | NotOurs) -> RawReply:
         return await self.script.take("callback_reply", verdict)  # type: ignore[return-value]
 
     async def status(
@@ -155,6 +163,9 @@ class FakeAdapter:
 
     async def probe(self) -> None:
         return await self.script.take("probe", None)  # type: ignore[return-value]
+
+    async def repeat(self, request: PaymentRequest) -> Ordered | Unknown | OrderOdd:
+        return await self.script.take("repeat", request)  # type: ignore[return-value]
 
 
 class FakeParams(BaseModel):
@@ -184,16 +195,23 @@ FAKE = AgentType(
         "probe": 0.3,
         "parse_callback": 0.3,
         "callback_reply": 0.3,
+        "repeat": 0.3,
     },
 )
 AGENTS = {"fakeagent": Known(FAKE, frozenset({"fakeagent", "fakeword"}))}
 
 
-def agents_with(timeouts: Mapping[Call, float]) -> dict[str, Known]:
+def agents_with(
+    timeouts: Mapping[Call, float], repeats: bool = False
+) -> dict[str, Known]:
     """``AGENTS`` with the fake's timeouts of ``timeouts`` changed; every
-    other call keeps its 0.3 s."""
+    other call keeps its 0.3 s; ``repeats`` -- ``repeats_creation``."""
     known = AGENTS["fakeagent"]
-    agent = replace(known.agent, timeouts={**known.agent.timeouts, **timeouts})
+    agent = replace(
+        known.agent,
+        timeouts={**known.agent.timeouts, **timeouts},
+        repeats_creation=repeats,
+    )
     return {"fakeagent": replace(known, agent=agent)}
 
 
@@ -204,6 +222,17 @@ PATIENT_AGENTS = agents_with(
 (10 s, the most an agent's type may have): for a test whose fake does work
 of its own -- in the database -- inside those calls (DM-347). The order of
 the events is the test's; the timeout is a bound, never a wait."""
+
+REPEATING_AGENTS = agents_with(
+    {
+        "status": TIMEOUTS["status"],
+        "create_payment": TIMEOUTS["create_payment"],
+        "repeat": TIMEOUTS["repeat"],
+    },
+    repeats=True,
+)
+"""The fake that knows its orders by its own id alone (DM-370), patient as
+``PATIENT_AGENTS``."""
 
 MANIFEST = 'schema: 1\ncontract: "1.0"\n'
 

@@ -26,11 +26,16 @@ the same for every adapter, none has to remember it:
   outside moves it;
 * 429 counts on no call (``rate_limited``): the number of our calls is driven
   by whoever opens the forms;
+* ``repeat`` never counts (DM-370): the agent keeps under the key the answer
+  it gave to the first request, an error 5xx too -- an old answer, not the
+  agent now;
 * ``parse_callback`` and ``callback_reply`` never count -- a parse not
   finished, a reply not made, are not a call of the agent (``unfinished_parse``,
-  ``reply``); a callback signed and not of the agent's form neither
-  (``form``): the agent does not send it again on our 503 (TZ 13.2), the
-  reconciliation finishes the payment.
+  ``reply``) -- and their success takes nothing off the counter either
+  (DM-370): on the test server the signing key is public, and a counter
+  anyone may reset is a counter moved from outside; nor does a callback
+  signed and not of the agent's form (``form``): the agent does not send it
+  again on our 503 (TZ 13.2), the reconciliation finishes the payment.
 
 A refusal of an order on ``create_payment`` may be our own key typed wrong
 (the agent refuses every order alike): it marks the connection for one
@@ -51,11 +56,14 @@ is) and equal to no value of the action's ``params`` -- what opens the
 agent's form is no id. Out of form, the page gets no form: a payment that
 could not be asked of the agent is not begun; an error of the log
 (``agent_order``), never counted -- an adapter's defect, not the agent down.
+From an agent that knows its orders by its own id alone
+(``repeats_creation``, DM-370) an action with no id is out of form too.
 
 After ``health.failures`` errors in a row a connection is unhealthy: it leaves
 ``available()`` -- its channels are hidden, the limits recomputed by whoever
 reads that set (``app.pricing``). A success counts it back to zero and
-healthy. Every ``health.retry_s`` seconds an unhealthy connection is tried
+healthy -- one of ``create_payment``, ``status`` or ``probe``. Every
+``health.retry_s`` seconds an unhealthy connection is tried
 once by ``probe()`` (``probe_due``, run by the app's monitor): success --
 healthy; failure -- another ``retry_s``. Whenever ``available()`` changes,
 ``on_change`` is called once -- the one point the fact ``profile.changed``
@@ -97,7 +105,8 @@ The log sees each call and the counter (TZ 10.13, DM-313):
   -- ``unconfirmed`` and ``blocked_unconfirmed`` (DM-287), ``order_odd``
   (DM-281), ``finishing`` (DM-285), ``order_answer``, ``off_host``,
   ``rate_limited``, ``form``, ``unfinished_parse``, ``reply`` (DM-314),
-  ``agent_order``, ``not_asked`` (DM-369);
+  ``agent_order``, ``not_asked`` (DM-369), ``repeat``, ``not_ours``
+  (DM-370);
 * ``connection.state`` -- healthy -> unhealthy and back.
 
 On the test server (``raw``: the role ``test`` of the passport, as for the
@@ -111,7 +120,30 @@ whole, at any depth, and it is written back (``_redacted``; TZ 10.13,
 13.11, DM-321). A body that is not JSON to the strict reading -- not
 UTF-8, a key twice, too deep, empty -- or of a connection with no adapter,
 whose fields nobody declared, is never written: ``raw_bytes``, its length,
-alone. Anywhere else the lines hold the fields of ``ALLOWED`` alone, by the
+alone.
+
+What opens the agent's form of an order -- the address of its page, the
+values of an action's ``params`` -- is in no line, on any server (DM-373):
+whoever reads the log is not the payer. The boundary knows them only with an
+action in its hands; a body of a status, of a callback or of a creation
+that failed may carry them too. So the rule asks nothing of the adapter
+(``_scrubbed``), and takes out of every raw body and of the agent's words in
+the fields:
+
+* an address, whole or inside a text -> ``https://<its host>/***``;
+* a value of the action's ``params`` (a string of it, at any depth) -> ``***``
+  -- as a whole run, and from ``INSIDE_LEN`` characters inside one too;
+* a run of ``TOKEN_LEN`` characters or more with no space and with a digit
+  -> ``***``: a token whoever made it -- but velpay's payment id and the
+  agent's id of the order (``agent_order``), which open nothing.
+
+What the lines say instead: ``page_host`` of ``agent.call`` -- the host an
+action of ``create_payment`` leads to; that an address was given is its
+verdict (``page:external``, ``page:frame``). The cost is a long id of the
+agent's that opens nothing, hidden as well; the limit -- a token shorter, or
+with no digit, in a body other than that of its own creation.
+
+Anywhere else the lines hold the fields of ``ALLOWED`` alone, by the
 list, never "all but": no card, mail, phone, name or address of a person,
 and no body read (TZ 13.11). No secret is in any line: the boundary never
 sees a request it sends, and a secret is in none of the agent's answers.
@@ -147,7 +179,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass
-from typing import Final, Literal, TypeVar
+from typing import Final, Literal, TypeVar, cast
 from urllib.parse import urlsplit
 
 import httpx
@@ -161,11 +193,14 @@ from app.agents.interface import (
     CallbackRefused,
     HttpClient,
     NotAsked,
+    NotOurs,
+    Ordered,
     OrderOdd,
     PageAction,
     PaymentRequest,
     RawReply,
     RawRequest,
+    Repeats,
     Trace,
     Unknown,
     Verified,
@@ -185,6 +220,7 @@ TIMEOUTS: Final[Mapping[Call, float]] = {
     "probe": 10.0,
     "parse_callback": 2.0,
     "callback_reply": 2.0,
+    "repeat": 10.0,
 }
 
 ALLOWED: Final = frozenset(
@@ -197,6 +233,7 @@ ALLOWED: Final = frozenset(
         "agent_status",
         "reason_code",
         "verdict",
+        "page_host",
         "error_class",
         "amount",
         "currency",
@@ -217,9 +254,10 @@ ANSWERED: Final[frozenset[Call]] = frozenset({"create_payment", "status"})
 NEVER_COUNTED: Final[Mapping[Call, str]] = {
     "parse_callback": "unfinished_parse",
     "callback_reply": "reply",
+    "repeat": "repeat",
 }
-"""The calls that are no call of the agent, and the reason each never counts
-(TZ 10.8, DM-314)."""
+"""The calls that never count, and the reason of each: no call of the agent
+(TZ 10.8, DM-314), or one it may answer with an old answer (DM-370)."""
 
 TOO_MANY: Final = 429
 """The agent's answer to too many calls: counted on no call (DM-314)."""
@@ -237,6 +275,19 @@ LOUD: Final = frozenset({"off_host", "agent_order"})
 """The reasons not to count that are an error of the log all the same:
 somebody must look (DM-314, DM-369)."""
 
+TOKEN_LEN: Final = 20
+"""A run of this many characters with no space and with a digit is taken for
+a token (DM-373): above the agent's statuses and codes, below any secret that
+could not be guessed."""
+
+UNSCRUBBED: Final = frozenset(
+    {"connection", "call", "order", "agent_order", "page_host", "verdict"}
+    | {"error_class", "reason", "state", "currency", "raw"}
+)
+"""The fields of a line whose text is velpay's own word, one of the two ids
+that open nothing, or a body scrubbed already (DM-373); any other text of a
+line is the agent's."""
+
 T = TypeVar("T")
 State = Literal["healthy", "unhealthy", "disabled", "absent", "no_secret"]
 
@@ -249,6 +300,12 @@ class ConnectionFailedError(Exception):
         self.connection = connection
         self.call = call
         self.kind = kind
+        self.answered = False
+        """Whether the agent answered the call at all (its HTTP status came):
+        an answer, whatever it is, is not the agent down (DM-370)."""
+        self.action: PageAction | None = None
+        """The action thrown away, for the line alone: its values are taken
+        out of it (DM-373)."""
 
 
 class NotSupportedError(Exception):
@@ -274,6 +331,7 @@ class _Health:
     hosts: frozenset[str]
     person: frozenset[str]
     dropped: frozenset[str]
+    repeats: bool = False
     failures: int = 0
     unhealthy_since: float | None = None
     probe_wanted_since: float | None = None
@@ -326,12 +384,13 @@ def _holds(value: object, word: str) -> bool:
     return value == word
 
 
-def _order_in_form(action: PageAction) -> bool:
+def _order_in_form(action: PageAction, needed: bool) -> bool:
     """No id of the agent's, or one of its form that is no value of what
-    opens the agent's form (DM-369)."""
+    opens the agent's form (DM-369); ``needed`` -- the agent knows its orders
+    by that id alone (DM-370): none is not in form."""
     found = action.agent_order
     if found is None:
-        return True
+        return not needed
     return _order_id(found) and not _holds(action.params, found)
 
 
@@ -362,9 +421,17 @@ def _not_asked(verdict: object, payment_id: uuid.UUID) -> bool:
     return isinstance(verdict, NotAsked) and verdict.payment_id == payment_id
 
 
+def _repeated(answer: object, payment_id: uuid.UUID) -> bool:
+    if isinstance(answer, Ordered):
+        return answer.payment_id == payment_id and _order_id(answer.agent_order)
+    return _unknown(answer, payment_id) or _odd(answer, payment_id)
+
+
 def _parsed(verdict: object) -> bool:
     if isinstance(verdict, CallbackRefused):
         return verdict.reason in ("unconfirmed", "form")
+    if isinstance(verdict, NotOurs):
+        return isinstance(verdict.reference, str)
     return _verified(verdict)
 
 
@@ -439,6 +506,7 @@ class Connections:
                 hosts=agent.external_hosts,
                 person=agent.person_fields,
                 dropped=agent.dropped_fields,
+                repeats=agent.repeats_creation,
             )
 
     # -- the state ------------------------------------------------------------
@@ -546,6 +614,12 @@ class Connections:
         """The timeouts of an offered connection's calls, in seconds."""
         return dict(self._health[ident].timeouts)
 
+    def repeats(self, ident: str) -> bool:
+        """Whether the agent of a connection with an adapter knows its orders
+        by its own id alone and repeats a creation (DM-370)."""
+        health = self._adapter(ident)
+        return health is not None and health.repeats
+
     def _adapter(self, ident: str) -> _Health | None:
         """The entry of a connection with an adapter, offered or finishing."""
         health = self._health.get(ident)
@@ -645,7 +719,14 @@ class Connections:
 
     def _line(self, level: int, event: str, ctx: dict[str, JsonValue]) -> None:
         """One line of the boundary; on a server other than the test one its
-        fields are taken by ``ALLOWED`` (TZ 10.13)."""
+        fields are taken by ``ALLOWED`` (TZ 10.13); on any, a text of the
+        agent's is scrubbed (DM-373)."""
+        ctx = {
+            key: _words(value, frozenset(), frozenset())
+            if isinstance(value, str) and key not in UNSCRUBBED
+            else value
+            for key, value in ctx.items()
+        }
         if not self._raw:
             ctx = {key: value for key, value in ctx.items() if key in ALLOWED}
         words = " ".join(
@@ -670,18 +751,27 @@ class Connections:
         is the payment of its ``Verified`` (DM-321); the agent's id of the
         order -- the one given to the call, or that of its result -- only
         where there is one (DM-369); the raw body on the test server by
-        ``_written``."""
+        ``_written``, with nothing of ``result`` that opens the agent's form
+        (DM-373)."""
         if order is None and isinstance(result, Verified):
             order = result.payment_id
         if agent_order is None and isinstance(result, (PageAction, Verified)):
+            agent_order = None if error else result.agent_order
+        if isinstance(result, Ordered):
             agent_order = result.agent_order
+        secret = _values(result) if isinstance(result, PageAction) else frozenset()
+        kept = frozenset(
+            word
+            for word in (None if order is None else str(order), agent_order)
+            if word is not None
+        )
         ctx: dict[str, JsonValue] = {
             "connection": ident,
             "call": call,
             "order": None if order is None else str(order),
             "http_status": trace.http_status,
-            "agent_status": trace.agent_status,
-            "reason_code": trace.reason_code,
+            "agent_status": _said(trace.agent_status, secret, kept),
+            "reason_code": _said(trace.reason_code, secret, kept),
             "verdict": verdict,
             "error_class": error,
         }
@@ -690,8 +780,14 @@ class Connections:
             ctx["currency"] = result.currency
         if agent_order is not None:
             ctx["agent_order"] = agent_order
+        if isinstance(result, PageAction):
+            host = _host(result.url)
+            health = self._adapter(ident)
+            if host is not None:
+                known = health is not None and host in health.hosts
+                ctx["page_host"] = host if known else _word(host, secret, kept)
         if self._raw:
-            ctx.update(_written(trace.raw, self._adapter(ident)))
+            ctx.update(_written(trace.raw, self._adapter(ident), secret, kept))
         self._line(
             logging.INFO if error is None else logging.WARNING, "agent.call", ctx
         )
@@ -720,8 +816,16 @@ class Connections:
             try:
                 result, blocked = await self._guarded(ident, call, make, in_form, trace)
             except ConnectionFailedError as failed:
+                failed.answered = trace.http_status is not None
                 self._outcome(
-                    ident, call, order, agent_order, trace, "error", failed.kind
+                    ident,
+                    call,
+                    order,
+                    agent_order,
+                    trace,
+                    "error",
+                    failed.kind,
+                    failed.action,
                 )
                 raise
             kind = "blocked" if blocked else None
@@ -770,10 +874,12 @@ class Connections:
         if not in_form(result):
             reason = _not_counted_reason(call, trace, True)
             self._failed(ident, call, "form", "connection.error", reason)
-            raise ConnectionFailedError(ident, call, "form")
-        if isinstance(result, PageAction) and not _order_in_form(result):
+            raise _thrown_away(ident, call, "form", result)
+        if isinstance(result, PageAction) and not _order_in_form(
+            result, health.repeats
+        ):
             self._failed(ident, call, "agent_order", "connection.error", "agent_order")
-            raise ConnectionFailedError(ident, call, "agent_order")
+            raise _thrown_away(ident, call, "agent_order", result)
         return result, False
 
     async def create_payment(self, ident: str, request: PaymentRequest) -> PageAction:
@@ -805,7 +911,9 @@ class Connections:
         error (DM-281): one order is not the connection. The caller asks
         ``odd_is_the_order`` once for all the odd answers of its step.
         ``NotAsked`` -- the adapter needs an id the payment has not -- is
-        neither too: nobody was called (DM-369)."""
+        neither too: nobody was called (DM-369); only an agent that declares
+        ``repeats_creation`` may need one (DM-370)."""
+        repeats = self.repeats(ident)
         verdict = await self._call(
             ident,
             "status",
@@ -814,7 +922,7 @@ class Connections:
                 _verified(v, payment_id)
                 or _unknown(v, payment_id)
                 or _odd(v, payment_id)
-                or _not_asked(v, payment_id)
+                or (repeats and _not_asked(v, payment_id))
             ),
             order=payment_id,
             agent_order=agent_order,
@@ -826,6 +934,24 @@ class Connections:
         else:
             self._succeeded(ident, "status")
         return verdict
+
+    async def repeat(
+        self, ident: str, request: PaymentRequest
+    ) -> Ordered | Unknown | OrderOdd:
+        """The creation of ``request`` asked of the agent again (DM-370), for
+        the id of the order alone, of an offered connection or a finishing
+        one: a payment started is finished on either. Never counted, in
+        neither direction."""
+        answer = await self._call(
+            ident,
+            "repeat",
+            lambda a: cast(Repeats, a).repeat(request),
+            lambda found: _repeated(found, request.payment_id),
+            order=request.payment_id,
+        )
+        if isinstance(answer, OrderOdd):
+            self._not_counted(ident, "repeat", "order_odd", "order_odd")
+        return answer
 
     async def odd_is_the_order(self, ident: str) -> bool:
         """After odd answers of a connection's orders: one ``probe`` (DM-281).
@@ -843,7 +969,7 @@ class Connections:
 
     async def parse_callback(
         self, ident: str, request: RawRequest
-    ) -> Verified | CallbackRefused:
+    ) -> Verified | NotOurs | CallbackRefused:
         """A request not confirmed (``unconfirmed``: no signature that
         holds, whatever the body) is not the connection's error -- anyone may
         send it, and it must not take a merchant down. Nor, since DM-314, is
@@ -851,7 +977,8 @@ class Connections:
         server the signing key is public, and the agent does not send it
         again on our 503 -- the reconciliation finishes the payment. A parse
         that blocked the loop is logged (``connection.blocked``); unconfirmed,
-        it is answered as such (DM-287)."""
+        it is answered as such (DM-287). Whatever comes of it, the counter
+        does not move, a success takes nothing off it (DM-370)."""
         verdict = await self._call(
             ident,
             "parse_callback",
@@ -862,25 +989,24 @@ class Connections:
         if isinstance(verdict, CallbackRefused):
             reason = "form" if verdict.reason == "form" else "unconfirmed"
             self._not_counted(ident, "parse_callback", f"refused:{reason}", reason)
-            return verdict
-        self._succeeded(ident, "parse_callback")
+        elif isinstance(verdict, NotOurs):
+            self._not_counted(ident, "parse_callback", "not_ours", "not_ours")
         return verdict
 
-    async def callback_reply(self, ident: str, verdict: Verified) -> RawReply:
+    async def callback_reply(self, ident: str, verdict: Verified | NotOurs) -> RawReply:
         """The adapter's reply, or ``NOT_TAKEN`` when it cannot make one."""
+        ours = verdict if isinstance(verdict, Verified) else None
         try:
-            reply = await self._call(
+            return await self._call(
                 ident,
                 "callback_reply",
                 lambda a: a.callback_reply(verdict),
                 _reply,
-                order=verdict.payment_id,
-                agent_order=verdict.agent_order,
+                order=None if ours is None else ours.payment_id,
+                agent_order=None if ours is None else ours.agent_order,
             )
         except ConnectionFailedError:
             return NOT_TAKEN
-        self._succeeded(ident, "callback_reply")
-        return reply
 
     async def refund(self, ident: str, payment_id: uuid.UUID) -> None:
         raise NotSupportedError("refund is a socket: not supported")
@@ -941,6 +1067,17 @@ def _not_counted_reason(call: Call, trace: Trace, out_of_form: bool) -> str | No
     return None
 
 
+def _thrown_away(
+    ident: str, call: Call, kind: str, result: object
+) -> ConnectionFailedError:
+    """The failure of a call whose result is not in form, an action kept with
+    it for its line (DM-373)."""
+    failed = ConnectionFailedError(ident, call, kind)
+    if isinstance(result, PageAction):
+        failed.action = result
+    return failed
+
+
 def _none(result: object) -> bool:
     return result is None
 
@@ -955,6 +1092,10 @@ def _verdict(result: object) -> str:
         return "order_odd"
     if isinstance(result, NotAsked):
         return "not_asked"
+    if isinstance(result, Ordered):
+        return "ordered"
+    if isinstance(result, NotOurs):
+        return "not_ours"
     if isinstance(result, CallbackRefused):
         return f"refused:{result.reason}"
     if isinstance(result, PageAction):
@@ -976,9 +1117,15 @@ async def _seen(response: httpx.Response) -> None:
         trace.raw = response.content
 
 
-def _written(body: bytes | None, health: _Health | None) -> dict[str, JsonValue]:
+def _written(
+    body: bytes | None,
+    health: _Health | None,
+    secret: frozenset[str],
+    kept: frozenset[str],
+) -> dict[str, JsonValue]:
     """What a line of the test server holds of a raw body (DM-321): ``raw``
-    -- the body with the fields of a person taken out (``_redacted``), or
+    -- the body with the fields of a person taken out (``_redacted``) and
+    what opens the agent's form too (``_scrubbed``, DM-373), or
     ``null`` when no body came; ``raw_bytes`` alone -- its length -- for a
     body the strict reading does not take, or of a connection with no
     adapter: nobody declared its fields, so nothing of it is written."""
@@ -987,18 +1134,116 @@ def _written(body: bytes | None, health: _Health | None) -> dict[str, JsonValue]
     if health is None:
         return {"raw_bytes": len(body)}
     try:
-        return {"raw": _redacted(body, health.person, health.dropped)}
+        return {"raw": _redacted(body, health.person, health.dropped, secret, kept)}
     except (ValueError, RecursionError):  # not JSON, a key twice, too deep
         return {"raw_bytes": len(body)}
 
 
-def _redacted(body: bytes, person: frozenset[str], dropped: frozenset[str]) -> str:
+_ADDRESS: Final = re.compile(
+    r"""(?<![A-Za-z0-9+.-])[A-Za-z0-9+.-]*://(?P<rest>[^\s"'<>]*)"""
+)
+"""An address of any scheme, up to a space or a quote. It starts where a run
+of the characters of a scheme starts, never inside one: a body anyone may send
+is read in the time of its length."""
+
+INSIDE_LEN: Final = 8
+"""A value of an action's ``params`` this long is looked for inside a longer
+run too; a shorter one, only as a whole run -- ``1`` or ``uk`` is in half the
+words of a body."""
+
+
+def _host(url: object) -> str | None:
+    """The host of an address, or ``None``: never its user, port or path."""
+    if not isinstance(url, str):
+        return None
+    try:
+        return urlsplit(url).hostname
+    except ValueError:  # a broken bracket of IPv6
+        return None
+
+
+def _strings(value: object) -> frozenset[str]:
+    """Every string that is a value in ``value``, at any depth, but the
+    empty one."""
+    if isinstance(value, Mapping):
+        return frozenset().union(*map(_strings, value.values()))
+    if isinstance(value, (list, tuple)):
+        return frozenset().union(*map(_strings, value))
+    return frozenset({value}) if isinstance(value, str) and value else frozenset()
+
+
+def _values(action: PageAction) -> frozenset[str]:
+    """What opens the agent's form of an order: the values of ``params``; the
+    address is known by its form (``_ADDRESS``)."""
+    return _strings(action.params)
+
+
+def _word(run: str, secret: frozenset[str], kept: frozenset[str]) -> str:
+    """One run of characters with no space and no address in it (DM-373)."""
+    if run in kept:
+        return run
+    token = len(run) >= TOKEN_LEN and any(char.isdigit() for char in run)
+    return "***" if token or run in secret else run
+
+
+def _run(run: str, secret: frozenset[str], kept: frozenset[str]) -> str:
+    """One run with no space: each address in it by its host alone, the rest
+    by ``_word``."""
+    found, at = "", 0
+    for address in _ADDRESS.finditer(run):
+        found += _word(run[at : address.start()], secret, kept)
+        found += f"https://{_host('//' + address['rest']) or '***'}/***"
+        at = address.end()
+    return found + _word(run[at:], secret, kept)
+
+
+def _words(text: str, secret: frozenset[str], kept: frozenset[str]) -> str:
+    """A text with nothing in it that opens the agent's form (DM-373)."""
+    if text in secret:
+        return "***"
+    for value in secret:
+        if len(value) >= INSIDE_LEN and not any(value in word for word in kept):
+            text = text.replace(value, "***")
+    return "".join(
+        part if part.isspace() else _run(part, secret, kept)
+        for part in re.split(r"(\s+)", text)
+    )
+
+
+def _said(text: str | None, secret: frozenset[str], kept: frozenset[str]) -> str | None:
+    return None if text is None else _words(text, secret, kept)
+
+
+def _scrubbed(value: object, secret: frozenset[str], kept: frozenset[str]) -> object:
+    """A document of JSON with every text of it, the names of the fields
+    too, by ``_words`` (DM-373); a number stays as it came -- its text is the
+    stand's evidence (TZ 13.3) -- unless it is a value of the action."""
+    if isinstance(value, dict):
+        return {
+            _words(str(key), secret, kept): _scrubbed(item, secret, kept)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_scrubbed(item, secret, kept) for item in value]
+    if isinstance(value, Number):  # a ``str`` too: before any other text
+        return "***" if str(value) in secret else value
+    return _words(value, secret, kept) if isinstance(value, str) else value
+
+
+def _redacted(
+    body: bytes,
+    person: frozenset[str],
+    dropped: frozenset[str],
+    secret: frozenset[str],
+    kept: frozenset[str],
+) -> str:
     """The body read as JSON, every value of a field of ``person`` ``***``,
-    every field of ``dropped`` gone, at any depth, and written back: compact,
+    every field of ``dropped`` gone, at any depth, the rest by ``_scrubbed``,
+    and written back: compact,
     the keys in their order, every number as the text it came in;
     ``ValueError`` if the body is not JSON to the strict reading."""
     document = strict_loads(body, numbers=True)
-    return _dump(_cleaned(document, person, dropped))
+    return _dump(_scrubbed(_cleaned(document, person, dropped), secret, kept))
 
 
 def _cleaned(value: object, person: frozenset[str], dropped: frozenset[str]) -> object:

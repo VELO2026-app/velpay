@@ -95,6 +95,7 @@ def request_of(payment: str, charge: int, method: str = "m-card") -> PaymentRequ
         item_name="Balance top-up",
         callback_url="https://pay.instance.test/v1/callback/c1",
         lifetime_s=900,
+        created_at=NOW,
     )
 
 

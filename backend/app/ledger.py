@@ -20,12 +20,13 @@ import json
 import uuid
 from collections.abc import Mapping
 from datetime import datetime, timedelta
-from typing import Final
+from typing import Final, TypedDict
 
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from app.agents.interface import PaymentRequest
 from app.models import Entity, allowed
 
 
@@ -117,9 +118,41 @@ async def create_invoice(
 
 _INSERT_PAYMENT = text(
     "INSERT INTO payments (id, invoice_id, channel, connection, charge, fee,"
-    " currency, status, status_changed_at, created_at) VALUES (:id, :invoice_id,"
-    " :channel, :connection, :charge, :fee, :currency, 'created', :at, :at)"
+    " currency, status, status_changed_at, created_at, request) VALUES (:id,"
+    " :invoice_id, :channel, :connection, :charge, :fee, :currency, 'created',"
+    " :at, :at, CAST(:request AS jsonb))"
 )
+
+
+class Asked(TypedDict):
+    """``payments.request`` (DM-370): the fields of a request to the agent
+    that the row does not hold -- of the configuration, the passport and the
+    Brand, any of which may change before the creation is repeated. Nothing
+    of a person, no secret."""
+
+    method: str
+    lang: str
+    item_name: str
+    callback_url: str
+    lifetime_s: int
+
+
+def payment_request(
+    payment_id: uuid.UUID,
+    charge: int,
+    currency: str,
+    created_at: datetime,
+    fields: Asked,
+) -> PaymentRequest:
+    """The request to the agent of a payment: the same from ``Asked`` at
+    the attempt and from the row that kept it (DM-370)."""
+    return PaymentRequest(
+        payment_id=payment_id,
+        charge=charge,
+        currency=currency,
+        created_at=created_at,
+        **fields,
+    )
 
 
 async def create_payment(
@@ -132,10 +165,11 @@ async def create_payment(
     fee: int,
     currency: str,
     at: datetime,
+    request: Asked | None = None,
 ) -> uuid.UUID:
     """An attempt to pay the invoice the caller holds locked, ``created``,
     with its journal row (``None -> created``); its id -- the order's
-    reference at the agent (DM-260)."""
+    reference at the agent (DM-260); ``request`` -- ``Asked`` (DM-370)."""
     ident = uuid.uuid4()
     await conn.execute(
         _INSERT_PAYMENT,
@@ -148,6 +182,7 @@ async def create_payment(
             "fee": fee,
             "currency": currency,
             "at": at,
+            "request": None if request is None else json.dumps(request),
         },
     )
     await conn.execute(
@@ -196,6 +231,45 @@ async def agent_order_of(conn: AsyncConnection, payment_id: uuid.UUID) -> str | 
     found = await conn.execute(_AGENT_ORDER_OF, {"id": payment_id})
     order: str | None = found.scalar_one_or_none()
     return order
+
+
+_REQUEST_OF = text(
+    "SELECT charge, currency, created_at, request FROM payments WHERE id = :id"
+)
+_HOLD_INVOICE_OF = text(
+    "SELECT 1 FROM invoices WHERE id = (SELECT invoice_id FROM payments"
+    " WHERE id = :id) FOR UPDATE"
+)
+_HOLD_AGENT_ORDER = text("SELECT agent_order FROM payments WHERE id = :id FOR UPDATE")
+
+
+async def request_of(
+    conn: AsyncConnection, payment_id: uuid.UUID
+) -> PaymentRequest | None:
+    """The request the payment was created with at the agent, field by field
+    as it was (DM-370); ``None`` for a payment that kept none."""
+    row = (await conn.execute(_REQUEST_OF, {"id": payment_id})).one()
+    if row.request is None:
+        return None
+    return payment_request(
+        payment_id, row.charge, row.currency, row.created_at, row.request
+    )
+
+
+async def keep_agent_order(
+    conn: AsyncConnection, payment_id: uuid.UUID, agent_order: str
+) -> str | None:
+    """The agent's id a creation repeated gave (DM-370), kept at the payment:
+    the invoice, then the payment, held. The id the payment has now -- one
+    written meanwhile by the page stays as it is -- or ``None``: another
+    payment of the connection has this one."""
+    await conn.execute(_HOLD_INVOICE_OF, {"id": payment_id})
+    found = await conn.execute(_HOLD_AGENT_ORDER, {"id": payment_id})
+    known: str | None = found.scalar_one()
+    if known is not None:
+        return known
+    taken = not await write_agent_order(conn, payment_id, agent_order)
+    return None if taken else agent_order
 
 
 _INSERT_ACTION = text(

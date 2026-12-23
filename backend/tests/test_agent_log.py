@@ -23,7 +23,8 @@ import asyncio
 import json
 import logging
 import uuid
-from collections.abc import Callable, Coroutine, Iterator
+from collections.abc import Callable, Coroutine, Iterator, Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
@@ -44,6 +45,7 @@ from app.agents.interface import (
     Verified,
     note,
 )
+from app.agents.registry import Known
 from app.configuration.loader import read_set, resolve
 from primer_report import JsonFormatter
 from tests.conftest import MARKER, TEST_ENV, client_for
@@ -78,22 +80,26 @@ REQUEST = PaymentRequest(
     item_name="Top-up",
     callback_url="https://pay.instance.test/v1/callback/c1",
     lifetime_s=900,
+    created_at=datetime(2026, 12, 8, 10, 0, tzinfo=UTC),
 )
 CALLBACK = RawRequest(headers={}, body=b'{"from": "the agent", "card": "4111****1111"}')
 
 
 class Log:
     """``Connections`` of ``c1`` (failures 3) and the finishing ``c2``, over
-    a client whose transport answers ``ANSWER``; ``raw`` -- the test server."""
+    a client whose transport answers ``ANSWER``; ``raw`` -- the test server;
+    ``agents`` -- the registry (DM-370)."""
 
-    def __init__(self, root: Path, raw: bool) -> None:
+    def __init__(
+        self, root: Path, raw: bool, agents: Mapping[str, Known] = AGENTS
+    ) -> None:
         write_set(
             root,
             {"c1": connection(failures=3), "c2": connection(enabled=False)},
             {"p1": profile(channel(), QR_ON_C2)},
         )
         active = resolve(
-            read_set(root, AGENTS), "p1", SECRETS, AGENTS, tariffs=tariffs_of(root)
+            read_set(root, agents), "p1", SECRETS, agents, tariffs=tariffs_of(root)
         )
         self.client = httpx.AsyncClient(
             transport=httpx.MockTransport(lambda _: httpx.Response(200, content=ANSWER))
@@ -101,7 +107,7 @@ class Log:
         self.connections = Connections(
             active.connections,
             active.adapters,
-            AGENTS,
+            agents,
             self.client,
             finishing=active.finishing,
             raw=raw,
@@ -182,7 +188,8 @@ def test_each_call_writes_one_line_with_its_status_and_code(
     in the order made, the agent's status and code where it gave them.
     Changed by DM-321: a callback ``Verified`` names its order -- its
     payment, known once the signature holds; the unconfirmed one still
-    none."""
+    none. Changed by DM-373: the line of an action names the host its page is
+    on, never the address."""
     c = production.connections
     plan = script("c1")
     plan.expect(
@@ -215,7 +222,11 @@ def test_each_call_writes_one_line_with_its_status_and_code(
         run(c.callback_reply("c1", APPROVED))
     assert lines(caplog, "agent.call") == [
         line(
-            call="create_payment", order=ORDER, http_status=200, verdict="page:external"
+            call="create_payment",
+            order=ORDER,
+            http_status=200,
+            verdict="page:external",
+            page_host="pay.fake-agent.example",
         ),
         line(
             call="status",
@@ -689,7 +700,8 @@ def test_production_logs_the_allowed_fields_alone(
     c = log.connections
     # Changed by DM-314: an error after the agent's answer below 5xx counts
     # no more -- the error that counts here has no answer, the agent's words
-    # come with the odd one.
+    # come with the odd one. Changed by DM-370: a callback parsed takes
+    # nothing off the counter -- no line of a reset.
     script("c1").expect("status", raises=RuntimeError("x"))
     script("c1").expect(
         "status", returns=OrderOdd(payment_id=PAYMENT), runs=log.asks("S", "1")
@@ -705,7 +717,7 @@ def test_production_logs_the_allowed_fields_alone(
         for r in caplog.records
         if getattr(r, "event", "") in ("agent.call", "connection.health")
     ]
-    assert len(ours) == 6
+    assert len(ours) == 5
     extra = set().union(*(set(each) for each in ours)) - ALLOWED
     assert extra == ({"raw"} if log.connections._raw else set())
 

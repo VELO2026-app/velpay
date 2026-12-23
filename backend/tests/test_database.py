@@ -30,7 +30,12 @@ anew over the rows.
 Changed by DM-369: the head is 0008, ``payments.agent_order`` with its unique
 index and the wall of ``payments``; ``downgrade -1`` goes back to 0007 and
 drops only them -- every row stays, the wall of 0002 is back -- and
-``upgrade`` makes them anew, the column empty."""
+``upgrade`` makes them anew, the column empty.
+
+Changed by DM-370: the head is 0009, the column ``payments.request``;
+``downgrade -1`` goes back to 0008 and drops it alone -- every row, the
+agent's id of an order and both walls stay -- and ``upgrade`` makes it anew,
+empty."""
 
 import subprocess
 import sys
@@ -44,8 +49,8 @@ from tests.conftest import BACKEND, alembic_config, execute, query_scalar
 
 # The head as the machine and /health see it, written out (par0 9: a literal,
 # not the function the code uses).
-HEAD = "0008"
-BASE = "0007"
+HEAD = "0009"
+BASE = "0008"
 
 TABLES = (
     "SELECT string_agg(tablename, ',' ORDER BY tablename) FROM pg_tables"
@@ -69,13 +74,10 @@ INDEXES_AT_HEAD = (
     "ix_payment_asks_payment_id,ix_payments_connection,ix_payments_status_changed_at,"
     "uq_payments_agent_order"
 )
-INDEXES_AT_BASE = (
-    "ix_invoices_exp,ix_payment_asks_due_at,ix_payment_asks_invoice_id,"
-    "ix_payment_asks_payment_id,ix_payments_connection,ix_payments_status_changed_at"
-)
+INDEXES_AT_BASE = INDEXES_AT_HEAD
 COLUMN = (
     "SELECT count(*) FROM information_schema.columns"
-    " WHERE table_name = 'payments' AND column_name = 'agent_order'"
+    " WHERE table_name = 'payments' AND column_name = 'request'"
 )
 WALL = (
     "SELECT string_agg(c.relname || ':' || p.proname, ',' ORDER BY c.relname)"
@@ -83,11 +85,12 @@ WALL = (
     " JOIN pg_class c ON c.oid = t.tgrelid WHERE t.tgname LIKE '%_money_unchanged'"
 )
 WALL_AT_HEAD = "invoices:velpay_money_unchanged,payments:velpay_payment_unchanged"
-WALL_AT_BASE = "invoices:velpay_money_unchanged,payments:velpay_money_unchanged"
+WALL_AT_BASE = WALL_AT_HEAD
 WALL_FUNCTION = (
     "SELECT count(*) FROM pg_proc WHERE proname = 'velpay_payment_unchanged'"
 )
 ORDER = "SELECT coalesce(max(agent_order), 'none') FROM payments"
+REQUEST = "SELECT coalesce(max(request::text), 'none') FROM payments"
 FUNCTION = "SELECT count(*) FROM pg_proc WHERE proname = 'velpay_ask_ends'"
 
 # A row in every table, each by the rules of the schema: the invoice and the
@@ -131,6 +134,18 @@ COUNTS = (
 PUBLISHED = "SELECT count(*) || ',' || count(body_hash) FROM published"
 
 
+ROWS_AT_HEAD = tuple(
+    each.replace(
+        "'2026-12-08T10:01:00Z', '2026-12-08T10:01:00Z')",
+        "'2026-12-08T10:01:00Z', '2026-12-08T10:01:00Z', NULL, '{\"method\": \"m\"}')",
+    )
+    if each.startswith("INSERT INTO payments ")
+    else each
+    for each in ROWS
+)
+"""``ROWS``, the payment with its ``request`` (0009)."""
+
+
 def test_migrations_have_one_head() -> None:
     heads = ScriptDirectory.from_config(Config(str(ALEMBIC_INI))).get_heads()
     assert heads == [HEAD]
@@ -169,7 +184,7 @@ def test_the_cycle_up_down_up_on_a_clean_database(clean_db: str) -> None:
     assert query_scalar(clean_db, INDEXES) == INDEXES_AT_BASE
     assert query_scalar(clean_db, COLUMN) == 0
     assert query_scalar(clean_db, WALL) == WALL_AT_BASE
-    assert query_scalar(clean_db, WALL_FUNCTION) == 0
+    assert query_scalar(clean_db, WALL_FUNCTION) == 1
     assert query_scalar(clean_db, FUNCTION) == 1
 
     command.upgrade(alembic_config(), "head")
@@ -197,7 +212,8 @@ def test_the_cycle_up_down_up_on_a_database_with_data(clean_db: str) -> None:
     the column of 0008 alone -- the payment stays without the agent's id --
     and ``upgrade`` over a payment made before it leaves the column empty."""
     command.upgrade(alembic_config(), "head")
-    execute(clean_db, *ROWS, ASK, "UPDATE payments SET agent_order = 'o-1'")
+    execute(clean_db, *ROWS_AT_HEAD, ASK, "UPDATE payments SET agent_order = 'o-1'")
+    assert query_scalar(clean_db, REQUEST) == '{"method": "m"}'
     assert query_scalar(clean_db, ORDER) == "o-1"
     assert query_scalar(clean_db, COUNTS) == "1,1,2,1,1"
     assert query_scalar(clean_db, PUBLISHED) == "1,1"
@@ -210,7 +226,7 @@ def test_the_cycle_up_down_up_on_a_database_with_data(clean_db: str) -> None:
     assert query_scalar(clean_db, INDEXES) == INDEXES_AT_BASE
     assert query_scalar(clean_db, COLUMN) == 0
     assert query_scalar(clean_db, WALL) == WALL_AT_BASE
-    assert query_scalar(clean_db, WALL_FUNCTION) == 0
+    assert query_scalar(clean_db, WALL_FUNCTION) == 1
     assert query_scalar(clean_db, FUNCTION) == 1
     assert query_scalar(clean_db, COUNTS) == "1,1,2,1,1"
     assert query_scalar(clean_db, PUBLISHED) == "1,1"
@@ -227,7 +243,8 @@ def test_the_cycle_up_down_up_on_a_database_with_data(clean_db: str) -> None:
     assert query_scalar(clean_db, PUBLISHED) == "1,1"
     assert query_scalar(clean_db, ACTIONS) == 1
     assert query_scalar(clean_db, ASKS) == 1
-    assert query_scalar(clean_db, ORDER) == "none"
+    assert query_scalar(clean_db, ORDER) == "o-1"
+    assert query_scalar(clean_db, REQUEST) == "none"
 
 
 def test_upgrade_head_twice_changes_nothing(clean_db: str) -> None:

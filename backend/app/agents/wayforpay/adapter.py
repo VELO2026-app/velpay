@@ -52,8 +52,11 @@ any exception at all before the signature holds (DM-287): ``unconfirmed`` --
 nothing of it comes from the agent. A Check Status answer the same way is
 ``OrderOdd``. Only after the
 signature holds is the rest checked, and a refusal there is ``form``
-(DM-278); and only then do its ``transactionStatus`` and ``reasonCode`` go
-to the log of the call (``note``, DM-313).
+(DM-278), an ``orderReference`` that is no payment id in velpay's form --
+an order of another site of the merchant -- is ``NotOurs``, taken with the
+``accept`` of that reference (DM-370); and only then do its
+``transactionStatus`` and ``reasonCode`` go to the log of the call
+(``note``, DM-313).
 
 The log (TZ 10.13, 13.11, DM-321): the fields of a person this agent sends
 in a callback and a Check Status answer ([P], [S]) -- ``email``, ``phone``,
@@ -158,6 +161,7 @@ from app.agents.interface import (
     CallbackRefused,
     Connection,
     HttpClient,
+    NotOurs,
     OrderOdd,
     PageAction,
     PaymentRequest,
@@ -258,6 +262,16 @@ def now() -> int:
 
 class FormError(Exception):
     """An answer of the agent not of its form: an error of the connection."""
+
+
+class _NotOursError(FormError):
+    """An ``orderReference`` that is no payment id in velpay's form: not of
+    the form of an answer velpay asked for, an order of somebody else's in a
+    callback (DM-370)."""
+
+    def __init__(self, reference: str) -> None:
+        super().__init__("orderReference is no payment of velpay")
+        self.reference = reference
 
 
 def sign(key: str, parts: list[str]) -> str:
@@ -413,7 +427,9 @@ class WayForPay:
 
     # -- the callback ------------------------------------------------------------------
 
-    async def parse_callback(self, request: RawRequest) -> Verified | CallbackRefused:
+    async def parse_callback(
+        self, request: RawRequest
+    ) -> Verified | NotOurs | CallbackRefused:
         """Two steps (DM-278). Confirmed or not: JSON of an object, every
         signed field and the signature -- anything wrong is ``unconfirmed``,
         whoever sent it, and so is any exception of the step, of whatever
@@ -429,11 +445,17 @@ class WayForPay:
         note(parts[6], parts[7])  # the signature holds: the agent's words
         try:
             return self._checked(found, parts)
+        except _NotOursError as other:
+            return NotOurs(reference=other.reference)
         except FormError:
             return CallbackRefused(reason="form")
 
-    async def callback_reply(self, verdict: Verified) -> RawReply:
-        reference = str(verdict.payment_id)
+    async def callback_reply(self, verdict: Verified | NotOurs) -> RawReply:
+        reference = (
+            verdict.reference
+            if isinstance(verdict, NotOurs)
+            else str(verdict.payment_id)
+        )
         moment = str(now())
         body = {
             "orderReference": reference,
@@ -542,9 +564,9 @@ class WayForPay:
         try:
             payment_id = uuid.UUID(reference)
         except ValueError:
-            raise FormError("orderReference is no payment of velpay") from None
+            raise _NotOursError(reference) from None
         if str(payment_id) != reference:
-            raise FormError("orderReference is not in velpay's form")
+            raise _NotOursError(reference)
         result = REASONS.get((status, reason)) or STATUSES.get(status)
         if result is None:
             raise FormError(f"transactionStatus {status!r} is not of the agent")

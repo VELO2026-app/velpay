@@ -26,6 +26,12 @@ a verdict (``Verified``) that names it. The core keeps the first at the
 payment, compares the second with it, and gives it back to ``status``. An
 agent that knows its orders by velpay's payment id gives none.
 
+An agent that knows its orders by its own id alone declares
+``repeats_creation`` (DM-370): asked to create a payment again with the same
+key -- velpay's payment id -- and the same fields, it answers with the same
+order. Its adapter has one call more, ``Repeats.repeat``: the way to the id
+when the answer to the creation was lost.
+
 The decimals of a currency by ISO 4217 are ``minor_units``, given here for
 the adapters (DM-262).
 
@@ -53,6 +59,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Literal, Protocol
 
 import httpx
@@ -97,7 +104,9 @@ def note(status: str, code: str) -> None:
 # adapter turns the core's whole minor units into its agent's decimals and
 # back by it (TZ 13.4, DM-262), the fence letting it import this module alone.
 
-Call = Literal["create_payment", "parse_callback", "callback_reply", "status", "probe"]
+Call = Literal[
+    "create_payment", "parse_callback", "callback_reply", "status", "probe", "repeat"
+]
 """The calls of an adapter, each under its own timeout."""
 
 Result = Literal["approved", "declined", "cancelled", "expired", "pending", "failed"]
@@ -139,7 +148,10 @@ class PaymentRequest:
     agent this number and the core expires the attempt by the same one;
     ``item_name`` -- the name of the one item at the agent, the Brand's text
     ``item_name`` in the invoice's language (TZ 13.12, DM-262): the payer sees
-    it on the agent's form, and no adapter holds a text of its own."""
+    it on the agent's form, and no adapter holds a text of its own;
+    ``created_at`` -- the moment of the attempt: an adapter that repeats a
+    creation counts whatever it sends of time from it, never from its own
+    clock, so a repeat is the same request (DM-370)."""
 
     payment_id: uuid.UUID
     charge: int
@@ -149,6 +161,7 @@ class PaymentRequest:
     item_name: str
     callback_url: str
     lifetime_s: int
+    created_at: datetime
 
 
 @dataclass(frozen=True)
@@ -228,6 +241,27 @@ class NotAsked:
 
 
 @dataclass(frozen=True)
+class Ordered:
+    """The answer to a creation repeated (DM-370): the agent's own id of the
+    payment's order, and nothing that opens its form -- the page was never
+    given one, and is not now."""
+
+    payment_id: uuid.UUID
+    agent_order: str
+
+
+@dataclass(frozen=True)
+class NotOurs:
+    """A callback confirmed by the agent -- its signature holds -- of no
+    payment of velpay (DM-370): an event of another kind, or an order whose
+    reference is not of velpay's form (another site of the merchant).
+    Taken, and nothing is written. ``reference`` -- what the adapter needs of
+    it for its reply; the core never reads nor logs it."""
+
+    reference: str = ""
+
+
+@dataclass(frozen=True)
 class CallbackRefused:
     """A callback the adapter could not take (DM-278).
 
@@ -259,11 +293,14 @@ class Adapter(Protocol):
         """The payment at the agent and how the page opens its form."""
         ...
 
-    async def parse_callback(self, request: RawRequest) -> Verified | CallbackRefused:
-        """A callback checked: its outcome, or why it is not taken."""
+    async def parse_callback(
+        self, request: RawRequest
+    ) -> Verified | NotOurs | CallbackRefused:
+        """A callback checked: its outcome, that it is of no payment of
+        velpay, or why it is not taken."""
         ...
 
-    async def callback_reply(self, verdict: Verified) -> RawReply:
+    async def callback_reply(self, verdict: Verified | NotOurs) -> RawReply:
         """The answer that tells the agent its callback is taken. The core
         asks for it only when it takes the callback; a callback it does not
         take it answers itself, not 2xx (DM-260)."""
@@ -286,6 +323,19 @@ class Adapter(Protocol):
         ...
 
 
+class Repeats(Protocol):
+    """The call more of an adapter whose type declares ``repeats_creation``
+    (DM-370)."""
+
+    async def repeat(self, request: PaymentRequest) -> Ordered | Unknown | OrderOdd:
+        """The creation of ``request`` asked again with the same key,
+        velpay's payment id: ``Ordered`` -- the order's id; ``Unknown`` --
+        the agent refused to create it, so it has no such order;
+        ``OrderOdd`` -- an answer that says neither. No answer, or one not of
+        the agent, raises."""
+        ...
+
+
 @dataclass(frozen=True)
 class AgentType:
     """The type of an agent as an adapter declares it.
@@ -304,7 +354,10 @@ class AgentType:
     the fields never written at all, taken out of a raw body whole (TZ
     10.13, 13.11, DM-321): both at any depth, both declared, none by default
     (the registry checks the form); ``timeouts`` may lower the core's
-    timeout of a call, never raise it.
+    timeout of a call, never raise it; ``repeats_creation`` -- the agent
+    knows its orders by its own id alone, and a creation repeated with the
+    same key gives the same order (DM-370): the adapter gives that id with
+    every action and has ``Repeats.repeat``.
     """
 
     name: str
@@ -316,6 +369,7 @@ class AgentType:
     person_fields: frozenset[str]
     dropped_fields: frozenset[str]
     timeouts: Mapping[Call, float] = field(default_factory=dict)
+    repeats_creation: bool = False
 
 
 # -- the measurement of an embedded form (DM-368) --------------------------------
