@@ -131,12 +131,14 @@ def test_a_finishing_agent_back_finishes_its_payments(
     world: World, migrated_db: str
 ) -> None:
     """The agent hangs, rests, comes back: every payment of ``c2`` is asked
-    and paid -- none is lost by the rest."""
+    and paid -- none is lost by the rest.
+
+    Changed by DM-393: the one the agent hung on is asked last."""
     on_c2, healthy = on_c2_then_c1(migrated_db)
     script("c2").expect("status", given=on_c2[0], hangs=True)
     script("c1").expect("status", given=healthy, returns=approved(healthy))
     step(world)
-    for ident in on_c2:
+    for ident in (*on_c2[1:], on_c2[0]):
         script("c2").expect("status", given=ident, returns=approved(ident))
     step(world, RETRY_S)
     assert statuses(migrated_db, on_c2) == ["approved"] * 20
@@ -205,12 +207,14 @@ def test_an_offered_connection_is_asked_again_the_next_step(
     world: World, migrated_db: str
 ) -> None:
     """No rest for an offered connection: its health says when it is down
-    (``available()``); the next step asks it again."""
+    (``available()``); the next step asks it again.
+
+    Changed by DM-393: the order it failed on last, not first."""
     on_c1 = payments(migrated_db, *[("c1", n) for n in range(3)])
     plan = script("c1")
     plan.expect("status", given=on_c1[0], raises=RuntimeError("down"))
     step(world)
-    for ident in on_c1:
+    for ident in (*on_c1[1:], on_c1[0]):
         plan.expect("status", given=ident, returns=approved(ident))
     step(world, 30)
     assert statuses(migrated_db, on_c1) == ["approved"] * 3
@@ -236,7 +240,9 @@ def test_skipped_payments_are_asked_on_the_next_round(
     """60 payments of ``c1`` -- more than ``BATCH`` (50): the first fails,
     the 49 after it in the batch are skipped; the cursor goes on to the ten
     after the batch, then the walk starts again and finds the 50 left. None
-    is lost."""
+    is lost.
+
+    Changed by DM-393: of the 50 left, the first is asked last."""
     on_c1 = payments(migrated_db, *[("c1", n) for n in range(60)])
     plan = script("c1")
     plan.expect("status", given=on_c1[0], raises=RuntimeError("down"))
@@ -244,7 +250,7 @@ def test_skipped_payments_are_asked_on_the_next_round(
     for ident in on_c1[50:]:
         plan.expect("status", given=ident, returns=approved(ident))
     step(world, 30)
-    for ident in on_c1[:50]:
+    for ident in (*on_c1[1:50], on_c1[0]):
         plan.expect("status", given=ident, returns=approved(ident))
     step(world, 60)
     assert statuses(migrated_db, on_c1) == ["approved"] * 60

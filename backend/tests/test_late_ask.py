@@ -349,7 +349,10 @@ def test_asks_of_a_connection_down_wait_for_the_next_step(
 ) -> None:
     """DM-290 for the asks: the first question fails, the connection is down
     for the rest of the step -- the second is not asked (the strict fake);
-    the next step asks it."""
+    the next step asks it.
+
+    Changed by DM-393: first of all -- the one the connection went down on is
+    asked last."""
     [one, two] = payments(migrated_db, ("c1", 0), ("c1", 1))
     for ident in (one, two):
         apply(
@@ -359,8 +362,8 @@ def test_asks_of_a_connection_down_wait_for_the_next_step(
     script("c1").expect("status", given=one, raises=RuntimeError("down"))
     world.step()
     assert confirm(world) == 2
-    script("c1").expect("status", given=one, returns=verified(one, "declined"))
     script("c1").expect("status", given=two, returns=verified(two, "declined"))
+    script("c1").expect("status", given=one, returns=verified(one, "declined"))
     world.step()
     assert confirm(world) is None
 

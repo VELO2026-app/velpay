@@ -41,7 +41,11 @@ A refusal of an order on ``create_payment`` may be our own key typed wrong
 (the agent refuses every order alike): it marks the connection for one
 ``probe`` -- ``probe_due``, at least ``retry_s`` after the mark, the mark
 taken off by the probe -- so whoever gets refusals gets at most one probe a
-``retry_s``, and a wrong key is counted by the probe's rule.
+``retry_s``, and a wrong key is counted by the probe's rule. 401 and 403 on
+``status`` and on ``repeat`` say the same of our key and mark it the same way
+(DM-391): with no new payment nothing else would, and the payments started
+would wait on a connection that looks healthy. The answer itself is not
+counted: the probe is. A finishing connection has no health, so no mark.
 
 The action of the page is in form (DM-261) when an ``external`` or a
 ``frame`` leads to an https address on a host of the agent's own
@@ -320,6 +324,10 @@ somebody must look (DM-314, DM-369)."""
 OUR_KEY: Final = frozenset({401, 403})
 """The agent's answer to a key it does not take: ours, not its form (DM-384)."""
 
+BY_OUR_KEY: Final[frozenset[Call]] = frozenset({"status", "repeat"})
+"""The calls whose answer of ``OUR_KEY`` asks for a probe (DM-391); on
+``create_payment`` any refusal does."""
+
 WINDOW: Final = 6
 """The last orders of a connection its agent's form is watched by (DM-384):
 orders, not answers -- the reconciliation asks one strange order every step."""
@@ -443,8 +451,9 @@ class _Health:
     failures: int = 0
     unhealthy_since: float | None = None
     probe_wanted_since: float | None = None
-    """When a refusal of an order on ``create_payment`` asked for a probe
-    (DM-314); ``None`` -- none asked since the last probe."""
+    """When a refusal of an order on ``create_payment`` (DM-314), or of our
+    key on a question of a payment started (DM-391), asked for a probe;
+    ``None`` -- none asked since the last probe."""
     creation: Window = field(default_factory=Window)
     outcome: Window = field(default_factory=Window)
 
@@ -752,11 +761,18 @@ class Connections:
         return health if health is not None else self._finishing.get(ident)
 
     def _failed(
-        self, ident: str, call: Call, kind: str, event: str, reason: str | None
+        self,
+        ident: str,
+        call: Call,
+        kind: str,
+        event: str,
+        reason: str | None,
+        http_status: int | None = None,
     ) -> None:
         """Logged for every connection; counted only for an offered one, and
         only with no ``reason`` not to (``_not_counted_reason``). A refusal of
-        an order on ``create_payment`` marks the connection for a probe."""
+        an order on ``create_payment``, or of our key by ``http_status``
+        (``BY_OUR_KEY``), marks the connection for a probe."""
         logger.warning(
             "%s: %s failed (%s)",
             ident,
@@ -773,7 +789,8 @@ class Connections:
             return
         if reason is not None:
             self._not_counted(ident, call, kind, reason)
-            wanted = call == "create_payment" and reason == "order_answer"
+            refused = call == "create_payment" and reason == "order_answer"
+            wanted = refused or (call in BY_OUR_KEY and http_status in OUR_KEY)
             if wanted and health.probe_wanted_since is None:
                 health.probe_wanted_since = self._clock()
             return
@@ -1026,7 +1043,9 @@ class Connections:
         except Exception as error:  # the trap of the boundary (TZ 10.8)
             kind = type(error).__name__
             reason = _not_counted_reason(call, trace, False)
-            self._failed(ident, call, kind, "connection.error", reason)
+            self._failed(
+                ident, call, kind, "connection.error", reason, trace.http_status
+            )
             failed = ConnectionFailedError(ident, call, kind)
             broken = isinstance(error, (TimeoutError, httpx.TransportError))
             failed.unread = _is_unread(reason, trace) and not broken
@@ -1041,11 +1060,15 @@ class Connections:
                 )
                 return result, True
             reason = _not_counted_reason(call, trace, False)
-            self._failed(ident, call, "blocked", "connection.blocked", reason)
+            self._failed(
+                ident, call, "blocked", "connection.blocked", reason, trace.http_status
+            )
             raise ConnectionFailedError(ident, call, "blocked")
         if not in_form(result):
             reason = _not_counted_reason(call, trace, True)
-            self._failed(ident, call, "form", "connection.error", reason)
+            self._failed(
+                ident, call, "form", "connection.error", reason, trace.http_status
+            )
             thrown = _thrown_away(ident, call, "form", result)
             thrown.unread = _is_unread(reason, trace)
             thrown.off_host = reason == "off_host"
@@ -1211,9 +1234,9 @@ class Connections:
 
     async def probe_due(self) -> None:
         """One ``probe()`` of every unhealthy connection whose ``retry_s``
-        has passed, and of every healthy one a refusal of an order marked
-        ``retry_s`` ago or more (DM-314); the mark is taken off by the
-        probe."""
+        has passed, and of every healthy one a refusal of an order or of our
+        key marked ``retry_s`` ago or more (DM-314, DM-391); the mark is taken
+        off by the probe."""
         now = self._clock()
         for ident, health in sorted(self._health.items()):
             since = health.unhealthy_since

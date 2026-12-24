@@ -140,8 +140,8 @@ way and the next step tries again.
 An answer to ``status`` that cannot be read at all (DM-384,
 ``ConnectionFailedError.unread``) -- a 4xx, no JSON -- is of its order as far
 as anybody knows: the payment is left and the step goes on with the next.
-Were the connection taken down by it, the next step would begin with the
-same order, and the payments behind it would never be asked.
+Were the connection taken down by it, one strange order would cost the
+others a step.
 
 An agent down holds no step (DM-290). A call of a connection that fails in a
 step in any other way -- no answer to ``status``, 5xx, 429, our key not taken
@@ -149,19 +149,34 @@ step in any other way -- no answer to ``status``, 5xx, 429, our key not taken
 payments of the step are not asked and its odd orders not probed; the other
 connections' payments are asked as before. The cursor is set by the whole batch
 before any question, so the payments left are asked on the next round of the
-walk -- none is lost, none starves the others. Between steps an offered
-connection has its health (the boundary counts the failure; unhealthy, it
-leaves ``available()`` until ``probe_due`` brings it back). A finishing one has
-none (DM-285): it rests instead -- not taken by the query until its
-connection's ``health.retry_s`` has passed by the clock of the reconciliation,
-after a failed ``status`` or a failed ``probe`` alike; then it is asked again,
-and its payments are finished when its agent is back. The rest lives in the
-memory of the task: no health counted, nothing in ``/health``, no
-``profile.changed``; after a restart the connection is asked at once, once. A
-known limit (DM-334): one call of ``status`` (or ``probe``) for each finishing
-connection still down, at the first step after each start, as long as its
-timeout; then it rests again. Keeping the rest in the database would be a table
-and a writer for that one call.
+walk -- none is lost. Between steps an offered connection has its health (the
+boundary counts the failure; unhealthy, it leaves ``available()`` until
+``probe_due`` brings it back). A finishing one has none (DM-285): it rests
+instead -- not taken by the query until its connection's ``health.retry_s`` has
+passed by the clock of the reconciliation, after a failed ``status`` or a
+failed ``probe`` alike; then it is asked again, and its payments are finished
+when its agent is back. The rest lives in the memory of the task: no health
+counted, nothing in ``/health``, no ``profile.changed``; after a restart the
+connection is asked at once, once. A known limit (DM-334): one call of
+``status`` (or ``probe``) for each finishing connection still down, at the
+first step after each start, as long as its timeout; then it rests again.
+Keeping the rest in the database would be a table and a writer for that one
+call.
+
+The order a connection went down on does not hold the others (DM-393): one
+order the agent always fails on -- 5xx, a timeout -- would be the first of
+every step and the only one asked. It is put off (``_put_off``): asked last in
+the steps after, behind the other payments, the asks and the probe of the odd
+orders; failing again, behind the others put off. Any answer that comes back
+as one takes it off. The step still ends at the first failure, so an agent
+down gets one call a step, whatever orders it has; each step it fails puts
+one order more to the end, and the orders it answers are asked before them.
+Offered or finishing alike: an offered connection counts one failure a step
+as before, and is unhealthy after as many when its agent is down -- but an
+answer of another order takes the count back, so one order no longer hides
+its channel; it is seen in the log alone. The orders put off live in the
+memory of the task and leave it once no longer started (``overdue``); after a
+restart such an order is first once more, for one step.
 
 None of these numbers is a rule of money: they say how often velpay looks.
 """
@@ -322,6 +337,9 @@ class Reconciler:
         """A finishing connection whose agent failed -> until when it rests
         (DM-290)."""
         self._ask_cursors: dict[str, tuple[datetime, int]] = {}
+        self._put_off: dict[uuid.UUID, str] = {}
+        """The orders a connection went down on -> the connection, the last
+        failed last: asked last in a step (DM-393)."""
 
     async def expire_invoices(self) -> int:
         """Every due invoice, one transaction each; how many expired."""
@@ -411,45 +429,70 @@ class Reconciler:
                 )
                 due += [(payment_id, connection) for payment_id, _, _ in rows]
         self._cursors.update(cursors)
-        written = 0
         odd: dict[str, list[uuid.UUID]] = {}
         down: set[str] = set()
+        written = await self._each(self._not_put_off(due), down, odd)
+        asks = await self._asks(now, come)
+        written += await self._each(self._not_put_off(asks), down, odd)
+        for connection, orders in sorted(odd.items()):
+            if connection not in down and not await self._odd(connection, orders):
+                down.add(connection)
+        taken = dict([*due, *asks])
+        last = [(i, taken[i]) for i in self._put_off if i in taken]
+        odd_last: dict[str, list[uuid.UUID]] = {}
+        written += await self._each(last, down, odd_last)
+        for connection, orders in sorted(odd_last.items()):
+            if connection not in down:
+                await self._odd(connection, orders, probed=connection in odd)
+        return written
+
+    def _not_put_off(
+        self, due: list[tuple[uuid.UUID, str]]
+    ) -> list[tuple[uuid.UUID, str]]:
+        return [order for order in due if order[0] not in self._put_off]
+
+    async def _each(
+        self,
+        due: list[tuple[uuid.UUID, str]],
+        down: set[str],
+        odd: dict[str, list[uuid.UUID]],
+    ) -> int:
+        """The payments ``due``, each asked once, those of the connections
+        ``down`` skipped -- asked again on the next round; how many outcomes
+        were written. A failure takes its connection down and puts the order
+        off (DM-393); an odd answer goes to ``odd``."""
+        written = 0
+        asked: set[uuid.UUID] = set()
         for payment_id, connection in due:
-            if connection in down:
-                continue  # asked again on the next round of the walk
+            if connection in down or payment_id in asked:
+                continue
+            asked.add(payment_id)
             try:
-                asked = await self._ask(payment_id, connection)
+                found = await self._ask(payment_id, connection)
             except ConnectionFailedError as failed:
                 # the boundary counted (an offered one) and logged it
                 if failed.unread:
                     continue  # this order's answer alone (DM-384)
                 down.add(connection)
                 self._rest_finishing(connection)
+                self._put_off.pop(payment_id, None)
+                self._put_off[payment_id] = connection  # behind the others
                 continue
             except Exception as error:  # one payment's failure: the next goes on
                 _failed(error, "payment", payment_id)
                 continue
-            if asked is None:
+            self._put_off.pop(payment_id, None)
+            if found is None:
                 odd.setdefault(connection, []).append(payment_id)
             else:
-                written += asked
-        written += await self._asks(now, come, down, odd)
-        for connection, orders in sorted(odd.items()):
-            if connection not in down:
-                await self._odd(connection, orders)
+                written += found
         return written
 
     async def _asks(
-        self,
-        now: datetime,
-        come: list[str],
-        down: set[str],
-        odd: dict[str, list[uuid.UUID]],
-    ) -> int:
-        """The next ``BATCH`` open asks due of each connection after its
-        cursor (DM-319): each payment asked once, the connections down in
-        this step skipped -- their asks wait for the next round; how many
-        outcomes were written."""
+        self, now: datetime, come: list[str]
+    ) -> list[tuple[uuid.UUID, str]]:
+        """The payments of the next ``BATCH`` open asks due of each
+        connection after its cursor (DM-319)."""
         due: list[tuple[uuid.UUID, str]] = []
         cursors: dict[str, tuple[datetime, int]] = {}
         async with self._engine.connect() as conn:
@@ -472,28 +515,7 @@ class Reconciler:
                 )
                 due += [(payment_id, connection) for payment_id, _, _, _ in rows]
         self._ask_cursors.update(cursors)
-        written = 0
-        asked: set[uuid.UUID] = set()
-        for payment_id, connection in due:
-            if connection in down or payment_id in asked:
-                continue
-            asked.add(payment_id)
-            try:
-                found = await self._ask(payment_id, connection)
-            except ConnectionFailedError as failed:
-                if failed.unread:
-                    continue
-                down.add(connection)
-                self._rest_finishing(connection)
-                continue
-            except Exception as error:  # one payment's failure: the next goes on
-                _failed(error, "payment", payment_id)
-                continue
-            if found is None:
-                odd.setdefault(connection, []).append(payment_id)
-            else:
-                written += found
-        return written
+        return due
 
     async def asks_due(self) -> dict[str, int]:
         """The open asks due by connection, to ``/health`` (DM-319)."""
@@ -511,7 +533,9 @@ class Reconciler:
             retry_s = self._active.connection(connection).health.retry_s
             self._rest[connection] = self._clock() + timedelta(seconds=retry_s)
 
-    async def _odd(self, connection: str, orders: list[uuid.UUID]) -> None:
+    async def _odd(
+        self, connection: str, orders: list[uuid.UUID], *, probed: bool = False
+    ) -> bool:
         """The odd answers of one connection in this step: one ``probe``
         (``odd_is_the_order``). The agent answers as itself -- the odd answers
         are of their orders: each goes to ``settle`` as ``OrderOdd``, is left
@@ -519,19 +543,22 @@ class Reconciler:
         ``reconcile.order_odd`` within its term, ``reconcile.order_odd_overdue``
         past it, then counted (DM-314). The probe is not in form -- the agent changed
         its format, the boundary counted it; nothing of the orders is touched
-        or logged here: an odd answer then says nothing of its order."""
+        or logged here: an odd answer then says nothing of its order; false -- the
+        connection is down for the rest of the step. ``probed`` -- the agent
+        answered as itself in this step already: no second ``probe``."""
         try:
-            if not await self._connections.odd_is_the_order(connection):
+            if not probed and not await self._connections.odd_is_the_order(connection):
                 self._rest_finishing(connection)
-                return
+                return False
         except Exception as error:  # the step goes on with the next connection
             _failed(error)
-            return
+            return False
         for payment_id in orders:
             try:
                 await self._left(OrderOdd(payment_id=payment_id), connection)
             except Exception as error:  # one payment's failure: the next goes on
                 _failed(error, "payment", payment_id)
+        return True
 
     async def _left(self, answer: OrderOdd | NotAsked, connection: str) -> None:
         """An answer that closes no payment (DM-314, DM-369): settled, counted
@@ -720,11 +747,11 @@ class Reconciler:
         """The payments past their term whose last answer was odd, by
         connection, to ``/health`` (DM-314): those no longer ``created`` nor
         ``pending`` -- a callback ended them -- leave the count first; the
-        odd orders logged leave the memory of their lines once no longer
-        started -- neither ``created`` nor ``pending``, no ask open (DM-334:
-        an ask is asked on, its odd answer logged at most once in
-        ``ODD_LOG_S`` as any)."""
-        kept = {*self._overdue, *self._odd_logged}
+        odd orders logged leave the memory of their lines, and the orders put
+        off theirs (DM-393), once no longer started -- neither ``created`` nor
+        ``pending``, no ask open (DM-334: an ask is asked on, its odd answer
+        logged at most once in ``ODD_LOG_S`` as any)."""
+        kept = {*self._overdue, *self._odd_logged, *self._put_off}
         if kept:
             async with self._engine.connect() as conn:
                 rows = (await conn.execute(_STARTED, {"ids": sorted(kept)})).all()
@@ -734,6 +761,7 @@ class Reconciler:
                 self._overdue.pop(payment_id, None)
             for payment_id in kept - started:
                 self._odd_logged.pop(payment_id, None)
+                self._put_off.pop(payment_id, None)
         found: dict[str, int] = {}
         for connection in self._overdue.values():
             found[connection] = found.get(connection, 0) + 1

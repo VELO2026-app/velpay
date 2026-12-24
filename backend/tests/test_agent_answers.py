@@ -594,13 +594,18 @@ def test_our_key_too_many_calls_and_5xx_hold_the_step_as_before(
     same: World, migrated_db: str, http: int
 ) -> None:
     """The gate of DM-384, condition 2: 401 and 403 are our key -- the step of
-    the connection stops, no window is moved. No ``probe`` is asked for it, as
-    before DM-384 (the strict fake would refuse one)."""
-    first, *_ = payments(migrated_db, ("c1", 0), ("c1", 1), ("c1", 2))
-    cannot_read(first, http, 2)
+    the connection stops at its first, no window is moved. The step itself
+    asks no ``probe`` (the strict fake would refuse one).
+
+    Changed by DM-393: the next step begins with another order; and by
+    DM-391: 401 and 403 mark the connection for a probe of the monitor, which
+    does not run here (``tests/test_put_off.py``)."""
+    first, second, _ = payments(migrated_db, ("c1", 0), ("c1", 1), ("c1", 2))
+    cannot_read(first, http)
+    cannot_read(second, http)
     same.step(100)
     same.step(130)
-    assert asked("c1") == [first, first]
+    assert asked("c1") == [first, second]
     assert same.connections.out_of_form() == []
 
 

@@ -282,22 +282,44 @@ def test_an_answer_of_purchase_below_5xx_is_not_counted(
     "answer",
     [
         status_of(400),
-        status_of(403),
+        status_of(404),
         lambda _: httpx.Response(200, content=b"not json"),
         lambda _: httpx.Response(200, json=[]),
     ],
-    ids=["400", "403", "not JSON", "not an object"],
+    ids=["400", "404", "not JSON", "not an object"],
 )
 def test_a_4xx_of_check_status_is_not_counted(world: World, answer: Answer) -> None:
     """A strange answer of the reconciliation (TZ 10.8): not counted, still
     a failure of the call -- the payment stays in the reconciliation. It
-    asks no probe: the order is ours, nobody outside makes the answer."""
+    asks no probe: the answer is of the order, not of our key.
+
+    Changed by DM-391: 403 was here, "it asks no probe" of it too. It is the
+    agent's word of our key, and asks for one: the test below."""
     world.agent.check = answer
     for _ in range(FAILURES + 2):
         world.status()
     assert world.health() == HEALTHY
     world.probe_due(RETRY_S * 10)
     assert world.agent.probes() == FAILURES + 2  # the statuses alone
+
+
+@pytest.mark.parametrize("code", [401, 403])
+def test_our_key_refused_by_check_status_asks_one_probe_a_retry_s(
+    world: World, code: int
+) -> None:
+    """DM-391: the server of the agent refuses our key, no new payment. The
+    answers count nothing, however many; the probe they mark meets the same
+    and counts."""
+    world.agent.check = status_of(code)
+    for _ in range(FAILURES + 2):
+        world.status()
+    assert world.health() == HEALTHY
+    world.probe_due(RETRY_S - 1)
+    assert world.agent.probes() == FAILURES + 2  # the statuses alone
+    world.probe_due(RETRY_S)
+    world.probe_due(RETRY_S * 10)
+    assert world.agent.probes() == FAILURES + 3
+    assert world.health() == {"state": "healthy", "failures": 1}
 
 
 @pytest.mark.parametrize("call", ["purchase", "status", "probe"])
