@@ -1,0 +1,229 @@
+# The agent Stripe as data (DM-372): Managed Payments through Checkout, its
+# form embedded (ui_mode embedded_page), in the form of the bricks
+# (app/agents/bricks/form.py). The same file is the one velpay-config carries
+# (DM-383). The sources, the agent's documentation read on 2026-12-22..24:
+#
+#   [S] docs.stripe.com/api/checkout/sessions/create and .../object
+#   [M] docs.stripe.com/payments/managed-payments/set-up, .../update-checkout
+#   [W] docs.stripe.com/webhooks -- the signature of an event
+#   [I] docs.stripe.com/api/idempotent_requests
+#   [E] docs.stripe.com/api/errors
+#   [R] docs.stripe.com/payments/checkout/custom-success-page
+#   [C] docs.stripe.com/api/charges/object -- the refund of a payment
+#   [P] docs.stripe.com/security/guide -- the policy of the page's content
+#   [F] docs.stripe.com/checkout/fulfillment -- the events of a session
+#
+# Nothing here was seen at the agent yet: the stand of DM-263 is to show it.
+
+# The agent's name and the terms of its API: in no channel's id, and nowhere in
+# velpay outside this agent's directories (ci/check_agent_words.py, TZ 3.9).
+words:
+  - stripe
+  - publishableKey
+  - embedded_page
+  - managed_payments
+  - redirect_on_completion
+  - unit_amount
+  - tax_behavior
+  - client_secret
+  - fetchClientSecret
+  - createEmbeddedCheckoutPage
+  - client_reference_id
+  - latest_charge
+  - async_payment_succeeded
+  - async_payment_failed
+  - idempotency_error
+  - txcd_
+
+# The category of what is sold ([M]): the merchant's own, by its product.
+params:
+  taxCode: text
+
+# secretKey -- the restricted key of the API; signingSecret -- of the webhook's
+# address (whsec_...), another in every mode; publishableKey -- made for the
+# browser, the only one the page is given.
+secrets: [secretKey, signingSecret, publishableKey]
+
+# The form is embedded: no page of the agent is opened by its address.
+external_hosts: []
+# The only host a key goes to.
+key_hosts: [api.stripe.com]
+
+# Whoever paid; billing_details and what follows come with the charge the
+# status is asked with.
+person_fields:
+  - customer_details
+  - collected_information
+  - customer_email
+  - billing_details
+  - payment_method_details
+  - receipt_email
+  - receipt_number
+# What opens the form of a session, and the page of a receipt.
+dropped_fields: [client_secret, url, receipt_url]
+
+timeouts: {}
+
+methods: { card: card }
+
+# [S] locale; a language not of its list is the browser's to choose.
+languages:
+  default: auto
+  tags:
+    { bg: bg, cs: cs, da: da, de: de, el: el, en: en, es: es, et: et, fi: fi,
+      fil: fil, fr: fr, he: he, hr: hr, hu: hu, id: id, it: it, ja: ja, ko: ko,
+      lt: lt, lv: lv, ms: ms, mt: mt, nb: nb, nl: nl, pl: pl, pt: pt, ro: ro,
+      ru: ru, sk: sk, sl: sl, sv: sv, th: th, tr: tr, vi: vi, zh: zh }
+
+amount: { kind: minor, currency: lower }
+
+# [W]: HMAC-SHA256 of the moment, a dot and the body as it came.
+signature: { kind: hmac, hash: sha256, separator: ".", key: signingSecret }
+
+create:
+  url: https://api.stripe.com/v1/checkout/sessions
+  kind: form
+  headers:
+    Authorization: { kind: bearer, key: secretKey }
+    Stripe-Version: { kind: const, value: 2026-12-16.endive }
+    Idempotency-Key: { kind: reference }
+  fields:
+    mode: { kind: const, value: payment }
+    ui_mode: { kind: const, value: embedded_page }
+    managed_payments[enabled]: { kind: const, value: "true" }
+    # [R]: the person stays in the window; the methods that leave for another
+    # site are off.
+    redirect_on_completion: { kind: const, value: never }
+    client_reference_id: { kind: reference }
+    expires_at: { kind: payment, field: expires_at }
+    locale: { kind: payment, field: lang }
+    line_items[0][quantity]: { kind: const, value: 1 }
+    line_items[0][price_data][currency]: { kind: payment, field: currency }
+    line_items[0][price_data][unit_amount]: { kind: payment, field: amount }
+    # The tax is inside the price: the sum the person sees is velpay's (TZ 5.8).
+    line_items[0][price_data][tax_behavior]: { kind: const, value: inclusive }
+    line_items[0][price_data][product_data][name]: { kind: payment, field: item_name }
+    line_items[0][price_data][product_data][tax_code]: { kind: param, name: taxCode }
+  order: id
+  # [I]: the same key and the same request give the same session. 400 with
+  # another type of error -- the request was refused before any session.
+  repeat:
+    refused: 400
+    used: { path: error.type, value: idempotency_error }
+    odd: [409]
+
+readings:
+  # An event of the webhook ([F]); the session is its object.
+  event:
+    signature:
+      kind: header
+      header: Stripe-Signature
+      time: t
+      value: v1
+      tolerance_s: 300
+    expects: []
+    reference: data.object.client_reference_id
+    amount: data.object.amount_total
+    currency: data.object.currency
+    order: data.object.id
+    columns: { event: type, payment: data.object.payment_status }
+    log: { status: event, reason: payment }
+  # The session asked for, its payment and the charge of it expanded.
+  session:
+    signature: { kind: tls }
+    expects: []
+    reference: client_reference_id
+    amount: amount_total
+    currency: currency
+    order: id
+    columns:
+      session: status
+      payment: payment_status
+      intent: payment_intent.status
+      refunded: payment_intent.latest_charge.refunded
+      returned: payment_intent.latest_charge.amount_refunded
+    log: { status: session, reason: payment }
+
+callback:
+  read: event
+  reply: { kind: empty }
+
+status:
+  url: https://api.stripe.com/v1/checkout/sessions/
+  kind: get
+  headers:
+    Authorization: { kind: bearer, key: secretKey }
+    Stripe-Version: { kind: const, value: 2026-12-16.endive }
+  fields:
+    expand[]: { kind: const, value: payment_intent.latest_charge }
+  by_order: { probe: cs_velpay_probe }
+  read: session
+  not_found: { kind: http, status: 404 }
+
+outcomes:
+  columns: [event, session, payment, intent, refunded, returned]
+  rows:
+    # -- the events
+    - when: { event: checkout.session.completed, payment: paid }
+      then: approved
+    - when: { event: checkout.session.completed, payment: unpaid }
+      then: pending
+    - when: { event: checkout.session.async_payment_succeeded, payment: paid }
+      then: approved
+    - when: { event: checkout.session.async_payment_failed, payment: unpaid }
+      then: declined
+    - when: { event: checkout.session.expired, payment: unpaid }
+      then: expired
+    # A refund names its payment, never our order: taken and left.
+    - { when: { event: charge.refunded }, then: not_ours }
+    - { when: { event: refund.created }, then: not_ours }
+    - { when: { event: refund.updated }, then: not_ours }
+    - { when: { event: refund.failed }, then: not_ours }
+    # -- the session asked for
+    - when: { session: open, payment: unpaid }
+      then: pending
+    # Paid is paid only with the charge at hand and nothing given back (DM-288).
+    # Given back in part, or no charge in the answer -- no row: the order is
+    # odd, neither paid nor refused.
+    - when: { session: complete, payment: paid, refunded: "false", returned: "0" }
+      then: approved
+    - when: { session: complete, payment: paid, refunded: "true" }
+      then: declined
+    - when: { session: complete, payment: unpaid, intent: processing }
+      then: pending
+    # A guess by the documentation: to be seen on the stand.
+    - when: { session: complete, payment: unpaid, intent: requires_payment_method }
+      then: declined
+    - when: { session: expired, payment: unpaid }
+      then: expired
+
+# The form: docs.stripe.com/js/embedded_checkout/create; the sources -- [P],
+# the lists of Checkout, Stripe.js and Link together, as the measurement of
+# DM-368 has them.
+embedded:
+  script: https://js.stripe.com/endive/stripe.js
+  start: Stripe
+  create: createEmbeddedCheckoutPage
+  option: fetchClientSecret
+  key: publishableKey
+  session: client_secret
+  sources:
+    script-src:
+      - https://checkout.stripe.com
+      - https://js.stripe.com
+      - https://*.js.stripe.com
+    frame-src:
+      - https://checkout.stripe.com
+      - https://js.stripe.com
+      - https://*.js.stripe.com
+      - https://hooks.stripe.com
+      - https://link.com
+      - https://*.link.com
+    connect-src:
+      - https://checkout.stripe.com
+      - https://api.stripe.com
+      - https://link.com
+      - https://*.link.com
+    img-src:
+      - https://*.stripe.com
+      - https://*.link.com

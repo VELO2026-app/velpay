@@ -22,7 +22,7 @@ from starlette.types import ASGIApp
 
 from app.agents.interface import HttpClient, Stand, StandFailedError, StandRequest
 from app.agents.registry import discover_stand, find_stand
-from app.configuration.loader import ConfigError, read_set
+from app.configuration.loader import read_set
 from app.main import create_app
 from app.stand_page import StandState, source_of
 from primer_report import JsonFormatter
@@ -647,19 +647,17 @@ def package(
     return [str(root / name)]
 
 
-def test_this_build_measures_one_agent_that_is_no_type(tmp_path: Path) -> None:
-    """Changed by DM-371: the types of agents are the package's; one under the
-    name of the measurement is refused, and the same under another is taken."""
+def test_this_build_measures_one_agent_whose_name_a_type_may_have(
+    tmp_path: Path,
+) -> None:
+    """Changed by DM-372 (was: a type under the name of the measurement is
+    refused): the agent measured is a type of the package now. The entry of
+    the measurement's keys is ``stand-<name>``; a type's name is no entry."""
     stand = discover_stand()
     assert stand is not None
-    write_agent(write_set(tmp_path / "other"))
-    assert list(read_set(tmp_path / "other", {}).agents) == ["zzpay"]
+    assert list(read_set(write_set(tmp_path / "none"), {}).agents) == []
     write_agent(write_set(tmp_path / "same"), name=stand.name)
-    with pytest.raises(ConfigError) as refused:
-        read_set(tmp_path / "same", {})
-    assert refused.value.problems == [
-        f"agents/{stand.name}.yaml: the name of a measurement of this build"
-    ]
+    assert list(read_set(tmp_path / "same", {}).agents) == [stand.name]
 
 
 def test_a_measurement_is_found_by_walking_the_packages(

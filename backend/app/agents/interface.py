@@ -174,8 +174,8 @@ class PageAction:
       external window (contract 3.5, ``velpay.open_external``);
     * ``frame`` -- ``url``, a page of the agent the page shows in its own
       frame;
-    * ``embedded`` -- ``params``, the agent's widget: a socket of the first
-      agent's card (DM-262); the page does not open it yet.
+    * ``embedded`` -- ``params``, what opens the agent's own form: the page
+      puts it up in a document of its own (DM-372, ``app.page_view``).
 
     The address of ``external`` and ``frame`` is on a host of the agent's
     ``external_hosts``; the boundary checks it (``app.agents.boundary``).
@@ -345,6 +345,19 @@ class Repeats(Protocol):
 
 
 @dataclass(frozen=True)
+class EmbeddedForm:
+    """How the page puts up the form of an agent (DM-372): the address of the
+    agent's script, the names it is called by, and the sources of the policy
+    of the document it is in, by directive. Nothing of it is a secret."""
+
+    script: str
+    start: str
+    create: str
+    option: str
+    sources: Mapping[str, tuple[str, ...]]
+
+
+@dataclass(frozen=True)
 class AgentType:
     """The type of an agent, as the registry makes it of the agent's file.
 
@@ -365,7 +378,8 @@ class AgentType:
     timeout of a call, never raise it; ``repeats_creation`` -- the agent
     knows its orders by its own id alone, and a creation repeated with the
     same key gives the same order (DM-370): the adapter gives that id with
-    every action and has ``Repeats.repeat``.
+    every action and has ``Repeats.repeat``; ``embedded`` -- its form the page
+    puts up itself, ``None`` for an agent with a page of its own.
     """
 
     name: str
@@ -378,6 +392,7 @@ class AgentType:
     dropped_fields: frozenset[str]
     timeouts: Mapping[Call, float] = field(default_factory=dict)
     repeats_creation: bool = False
+    embedded: EmbeddedForm | None = None
 
 
 # -- the measurement of an embedded form (DM-368) --------------------------------

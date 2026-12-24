@@ -1,0 +1,137 @@
+# The bodies that show the table of money of Stripe (DM-372, TZ 10.1), each
+# with the verdict it must come to. All are put together by the documentation
+# (the letters are of stripe.yaml): none was recorded from the agent yet. The
+# keys are invented, of nobody. The session after a refund still "paid" is a
+# guess, the reason the charge is asked for. No sample, by the documentation
+# there is none: complete, unpaid, requires_payment_method.
+params:
+  taxCode: txcd_10000000
+  pages: { card: embedded }
+secrets:
+  secretKey: rk_test_velpay_invented
+  signingSecret: whsec_test_velpay_invented
+  publishableKey: pk_test_velpay_invented
+samples:
+  - call: callback
+    source: documented
+    origin: "[F] a session paid at once"
+    order: 00000000-0000-4000-8000-0000000000aa
+    at: 1798106401
+    headers: { Stripe-Signature: "t=1798106400,v1=9787543a8891a00cf8f412f61d9e0e44740f628815327ef26196877f5c99be04" }
+    body: '{"id":"evt_velpayInvented1","object":"event","api_version":"2026-12-16.endive","created":1798106398,"data":{"object":{"id":"cs_test_velpayInvented1","object":"checkout.session","amount_subtotal":1000,"amount_total":1000,"client_reference_id":"00000000-0000-4000-8000-0000000000aa","created":1798105800,"currency":"usd","customer_details":null,"expires_at":1798107660,"livemode":false,"mode":"payment","payment_intent":"pi_velpayInvented1","payment_status":"paid","status":"complete","ui_mode":"embedded_page","url":null}},"livemode":false,"pending_webhooks":1,"request":{"id":null,"idempotency_key":null},"type":"checkout.session.completed"}'
+    verdict: approved
+    amount: 1000
+    currency: USD
+  - call: callback
+    source: documented
+    origin: "[F] a session whose money is on its way"
+    order: 00000000-0000-4000-8000-0000000000aa
+    at: 1798106401
+    headers: { Stripe-Signature: "t=1798106400,v1=4d07fb9c1e56ccbb5dc58fd1eeed641ed7e8efe8311315d68c6ae5b8e91daf33" }
+    body: '{"id":"evt_velpayInvented1","object":"event","api_version":"2026-12-16.endive","created":1798106398,"data":{"object":{"id":"cs_test_velpayInvented1","object":"checkout.session","amount_subtotal":1000,"amount_total":1000,"client_reference_id":"00000000-0000-4000-8000-0000000000aa","created":1798105800,"currency":"usd","customer_details":null,"expires_at":1798107660,"livemode":false,"mode":"payment","payment_intent":"pi_velpayInvented1","payment_status":"unpaid","status":"complete","ui_mode":"embedded_page","url":null}},"livemode":false,"pending_webhooks":1,"request":{"id":null,"idempotency_key":null},"type":"checkout.session.completed"}'
+    verdict: pending
+    amount: 1000
+    currency: USD
+  - call: callback
+    source: documented
+    origin: "[F] the money of a slow method came"
+    order: 00000000-0000-4000-8000-0000000000aa
+    at: 1798106401
+    headers: { Stripe-Signature: "t=1798106400,v1=1b93b3dd914b6c54561aa65cf237a1f7d47bdd6f075762cfbc8e4b05e6a25587" }
+    body: '{"id":"evt_velpayInvented1","object":"event","api_version":"2026-12-16.endive","created":1798106398,"data":{"object":{"id":"cs_test_velpayInvented1","object":"checkout.session","amount_subtotal":1000,"amount_total":1000,"client_reference_id":"00000000-0000-4000-8000-0000000000aa","created":1798105800,"currency":"usd","customer_details":null,"expires_at":1798107660,"livemode":false,"mode":"payment","payment_intent":"pi_velpayInvented1","payment_status":"paid","status":"complete","ui_mode":"embedded_page","url":null}},"livemode":false,"pending_webhooks":1,"request":{"id":null,"idempotency_key":null},"type":"checkout.session.async_payment_succeeded"}'
+    verdict: approved
+    amount: 1000
+    currency: USD
+  - call: callback
+    source: documented
+    origin: "[F] the money of a slow method did not come"
+    order: 00000000-0000-4000-8000-0000000000aa
+    at: 1798106401
+    headers: { Stripe-Signature: "t=1798106400,v1=e07fb97fd208449e938799b9400b0191007bbd5816ccae7338fbb6c25cd1f8e0" }
+    body: '{"id":"evt_velpayInvented1","object":"event","api_version":"2026-12-16.endive","created":1798106398,"data":{"object":{"id":"cs_test_velpayInvented1","object":"checkout.session","amount_subtotal":1000,"amount_total":1000,"client_reference_id":"00000000-0000-4000-8000-0000000000aa","created":1798105800,"currency":"usd","customer_details":null,"expires_at":1798107660,"livemode":false,"mode":"payment","payment_intent":"pi_velpayInvented1","payment_status":"unpaid","status":"complete","ui_mode":"embedded_page","url":null}},"livemode":false,"pending_webhooks":1,"request":{"id":null,"idempotency_key":null},"type":"checkout.session.async_payment_failed"}'
+    verdict: declined
+    amount: 1000
+    currency: USD
+  - call: callback
+    source: documented
+    origin: "[S] a session past its term"
+    order: 00000000-0000-4000-8000-0000000000aa
+    at: 1798106401
+    headers: { Stripe-Signature: "t=1798106400,v1=d5b36f60574bdfd232579cc2d7013dfa47d190e1e06ec0f7ecfb1130a4d8f694" }
+    body: '{"id":"evt_velpayInvented1","object":"event","api_version":"2026-12-16.endive","created":1798106398,"data":{"object":{"id":"cs_test_velpayInvented1","object":"checkout.session","amount_subtotal":1000,"amount_total":1000,"client_reference_id":"00000000-0000-4000-8000-0000000000aa","created":1798105800,"currency":"usd","customer_details":null,"expires_at":1798107660,"livemode":false,"mode":"payment","payment_intent":null,"payment_status":"unpaid","status":"expired","ui_mode":"embedded_page","url":null}},"livemode":false,"pending_webhooks":1,"request":{"id":null,"idempotency_key":null},"type":"checkout.session.expired"}'
+    verdict: expired
+    amount: 1000
+    currency: USD
+  - call: callback
+    source: documented
+    origin: "[C] a refund: a charge, no session"
+    order: 00000000-0000-4000-8000-0000000000aa
+    at: 1798106401
+    headers: { Stripe-Signature: "t=1798106400,v1=0c85c8ed91d1dbc658e832cf96117aaf3070797fc0a39c689e4d250907ba08ac" }
+    body: '{"id":"evt_velpayInvented1","object":"event","api_version":"2026-12-16.endive","created":1798106398,"data":{"object":{"id":"ch_velpayInvented1","object":"charge","amount":1000,"amount_refunded":1000,"currency":"usd","paid":true,"refunded":true,"status":"succeeded"}},"livemode":false,"pending_webhooks":1,"request":{"id":null,"idempotency_key":null},"type":"charge.refunded"}'
+    verdict: not_ours
+    amount: null
+    currency: null
+  - call: status
+    source: documented
+    origin: "[S] a session open"
+    order: 00000000-0000-4000-8000-0000000000aa
+    http_status: 200
+    body: '{"id":"cs_test_velpayInvented1","object":"checkout.session","amount_subtotal":1000,"amount_total":1000,"client_reference_id":"00000000-0000-4000-8000-0000000000aa","created":1798105800,"currency":"usd","customer_details":null,"expires_at":1798107660,"livemode":false,"mode":"payment","payment_intent":null,"payment_status":"unpaid","status":"open","ui_mode":"embedded_page","url":null,"client_secret":"cs_test_velpayInvented1_secret_x"}'
+    verdict: pending
+    amount: 1000
+    currency: USD
+  - call: status
+    source: documented
+    origin: "[S], [C] a session paid, nothing given back"
+    order: 00000000-0000-4000-8000-0000000000aa
+    http_status: 200
+    body: '{"id":"cs_test_velpayInvented1","object":"checkout.session","amount_subtotal":1000,"amount_total":1000,"client_reference_id":"00000000-0000-4000-8000-0000000000aa","created":1798105800,"currency":"usd","customer_details":null,"expires_at":1798107660,"livemode":false,"mode":"payment","payment_intent":{"id":"pi_velpayInvented1","object":"payment_intent","amount":1000,"currency":"usd","status":"succeeded","latest_charge":{"id":"ch_velpayInvented1","object":"charge","amount":1000,"amount_refunded":0,"currency":"usd","paid":true,"refunded":false,"status":"succeeded"}},"payment_status":"paid","status":"complete","ui_mode":"embedded_page","url":null}'
+    verdict: approved
+    amount: 1000
+    currency: USD
+  - call: status
+    source: documented
+    origin: "[S], [C] a session paid and given back whole"
+    order: 00000000-0000-4000-8000-0000000000aa
+    http_status: 200
+    body: '{"id":"cs_test_velpayInvented1","object":"checkout.session","amount_subtotal":1000,"amount_total":1000,"client_reference_id":"00000000-0000-4000-8000-0000000000aa","created":1798105800,"currency":"usd","customer_details":null,"expires_at":1798107660,"livemode":false,"mode":"payment","payment_intent":{"id":"pi_velpayInvented1","object":"payment_intent","amount":1000,"currency":"usd","status":"succeeded","latest_charge":{"id":"ch_velpayInvented1","object":"charge","amount":1000,"amount_refunded":1000,"currency":"usd","paid":true,"refunded":true,"status":"succeeded"}},"payment_status":"paid","status":"complete","ui_mode":"embedded_page","url":null}'
+    verdict: declined
+    amount: 1000
+    currency: USD
+  - call: status
+    source: documented
+    origin: "[S], [C] a session paid and given back in part"
+    order: 00000000-0000-4000-8000-0000000000aa
+    http_status: 200
+    body: '{"id":"cs_test_velpayInvented1","object":"checkout.session","amount_subtotal":1000,"amount_total":1000,"client_reference_id":"00000000-0000-4000-8000-0000000000aa","created":1798105800,"currency":"usd","customer_details":null,"expires_at":1798107660,"livemode":false,"mode":"payment","payment_intent":{"id":"pi_velpayInvented1","object":"payment_intent","amount":1000,"currency":"usd","status":"succeeded","latest_charge":{"id":"ch_velpayInvented1","object":"charge","amount":1000,"amount_refunded":400,"currency":"usd","paid":true,"refunded":false,"status":"succeeded"}},"payment_status":"paid","status":"complete","ui_mode":"embedded_page","url":null}'
+    verdict: order_odd
+    amount: null
+    currency: null
+  - call: status
+    source: documented
+    origin: "[S] a session paid, its charge not in the answer"
+    order: 00000000-0000-4000-8000-0000000000aa
+    http_status: 200
+    body: '{"id":"cs_test_velpayInvented1","object":"checkout.session","amount_subtotal":1000,"amount_total":1000,"client_reference_id":"00000000-0000-4000-8000-0000000000aa","created":1798105800,"currency":"usd","customer_details":null,"expires_at":1798107660,"livemode":false,"mode":"payment","payment_intent":"pi_velpayInvented1","payment_status":"paid","status":"complete","ui_mode":"embedded_page","url":null}'
+    verdict: order_odd
+    amount: null
+    currency: null
+  - call: status
+    source: documented
+    origin: "[S] a session past its term"
+    order: 00000000-0000-4000-8000-0000000000aa
+    http_status: 200
+    body: '{"id":"cs_test_velpayInvented1","object":"checkout.session","amount_subtotal":1000,"amount_total":1000,"client_reference_id":"00000000-0000-4000-8000-0000000000aa","created":1798105800,"currency":"usd","customer_details":null,"expires_at":1798107660,"livemode":false,"mode":"payment","payment_intent":null,"payment_status":"unpaid","status":"expired","ui_mode":"embedded_page","url":null}'
+    verdict: expired
+    amount: 1000
+    currency: USD
+  - call: status
+    source: documented
+    origin: "[E] no such session: an id the agent gave itself, so another account's key"
+    order: 00000000-0000-4000-8000-0000000000aa
+    http_status: 404
+    body: '{"error":{"code":"resource_missing","type":"invalid_request_error","param":"session"}}'
+    verdict: order_odd
+    amount: null
+    currency: null

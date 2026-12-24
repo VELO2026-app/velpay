@@ -203,8 +203,9 @@ const AGAIN = ["agent_unavailable", "too_many_attempts", "attempt_open"];
 // The answer of POST /v1/page/payment as the next step: open the agent's
 // page outside (external) or here (frame); ask for the invoice again
 // (no_method: the channels changed); the channels again with a text
-// (AGAIN); a refusal; a failure. An embedded widget is the first agent's
-// card (DM-262): not opened here.
+// (AGAIN); a refusal; a failure. ``embedded`` -- the agent's form put up by
+// a script: ``key`` and ``session`` open it, in a document of its own
+// (DM-372, embedded.js); the page itself only goes there.
 export function readPayment(status, body, hosts) {
   if (status === 422) {
     const found = refusal(body);
@@ -220,10 +221,22 @@ export function readPayment(status, body, hosts) {
     return { screen: "failure" };
   }
   const action = body.action;
+  if (!isText(body.payment) || action === null || typeof action !== "object") {
+    return { screen: "failure" };
+  }
+  if (action.kind === "embedded") {
+    const params = action.params;
+    const sound =
+      params !== null &&
+      typeof params === "object" &&
+      isText(params.key) &&
+      isText(params.session) &&
+      (action.url === null || action.url === undefined);
+    return sound
+      ? { screen: "embedded", key: params.key, session: params.session }
+      : { screen: "failure" };
+  }
   if (
-    !isText(body.payment) ||
-    action === null ||
-    typeof action !== "object" ||
     !(action.kind === "external" || action.kind === "frame") ||
     !agentAddress(action.url, hosts) ||
     !noParams(action.params)
@@ -279,7 +292,7 @@ export function next(state, event) {
       return { ...state, busy: true, chosen: event.channel };
     case "payment": {
       const result = event.result;
-      if (result.screen === "external" || result.screen === "frame") {
+      if (["external", "frame", "embedded"].includes(result.screen)) {
         return {
           screen: "wait",
           busy: false,
@@ -349,4 +362,28 @@ export function afterPayment(state, hasParent) {
     navigate: null,
     signals: [openExternalSignal(state.invoice.key, action.url)],
   };
+}
+
+// The document of an embedded form of a channel (app/page_view.py), the
+// token in the fragment as the page got it.
+export function embeddedAddress(channel, token) {
+  return `/v1/page/embedded/${encodeURIComponent(channel)}#${token}`;
+}
+
+// Whether an address is of the sources of scripts the server named --
+// https://host, https://*.host --: the only ones that become a script.
+export function ofSources(address, sources) {
+  let found;
+  try {
+    found = new URL(address);
+  } catch {
+    return false; // no address at all
+  }
+  return sources.some((source) => {
+    if (source.startsWith("https://*.")) {
+      return found.protocol === "https:" && found.port === "" &&
+        found.hostname.endsWith(source.slice("https://*".length));
+    }
+    return found.origin === source;
+  });
 }

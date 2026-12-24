@@ -16,7 +16,18 @@ as a whole.
   delay, by ``page.js`` at once on a failure; ``page.js`` hides it as it
   starts (DM-277: the page is never blank; DM-281: never a failure on a page
   that loads slowly);
-* ``GET /page.css``, ``/logic.js``, ``/page.js`` -- the files;
+* ``GET /page.css``, ``/logic.js``, ``/page.js``, ``/v1/page/embedded.js`` --
+  the files;
+* ``GET /v1/page/embedded/<channel>`` -- ``embedded.html``, the document of
+  the form an agent has the page put up itself (DM-372), under a policy with
+  that agent's sources (``embedded_policy``). A browser takes the policy of a
+  document once, with it, and the page learns the way to pay only after the
+  person chose: so the form has a document of its own, the page gives it its
+  place in the same window, and ``GET /`` holds no source of such an agent.
+  What the document needs to call the agent's script by is in its ``meta``;
+  the key and the session it asks for itself. A channel with no such form --
+  the same document with no agent in it: it shows a failure, never a blank
+  page;
 * ``GET /v1/page/texts?lang=<tag>`` -- ``{"lang", "texts", "logo"}``: the
   texts of the language the server chose (``app.brand``, contract 8.2) and
   whether the Brand has a logo; nothing else is asked -- the token never
@@ -50,6 +61,7 @@ from fastapi.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.agents.boundary import Connections
+from app.agents.interface import EmbeddedForm
 from app.brand import NEUTRAL, Brand
 from app.invoices import LANG, LANG_MAX
 
@@ -59,6 +71,7 @@ FILES: Final = {
     "/page.css": ("page.css", "text/css; charset=utf-8"),
     "/logic.js": ("logic.js", "text/javascript; charset=utf-8"),
     "/page.js": ("page.js", "text/javascript; charset=utf-8"),
+    "/v1/page/embedded.js": ("embedded.js", "text/javascript; charset=utf-8"),
 }
 
 PAGE_PATHS: Final = frozenset({"/", *FILES, "/brand/skin.css", "/brand/logo.svg"})
@@ -75,6 +88,15 @@ LOGO_POLICY: Final = "default-src 'none'; style-src 'unsafe-inline'"
 ORIGIN_MARK: Final = "__VELPAY_PRODUCT_ORIGIN__"
 HOSTS_MARK: Final = "__VELPAY_AGENT_HOSTS__"
 FAILURE_MARK: Final = "__VELPAY_FAILURE__"
+CHANNEL_MARK: Final = "__VELPAY_CHANNEL__"
+FORM_MARKS: Final = {
+    "__VELPAY_SCRIPT__": "script",
+    "__VELPAY_START__": "start",
+    "__VELPAY_CREATE__": "create",
+    "__VELPAY_OPTION__": "option",
+}
+"""The marks of ``embedded.html`` and the names of ``EmbeddedForm``."""
+SCRIPTS_MARK: Final = "__VELPAY_SCRIPTS__"
 
 router = APIRouter()
 
@@ -88,20 +110,29 @@ class PageView:
     connections: Connections
     index: str
     files: Mapping[str, bytes]
+    document: str
+    forms: Mapping[str, EmbeddedForm]
+    """The embedded form of each channel of the profile that has one."""
 
 
-def read_page() -> tuple[str, dict[str, bytes]]:
-    """``index.html`` with its two marks of a request and the page's files,
-    read once at the start: a file missing stops the start, not a request.
-    The mark of the failure's text is set in here, once: the neutral text is
-    the same for every request."""
-    index = (STATIC / "index.html").read_text(encoding="utf-8")
-    for mark in (ORIGIN_MARK, HOSTS_MARK, FAILURE_MARK):
-        if index.count(mark) != 1:
-            raise RuntimeError(f"index.html holds {mark} not once")
-    index = index.replace(FAILURE_MARK, html.escape(NEUTRAL["failure"], quote=True))
+def _document(name: str, marks: Collection[str]) -> str:
+    """A document with its marks of a request, read once at the start; the
+    mark of the failure's text is set in here, once: the neutral text is the
+    same for every request."""
+    text = (STATIC / name).read_text(encoding="utf-8")
+    for mark in (*marks, FAILURE_MARK):
+        if text.count(mark) != 1:
+            raise RuntimeError(f"{name} holds {mark} not once")
+    return text.replace(FAILURE_MARK, html.escape(NEUTRAL["failure"], quote=True))
+
+
+def read_page() -> tuple[str, str, dict[str, bytes]]:
+    """``index.html``, ``embedded.html`` and the page's files, read once at
+    the start: a file missing stops the start, not a request."""
+    index = _document("index.html", (ORIGIN_MARK, HOSTS_MARK))
+    document = _document("embedded.html", (CHANNEL_MARK, SCRIPTS_MARK, *FORM_MARKS))
     files = {path: (STATIC / name).read_bytes() for path, (name, _) in FILES.items()}
-    return index, files
+    return index, document, files
 
 
 def origin(product_origin: str) -> str:
@@ -109,23 +140,39 @@ def origin(product_origin: str) -> str:
     return product_origin.removesuffix("/")
 
 
-def policy(product_origin: str, hosts: Collection[str]) -> str:
-    """The policy of the page's content (``Content-Security-Policy``)."""
-    frames = " ".join(f"https://{host}" for host in sorted(hosts)) or "'none'"
+def _policy(product_origin: str, sources: Mapping[str, Collection[str]]) -> str:
+    """The policy of a document of the page: velpay's own and ``sources``."""
+
+    def of(directive: str, *own: str) -> str:
+        return " ".join((directive, *own, *sources.get(directive, ())))
+
     return "; ".join(
         (
             "default-src 'none'",
-            "script-src 'self'",
+            of("script-src", "'self'"),
             "style-src 'self'",
-            "img-src 'self'",
-            "connect-src 'self'",
-            f"frame-src {frames}",
+            of("img-src", "'self'"),
+            of("connect-src", "'self'"),
+            of("frame-src") if sources.get("frame-src") else "frame-src 'none'",
             f"frame-ancestors {origin(product_origin)}",
             "form-action 'none'",
             "base-uri 'none'",
             "require-trusted-types-for 'script'",
         )
     )
+
+
+def policy(product_origin: str, hosts: Collection[str]) -> str:
+    """The policy of the page's content (``Content-Security-Policy``)."""
+    return _policy(
+        product_origin, {"frame-src": [f"https://{host}" for host in sorted(hosts)]}
+    )
+
+
+def embedded_policy(product_origin: str, form: EmbeddedForm | None) -> str:
+    """The policy of the document of an embedded form: the agent's sources in
+    it, of this document alone."""
+    return _policy(product_origin, {} if form is None else form.sources)
 
 
 @router.get("/")
@@ -147,6 +194,25 @@ def _file(request: Request, path: str) -> Response:
     return Response(view.files[path], media_type=FILES[path][1])
 
 
+@router.get("/v1/page/embedded/{channel}")
+async def embedded(request: Request, channel: str) -> Response:
+    view: PageView = request.app.state.page_view
+    form = view.forms.get(channel)
+    given = {CHANNEL_MARK: "" if form is None else channel, SCRIPTS_MARK: ""}
+    if form is not None:
+        given[SCRIPTS_MARK] = " ".join(form.sources["script-src"])
+    for mark, name in FORM_MARKS.items():
+        given[mark] = "" if form is None else getattr(form, name)
+    body = view.document
+    for mark, value in given.items():
+        body = body.replace(mark, html.escape(value, quote=True))
+    return Response(
+        body,
+        media_type="text/html; charset=utf-8",
+        headers={"Content-Security-Policy": embedded_policy(view.product_origin, form)},
+    )
+
+
 @router.get("/page.css")
 async def page_css(request: Request) -> Response:
     return _file(request, "/page.css")
@@ -160,6 +226,11 @@ async def logic_js(request: Request) -> Response:
 @router.get("/page.js")
 async def page_js(request: Request) -> Response:
     return _file(request, "/page.js")
+
+
+@router.get("/v1/page/embedded.js")
+async def embedded_js(request: Request) -> Response:
+    return _file(request, "/v1/page/embedded.js")
 
 
 @router.get("/v1/page/texts")

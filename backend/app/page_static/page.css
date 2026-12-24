@@ -124,3 +124,7 @@ html.framed #frame {
   background: var(--velpay-background);
   color: var(--velpay-text);
 }
+
+/* The agent's form its script puts up (DM-372, embedded.html). */
+html.embedded main { max-width: none; padding: 0; }
+#code { margin: 0.25rem 0 0; color: var(--velpay-error); font-size: 0.8125rem; }

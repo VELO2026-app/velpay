@@ -3,7 +3,9 @@
 ``create_payment`` -- the request of ``create``, its address of the agent's
 page; its host is judged by the boundary alone (``external_hosts``). An
 answer with no address is ``FormError``: the boundary tells it by the HTTP
-status -- below 5xx, the agent's word of one order, not counted.
+status -- below 5xx, the agent's word of one order, not counted. An agent
+whose form the page puts up itself (``Embedded``, DM-372) gives no address:
+the action holds the key made for the browser and what opens this one form.
 
 A body is read in two steps (DM-278). Confirmed or not: JSON of an object,
 every signed field a string or a number, the signature -- anything wrong, of
@@ -22,6 +24,34 @@ nothing else of the body is kept.
 "Not found" is read before the table (DM-308): the code of "no such order"
 with a status not seen is ``OrderOdd`` -- ``Unknown`` ends an attempt in
 time, and the table alone would take such an answer for an outcome.
+
+An agent that knows its orders by its own id alone (``ByOrder``, DM-372) is
+asked by the id its creation gave: no id -- ``NotAsked``, and nobody is
+called; "not found" of an id it gave itself -- ``OrderOdd``: the key is of
+another account or mode, and the payment may be paid (TZ 10.9). ``repeat`` --
+the creation sent again, the same to the byte: what it holds of time is
+counted from the attempt.
+
+A body signed whole in a header (``HeaderSignature``) is checked before it is
+read as JSON, its moment within ``tolerance_s`` of now; an answer the agent
+does not sign (``AnswerTrusted``) is its word by TLS and velpay's key, and the
+form lets no callback be read so.
+
+KNOWN CEILING (DM-372): a payment refunded before the first question of the
+reconciliation becomes ``approved``.
+1. Mechanics: an event of a payment made is the picture of its moment; where
+   the agent names a refund in the answer to ``status`` alone, a callback taken
+   after the refund moves a ``pending`` payment to ``approved``. Only a payment
+   already at an unpaid end is asked again first (DM-288).
+2. Status: acknowledged by design.
+3. Task: none -- the agent's own refunds are switched off in its cabinet, and
+   a refund by hand follows TZ 9.7; after ``approved`` a refund changes no
+   status anyway (TZ 13.3).
+4. Trigger: a payment ``approved`` whose refund at the agent is older than its
+   ``invoice.paid``.
+5. Agreed fix: none agreed yet -- the trigger brings it to the owner.
+6. Rejected: asking ``status`` before every ``approved`` callback -- the
+   agent's network would stand between its money and the invoice.
 """
 
 import hmac
@@ -37,14 +67,18 @@ from app.agents.bricks.form import (
     PAGES,
     AgentFile,
     Asked,
+    Bearer,
     Const,
     Created,
+    Header,
+    HeaderSignature,
     Moment,
     NotFoundByField,
     NotFoundByHttp,
     Param,
     Payment,
     Reading,
+    ReadSignature,
     Reference,
     ReplyEmpty,
     RowResult,
@@ -58,12 +92,14 @@ from app.agents.bricks.money import (
     number,
     to_agent,
 )
-from app.agents.bricks.signature import sign
+from app.agents.bricks.signature import sign, sign_bytes
 from app.agents.interface import (
     CallbackRefused,
     Connection,
     HttpClient,
+    NotAsked,
     NotOurs,
+    Ordered,
     OrderOdd,
     PageAction,
     PaymentRequest,
@@ -140,6 +176,23 @@ def _at(found: dict[str, object], path: str) -> object:
     return value
 
 
+def _word(value: object) -> str | None:
+    """A field as a column of the outcomes: a string or a number as its text,
+    a truth of JSON as JSON writes it; anything else has no value."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value) if isinstance(value, str) else None
+
+
+def _order(found: dict[str, object], path: str) -> str | None:
+    """The agent's own id of an order, or ``None``: it goes into an address,
+    so one of dots alone, a step up, is none."""
+    value = _at(found, path)
+    if type(value) is not str or not value.strip("."):
+        return None
+    return value
+
+
 def _is_number(text: str | None, expected: int) -> bool:
     """A code by its value, a number or a string alike."""
     try:
@@ -151,7 +204,7 @@ def _is_number(text: str | None, expected: int) -> bool:
 def outcome_row(agent: AgentFile, columns: Mapping[str, str | None]) -> int | None:
     """The first row of the table whose every column is exactly as written."""
     for index, row in enumerate(agent.outcomes.rows):
-        if all(columns[name] == value for name, value in row.when.items()):
+        if all(columns.get(name) == value for name, value in row.when.items()):
             return index
     return None
 
@@ -184,9 +237,14 @@ class Reader:
         rule = self._agent.signature
         return sign(self._key, parts, rule.separator, rule.hash)
 
-    def read_callback(self, body: bytes) -> Verified | NotOurs | CallbackRefused:
+    def read_callback(
+        self, body: bytes, headers: Mapping[str, str], at: int
+    ) -> Verified | NotOurs | CallbackRefused:
+        """``at`` -- now, seconds of Unix time."""
         reading = self._agent.readings[self._agent.callback.read]
         try:
+            if isinstance(reading.signature, HeaderSignature):
+                self._signed_whole(body, headers, reading.signature, at)
             confirmed = self._confirmed(_json(body), reading)
         except Exception:  # nothing is confirmed yet: no kind is the agent's
             return CallbackRefused(reason="unconfirmed")
@@ -210,6 +268,8 @@ class Reader:
         status = self._agent.status
         missing = status.not_found
         if isinstance(missing, NotFoundByHttp) and http_status == missing.status:
+            if status.by_order is not None:  # an id the agent gave itself
+                return OrderOdd(payment_id=payment_id)
             return Unknown(payment_id=payment_id)
         if http_status != 200:
             raise FormError(f"the status answered {http_status}")
@@ -258,23 +318,52 @@ class Reader:
         and the like are no ``Exception`` and pass."""
         try:
             rule = reading.signature
-            parts = [_text(_at(found, path), path) for path in rule.of]
-            given = _at(found, rule.path)
-            if not isinstance(given, str):
-                raise _UnconfirmedError("no signature")
-            if not hmac.compare_digest(self._sign(parts), given):
-                raise _UnconfirmedError("the signature does not hold")
+            if isinstance(rule, ReadSignature):
+                parts = [_text(_at(found, path), path) for path in rule.of]
+                given = _at(found, rule.path)
+                if not isinstance(given, str):
+                    raise _UnconfirmedError("no signature")
+                if not hmac.compare_digest(self._sign(parts), given):
+                    raise _UnconfirmedError("the signature does not hold")
         except _UnconfirmedError:
             raise
         except Exception as error:  # any kind on the way: still unconfirmed
             raise _UnconfirmedError(type(error).__name__) from None
         columns = {
-            name: str(value) if isinstance(value, str) else None
-            for name, value in (
-                (name, _at(found, path)) for name, path in reading.columns.items()
-            )
+            name: _word(_at(found, path)) for name, path in reading.columns.items()
         }
         return _Confirmed(found, reading, columns)
+
+    def _signed_whole(
+        self, body: bytes, headers: Mapping[str, str], rule: HeaderSignature, at: int
+    ) -> None:
+        """The body as it came is signed in its header (DM-372), or
+        ``_UnconfirmedError``. Every signature given is compared: an agent
+        that changes its key signs with both for a while. A moment that is no
+        number raises on the way, as anything else not of the form."""
+        name = rule.header.lower()
+        given = [text for key, text in headers.items() if key.lower() == name]
+        if len(given) != 1:
+            raise _UnconfirmedError("no header of the signature")
+        moments: list[str] = []
+        signatures: list[str] = []
+        for entry in given[0].split(","):
+            mark, _, value = entry.strip().partition("=")
+            if mark == rule.time:
+                moments.append(value)
+            elif mark == rule.value:
+                signatures.append(value)
+        if len(moments) != 1:
+            raise _UnconfirmedError("no one moment of the signature")
+        whole = self._agent.signature
+        wanted = sign_bytes(
+            self._key, [moments[0].encode("ascii"), body], whole.separator, whole.hash
+        )
+        held = [hmac.compare_digest(wanted, one) for one in signatures]
+        if not any(held):
+            raise _UnconfirmedError("the signature does not hold")
+        if abs(at - int(moments[0])) > rule.tolerance_s:
+            raise _UnconfirmedError("the signature is not of now")
 
     def _note(self, confirmed: _Confirmed) -> None:
         log = confirmed.reading.log
@@ -311,8 +400,15 @@ class Reader:
             amount = from_agent(number(confirmed.text(reading.amount)), currency, form)
         except FormError as error:
             raise _OrderFormError(payment_id, str(error)) from None
+        order = None if reading.order is None else confirmed.text(reading.order)
+        if reading.order is not None and order is None:
+            raise _OrderFormError(payment_id, "no id of the agent's order")
         return Verified(
-            payment_id=payment_id, result=result, amount=amount, currency=currency
+            payment_id=payment_id,
+            result=result,
+            amount=amount,
+            currency=currency,
+            agent_order=order,
         )
 
 
@@ -324,6 +420,7 @@ class Agent(Reader):
     ) -> None:
         super().__init__(agent, connection)
         self._client = client
+        self._secrets: dict[str, str] = connection.secrets.model_dump(by_alias=True)
 
     # -- a request -------------------------------------------------------------
 
@@ -358,6 +455,22 @@ class Agent(Reader):
                 fields[name] = self._sign([str(fields[of]) for of in source.of])
         return fields
 
+    def _headers(self, given: Mapping[str, Header], reference: str) -> dict[str, str]:
+        """The headers of a request; a secret in one goes to a host of
+        ``key_hosts`` alone, by the form of the file."""
+        headers: dict[str, str] = {}
+        for name, source in given.items():
+            match source:
+                case Const():
+                    headers[name] = str(source.value)
+                case Param():
+                    headers[name] = str(self._params[source.name])
+                case Reference():
+                    headers[name] = reference
+                case Bearer():
+                    headers[name] = f"Bearer {self._secrets[source.key]}"
+        return headers
+
     def _payment(self, request: PaymentRequest) -> dict[str, str | int]:
         """The fields of a payment (``form.Payment``) in the agent's form."""
         agent = self._agent
@@ -371,40 +484,84 @@ class Agent(Reader):
             "item_name": request.item_name,
             "callback_url": request.callback_url,
             "lifetime_s": request.lifetime_s,
+            "expires_at": int(request.created_at.timestamp()) + request.lifetime_s,
         }
 
-    async def _post(
-        self, url: str, kind: str, fields: dict[str, str | int]
+    async def _send(
+        self,
+        url: str,
+        kind: str,
+        fields: dict[str, str | int],
+        headers: dict[str, str],
     ) -> tuple[int, bytes]:
         """The HTTP status and the body of the answer."""
         if kind == "json":
-            response = await self._client.post(url, json=fields)
+            response = await self._client.post(url, json=fields, headers=headers)
         else:
             texts = {name: str(value) for name, value in fields.items()}
-            response = await self._client.post(url, data=texts)
+            if kind == "get":
+                response = await self._client.get(url, params=texts, headers=headers)
+            else:
+                response = await self._client.post(url, data=texts, headers=headers)
         return response.status_code, response.content
 
     # -- a payment -------------------------------------------------------------
 
+    async def _created(self, request: PaymentRequest) -> tuple[int, bytes]:
+        """The creation of ``request``, the same however often it is sent."""
+        create, reference = self._agent.create, str(request.payment_id)
+        fields = self._fields(create.fields, reference, self._payment(request))
+        headers = self._headers(create.headers, reference)
+        return await self._send(create.url, create.kind, fields, headers)
+
     async def create_payment(self, request: PaymentRequest) -> PageAction:
-        create = self._agent.create
-        fields = self._fields(
-            create.fields, str(request.payment_id), self._payment(request)
-        )
-        http_status, body = await self._post(create.url, create.kind, fields)
+        create, embedded = self._agent.create, self._agent.embedded
+        http_status, body = await self._created(request)
         if http_status != 200:
             raise FormError(f"the creation answered {http_status}")
-        url = _at(_json(body), create.page)
-        if type(url) is not str:  # a number of JSON is ``_Number``, a str too
-            raise FormError("the creation gave no address of the agent's page")
-        return PageAction(kind=self._params[PAGES][request.method], url=url)
+        found = _json(body)
+        order = None if create.order is None else _order(found, create.order)
+        if create.order is not None and order is None:
+            raise FormError("the creation gave no id of the order")
+        opens = _at(found, embedded.session if embedded else create.page or "")
+        if type(opens) is not str:  # a number of JSON is ``_Number``, a str too
+            raise FormError("the creation gave nothing that opens the agent's form")
+        if embedded is None:
+            kind = self._params[PAGES][request.method]
+            return PageAction(kind=kind, url=opens, agent_order=order)
+        if not opens:
+            raise FormError("the creation gave nothing that opens the agent's form")
+        given = {"key": self._secrets[embedded.key], "session": opens}
+        return PageAction(kind="embedded", params=given, agent_order=order)
+
+    async def repeat(self, request: PaymentRequest) -> Ordered | Unknown | OrderOdd:
+        """Called of a type with ``create.repeat`` alone (``repeats_creation``)."""
+        create, payment_id = self._agent.create, request.payment_id
+        if create.repeat is None or create.order is None:
+            raise TypeError("the agent repeats no creation")
+        http_status, body = await self._created(request)
+        if http_status == 200:
+            order = _order(_json(body), create.order)
+            if order is None:
+                return OrderOdd(payment_id=payment_id)
+            return Ordered(payment_id=payment_id, agent_order=order)
+        if http_status in create.repeat.odd:
+            return OrderOdd(payment_id=payment_id)
+        if http_status != create.repeat.refused:
+            raise FormError(f"the creation repeated answered {http_status}")
+        reason = _at(_json(body), create.repeat.used.path)
+        if not isinstance(reason, str):
+            raise FormError("a refusal not of the agent's form")
+        if reason == create.repeat.used.value:
+            return OrderOdd(payment_id=payment_id)
+        return Unknown(payment_id=payment_id)
 
     # -- the callback ----------------------------------------------------------
 
     async def parse_callback(
         self, request: RawRequest
     ) -> Verified | NotOurs | CallbackRefused:
-        return self.read_callback(request.body)
+        return self.read_callback(request.body, request.headers, now())
 
     async def callback_reply(self, verdict: Verified | NotOurs) -> RawReply:
         reply = self._agent.callback.reply
@@ -424,17 +581,40 @@ class Agent(Reader):
 
     # -- reconciliation --------------------------------------------------------
 
+    async def _asked(self, reference: str, order: str | None) -> tuple[int, bytes]:
+        status = self._agent.status
+        fields = self._fields(status.fields, reference)
+        headers = self._headers(status.headers, reference)
+        url = status.url if order is None else status.url + order
+        return await self._send(url, status.kind, fields, headers)
+
     async def status(
         self, payment_id: uuid.UUID, agent_order: str | None = None
-    ) -> Verified | Unknown | OrderOdd:
-        """``agent_order`` is not read: the agent knows its orders by our
-        payment id and gives none of its own (DM-369)."""
-        status = self._agent.status
-        fields = self._fields(status.fields, str(payment_id))
-        http_status, body = await self._post(status.url, status.kind, fields)
-        return self.read_status(http_status, body, payment_id)
+    ) -> Verified | Unknown | OrderOdd | NotAsked:
+        """``agent_order`` is read for an agent asked by it alone
+        (``ByOrder``); any other knows its orders by our payment id."""
+        order = None
+        if self._agent.status.by_order is not None:
+            if agent_order is None:
+                return NotAsked(payment_id=payment_id)
+            order = agent_order
+        http_status, body = await self._asked(str(payment_id), order)
+        verdict = self.read_status(http_status, body, payment_id)
+        if (
+            isinstance(verdict, Verified)
+            and order is not None
+            and verdict.agent_order not in (None, order)
+        ):
+            return OrderOdd(payment_id=payment_id)
+        return verdict
 
     async def probe(self) -> None:
+        rule = self._agent.status
+        if rule.by_order is not None and isinstance(rule.not_found, NotFoundByHttp):
+            answered, _ = await self._asked(str(uuid.uuid4()), rule.by_order.probe)
+            if answered != rule.not_found.status:
+                raise FormError(f"the probe answered {answered}")
+            return
         answer = await self.status(uuid.uuid4())
         if not isinstance(answer, Unknown):
             raise FormError("an order that cannot exist was found")

@@ -2,6 +2,7 @@
   "$defs": {
     "CallbackSample": {
       "additionalProperties": false,
+      "description": "``headers`` and ``at``, the moment it is read, seconds of Unix time --\nof a body signed in a header alone.",
       "properties": {
         "amount": {
           "anyOf": [
@@ -15,6 +16,19 @@
           ],
           "description": "minor units; null where the verdict is not of money",
           "title": "Amount"
+        },
+        "at": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "At"
         },
         "body": {
           "title": "Body",
@@ -35,6 +49,15 @@
             }
           ],
           "title": "Currency"
+        },
+        "headers": {
+          "patternProperties": {
+            "^[A-Za-z][A-Za-z0-9-]{0,62}$": {
+              "type": "string"
+            }
+          },
+          "title": "Headers",
+          "type": "object"
         },
         "order": {
           "description": "the payment the body is of",

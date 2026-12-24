@@ -14,8 +14,9 @@ A package right under ``app.agents`` may declare ``STAND`` (a ``Stand``,
 DM-368): the measurement of an agent's embedded form on a test server.
 ``find_stand`` finds it by walking the packages and names none: it has its
 ``words.txt``, and there is one at most, for one page. It is no type of an
-agent -- no connection and no channel can be of it, and a type of the
-package under its name is refused by the loader.
+agent -- no connection and no channel can be of it; a type of the package may
+have its name (DM-372): the entry of its keys is ``stand-<name>``, never a
+connection's.
 """
 
 import importlib
@@ -34,12 +35,15 @@ from pydantic import Field as ModelField
 from pydantic.functional_validators import AfterValidator
 
 from app import agents
-from app.agents.bricks.adapter import Agent, Reader
+from app.agents.bricks.adapter import Agent, Reader, now
 from app.agents.bricks.form import (
+    DIRECTIVES,
     HOST,
     PAGES,
+    SOURCE,
     AgentFile,
     CallbackSample,
+    HeaderSignature,
     SamplesFile,
     StatusSample,
 )
@@ -48,6 +52,7 @@ from app.agents.interface import (
     AgentType,
     CallbackRefused,
     Connection,
+    EmbeddedForm,
     NotOurs,
     OrderOdd,
     Stand,
@@ -56,13 +61,6 @@ from app.agents.interface import (
 )
 
 DICTIONARY = "words.txt"
-
-SOURCE = re.compile(r"https://(?:\*\.)?(?P<host>[a-z0-9.-]+)")
-"""A source of a policy a ``Stand`` declares: https, a host or every name
-under it; no path, no port, never ``*`` alone."""
-
-DIRECTIVES = frozenset({"script-src", "frame-src", "connect-src", "img-src"})
-"""The directives a ``Stand`` declares sources of -- each of them."""
 
 
 @dataclass(frozen=True)
@@ -156,6 +154,7 @@ Text = Annotated[str, ModelField(min_length=1, max_length=255)]
 Secret = Annotated[str, ModelField(min_length=1)]
 KINDS: Final = {"text": Text, "domain": Annotated[str, AfterValidator(_domain)]}
 Page = Literal["frame", "external"]
+EmbeddedPage = Literal["embedded"]
 
 
 class _Given(BaseModel):
@@ -185,10 +184,11 @@ def _model(
     return create_model(title, __base__=base, **made)  # type: ignore[call-overload,no-any-return]
 
 
-def _pages(methods: frozenset[str]) -> object:
-    """``pages`` names exactly the agent's methods: no default, none more."""
+def _pages(methods: frozenset[str], *, embedded: bool) -> object:
+    """``pages`` names exactly the agent's methods: no default, none more; an
+    agent with an embedded form has no other way to it (DM-372)."""
 
-    def every(pages: dict[str, Page]) -> dict[str, Page]:
+    def every(pages: dict[str, str]) -> dict[str, str]:
         missing = sorted(methods - set(pages))
         extra = sorted(set(pages) - methods)
         if missing or extra:
@@ -198,7 +198,8 @@ def _pages(methods: frozenset[str]) -> object:
             )
         return pages
 
-    return Annotated[dict[str, Page], AfterValidator(every)]
+    kind = dict[str, EmbeddedPage] if embedded else dict[str, Page]
+    return Annotated[kind, AfterValidator(every)]
 
 
 def known_of(name: str, given: BaseModel) -> Known:
@@ -207,7 +208,8 @@ def known_of(name: str, given: BaseModel) -> Known:
         raise TypeError("not the file of an agent")
     methods = frozenset(given.methods)
     params: dict[str, object] = {n: KINDS[kind] for n, kind in given.params.items()}
-    params[PAGES] = _pages(methods)
+    form = given.embedded
+    params[PAGES] = _pages(methods, embedded=form is not None)
     secrets: dict[str, object] = dict.fromkeys(given.secrets, Secret)
     return Known(
         agent=AgentType(
@@ -220,9 +222,21 @@ def known_of(name: str, given: BaseModel) -> Known:
             person_fields=frozenset(given.person_fields),
             dropped_fields=frozenset(given.dropped_fields),
             timeouts={call: limit for call, limit in given.timeouts.items()},
+            repeats_creation=given.create.repeat is not None,
+            embedded=None
+            if form is None
+            else EmbeddedForm(
+                script=form.script,
+                start=form.start,
+                create=form.create,
+                option=form.option,
+                sources={name: tuple(some) for name, some in form.sources.items()},
+            ),
         ),
         words=frozenset(word.lower() for word in given.words),
-        data=given.model_dump(mode="json"),
+        # What the file says and no more: a field the form gained since leaves
+        # the fingerprint of a type that does not name it as it was (DM-372).
+        data=given.model_dump(mode="json", exclude_unset=True),
     )
 
 
@@ -241,7 +255,9 @@ def _came_to(
     body, order = sample.body.encode("utf-8"), uuid.UUID(sample.order)
     try:
         answer = (
-            reader.read_callback(body)
+            reader.read_callback(
+                body, sample.headers, now() if sample.at is None else sample.at
+            )
             if isinstance(sample, CallbackSample)
             else reader.read_status(sample.http_status, body, order)
         )
@@ -282,7 +298,15 @@ def sample_problems(known: Known, given: BaseModel, samples: BaseModel) -> list[
     reader = Reader(given, connection)
     problems: list[str] = []
     shown: set[int | None] = set()
+    whole = isinstance(given.readings[given.callback.read].signature, HeaderSignature)
     for number, sample in enumerate(samples.samples):
+        if isinstance(sample, CallbackSample) and (
+            (sample.at is not None) != whole or bool(sample.headers) != whole
+        ):
+            problems.append(
+                f"samples.{number}: headers and at are of a body signed in a header"
+            )
+            continue
         verdict, amount, currency, mine = _came_to(reader, sample)
         expected = (sample.verdict, sample.amount, sample.currency, True)
         if (verdict, amount, currency, mine) != expected:

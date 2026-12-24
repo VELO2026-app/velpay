@@ -12,6 +12,7 @@ import {
   afterPayment,
   agentInFrame,
   closeSignal,
+  embeddedAddress,
   formatAmount,
   initial,
   langFrom,
@@ -127,6 +128,12 @@ function signal(data) {
 }
 
 function act() {
+  if (state.action.screen === "embedded") {
+    // The form of this agent is in a document of its own, under a policy of
+    // its own (DM-372), in this same window: nothing to come back to here.
+    window.location.replace(embeddedAddress(state.chosen.id, token));
+    return;
+  }
   const step = afterPayment(state, inProduct);
   for (const data of step.signals) {
     signal(data);

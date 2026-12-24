@@ -16,11 +16,10 @@ with no network and no environment of the instance but the path):
 * a YAML file is one mapping, without a key twice;
 * each file has the form of its model (``app.configuration.models``);
 * a type of an agent (DM-371) is ``agents/<type>.yaml`` in the form of the
-  bricks (``app.agents.registry``), its timeouts lower than the core's, its
-  name not the one of a measurement of this build; every body of
-  ``agents/<type>.samples.yaml`` comes to the verdict it says, and every row
-  of the type's table that says ``approved`` is shown by one (TZ 10.1) -- at
-  the start as in the check: one reading;
+  bricks (``app.agents.registry``), its timeouts lower than the core's; every
+  body of ``agents/<type>.samples.yaml`` comes to the verdict it says, and
+  every row of the type's table that says ``approved`` is shown by one (TZ
+  10.1) -- at the start as in the check: one reading;
 * a connection's type is one of these, and its ``params`` pass the type's
   schema;
 * a channel names a connection of the set and a method of the connection's
@@ -77,12 +76,12 @@ from pydantic import BaseModel, ValidationError
 
 from app.agents.boundary import TIMEOUTS
 from app.agents.interface import Connection as AdapterConnection
+from app.agents.interface import EmbeddedForm
 from app.agents.registry import (
     AGENT_FILE,
     SAMPLES_FILE,
     Known,
     approved_rows,
-    discover_stand,
     known_of,
     sample_problems,
 )
@@ -158,6 +157,17 @@ class ActiveProfile:
         """The settings of a connection of the profile or a finishing one."""
         found = self.connections.get(ident)
         return found if found is not None else self.finishing[ident]
+
+    def forms(self) -> dict[str, EmbeddedForm]:
+        """The form the page puts up itself, by the channels of the profile
+        whose agent has one (DM-372)."""
+        found = {
+            channel.id: self.agents[
+                self.connections[channel.connection].type
+            ].agent.embedded
+            for channel in self.profile.channels
+        }
+        return {ident: form for ident, form in found.items() if form is not None}
 
     def let_go(self, ident: str) -> None:
         """A finishing connection with no payment started (DM-327): its entry
@@ -323,9 +333,6 @@ def _agent_type(
     if given is None:
         return None
     known = known_of(name, given)
-    stand = discover_stand()
-    if stand is not None and stand.name == name:
-        problems.append(f"{where}: the name of a measurement of this build")
     problems += [
         f"{where}: timeouts.{call}: more than the core's {TIMEOUTS[call]:g} s"
         for call, limit in known.agent.timeouts.items()

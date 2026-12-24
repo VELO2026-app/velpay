@@ -36,6 +36,8 @@ OPEN: Final = {
     "/page.js",
     "/brand/skin.css",
     "/brand/logo.svg",
+    "/v1/page/embedded.js",
+    "/v1/page/embedded/{channel}",
     "/v1/page/texts",
     "/v1/page/invoice",
     "/v1/page/payment",

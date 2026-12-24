@@ -203,7 +203,7 @@ def create_app(
     os.environ.pop(SECRETS_VARIABLE, None)
     settings = settings.model_copy(update={"connection_secrets": SecretStr("")})
     brand, problems = take_brand(settings)
-    index, files = read_page()
+    index, document, files = read_page()
     taken: dict[str, JsonValue] = {
         "skin": brand.skin != NEUTRAL_BRAND.skin,
         "logo": brand.logo is not None,
@@ -287,6 +287,8 @@ def create_app(
         connections=connections,
         index=index,
         files=files,
+        document=document,
+        forms=active.forms(),
     )
     if stand is not None and measured is not None:
         app.state.stand = make_stand(

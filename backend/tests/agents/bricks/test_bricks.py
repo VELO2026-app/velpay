@@ -17,7 +17,7 @@ import pytest
 
 from app.agents.bricks import adapter as module
 from app.agents.bricks.adapter import Agent, outcome_row
-from app.agents.bricks.form import AgentFile
+from app.agents.bricks.form import AgentFile, of_source
 from app.agents.bricks.money import FormError
 from app.agents.interface import (
     CallbackRefused,
@@ -242,3 +242,21 @@ def test_a_column_with_no_value_matches_no_row_that_names_it() -> None:
     assert outcome_row(file, {"state": "done", "step": None}) is None
     assert outcome_row(file, {"state": None, "step": "paid"}) is None
     assert outcome_row(file, {"state": "gone", "step": None}) == 3
+
+
+# -- a source of a policy (DM-372) ----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("source", "host", "taken"),
+    [
+        ("https://js.zz.example", "js.zz.example", True),
+        ("https://js.zz.example", "a.js.zz.example", False),
+        ("https://*.js.zz.example", "a.js.zz.example", True),
+        ("https://*.js.zz.example", "js.zz.example", False),
+        ("https://*.js.zz.example", "ajs.zz.example", False),
+        ("*", "js.zz.example", False),
+    ],
+)
+def test_a_source_takes_a_host(source: str, host: str, taken: bool) -> None:
+    assert of_source(source, host) is taken

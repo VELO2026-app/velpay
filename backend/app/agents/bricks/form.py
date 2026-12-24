@@ -12,7 +12,15 @@ is no string nor number, has no value.
 
 A field money stands on -- the reference, the amount, the currency, a column
 of the outcomes, a value the connection expects -- must be under the
-signature of the reading: what is not signed is not the agent's word.
+signature of the reading: what is not signed is not the agent's word. Three
+kinds of it (DM-372): a list of fields signed inside the body, the whole body
+signed in a header, and the word of the agent's own server to a question that
+carried velpay's key -- of an answer alone, never of a callback, which anyone
+may send.
+
+A secret goes out in one place, a header (``Bearer``), and only to a host of
+``key_hosts``; the one the page is given (``Embedded.key``) is never the one
+a request or a signature is made with.
 """
 
 import re
@@ -20,11 +28,14 @@ from collections.abc import Iterable, Mapping
 from typing import Annotated, Final, Literal, Self
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
     JsonValue,
     StringConstraints,
+    ValidationInfo,
+    field_validator,
     model_validator,
 )
 
@@ -57,6 +68,20 @@ Host = Annotated[
     ),
 ]
 Url = Annotated[str, StringConstraints(max_length=500)]
+HeaderName = Annotated[str, StringConstraints(pattern=r"^[A-Za-z][A-Za-z0-9-]{0,62}$")]
+Mark = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9]{1,20}$")]
+"""The name of an entry of a header: ``name=value``."""
+Identifier = Annotated[str, StringConstraints(pattern=r"^[A-Za-z][A-Za-z0-9]{0,62}$")]
+"""A name of the agent's script: read on an object, never evaluated."""
+OrderId = Annotated[
+    str, StringConstraints(pattern=r"^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,254}$")
+]
+SOURCE: Final = re.compile(r"https://(?P<any>\*\.)?(?P<host>[a-z0-9.-]+)")
+"""A source of a policy: https, a host or every name under it; no path, no
+port, never ``*`` alone."""
+DIRECTIVES: Final = frozenset({"script-src", "frame-src", "connect-src", "img-src"})
+"""The directives an embedded form has sources of -- each of them."""
+Directive = Literal["script-src", "frame-src", "connect-src", "img-src"]
 _URL: Final = re.compile(r"https://(?P<host>[^/?#]+)(?P<rest>[/?#]\S*)?")
 
 
@@ -71,12 +96,13 @@ def _twice(names: Iterable[str]) -> list[str]:
 
 # -- the signature (brick 1) and the amount (brick 3) --------------------------
 
-HashName = Literal["md5"]
+HashName = Literal["md5", "sha256"]
 
 
 class Signature(_Closed):
     """How the agent and velpay sign: the texts of the fields, in the order
-    each place names them, joined by ``separator``."""
+    each place names them, joined by ``separator``; of a body signed in a
+    header (``HeaderSignature``) -- its moment and the body."""
 
     kind: Literal["hmac"]
     hash: HashName
@@ -121,7 +147,9 @@ class Reference(_Closed):
 
 class Payment(_Closed):
     """A field of the payment asked for: ``amount`` in the agent's form,
-    ``method`` and ``lang`` in the agent's codes."""
+    ``method`` and ``lang`` in the agent's codes; ``expires_at`` -- the end of
+    the attempt, ``lifetime_s`` from its own moment, in seconds of Unix time:
+    the same in a creation repeated (DM-370)."""
 
     kind: Literal["payment"]
     field: Literal[
@@ -132,6 +160,7 @@ class Payment(_Closed):
         "item_name",
         "callback_url",
         "lifetime_s",
+        "expires_at",
     ]
 
 
@@ -148,6 +177,15 @@ class Signed(_Closed):
     of: list[Name] = Field(min_length=1)
 
 
+class Bearer(_Closed):
+    """A secret of the connection as ``Bearer <secret>``: of a header alone,
+    sent to a host of ``key_hosts`` alone."""
+
+    kind: Literal["bearer"]
+    key: Key
+
+
+Header = Annotated[Const | Param | Reference | Bearer, Field(discriminator="kind")]
 Asked = Annotated[
     Const | Param | Reference | Moment | Signed, Field(discriminator="kind")
 ]
@@ -170,18 +208,62 @@ def _signs(fields: Mapping[str, object], where: str) -> None:
             raise ValueError(f"{where}.{name} signs twice: {_twice(source.of)}")
 
 
+OUR_KEY: Final = frozenset({401, 403, 429})
+"""The statuses that say nothing of an order: velpay's key, or its pace."""
+
+
+class KeyUsed(_Closed):
+    """The agent's word that the key of the creation was used with another
+    request: the text ``value`` at ``path`` of its refusal."""
+
+    path: FieldPath
+    value: Name
+
+
+class Repeat(_Closed):
+    """A creation asked again with the same key (DM-370). The HTTP status
+    ``refused`` -- no order was made -- unless its body says the key was used:
+    an order may be there. ``odd`` -- the statuses that say neither."""
+
+    refused: int = Field(ge=400, le=499)
+    used: KeyUsed
+    odd: list[Annotated[int, Field(ge=400, le=499)]]
+
+    @model_validator(mode="after")
+    def _form(self) -> Self:
+        if self.refused in self.odd or _twice(map(str, self.odd)):
+            raise ValueError("repeat names a status twice")
+        strange = sorted(OUR_KEY & {self.refused, *self.odd})
+        if strange:
+            raise ValueError(f"repeat takes {strange} for a word of the order")
+        return self
+
+
 class Create(_Closed):
     """The creation of a payment: a POST whose answer, 200 and a JSON object,
-    holds the address of the agent's page at ``page``."""
+    holds the address of the agent's page at ``page`` -- or, with none, what
+    the embedded form is opened with (``Embedded.session``). ``order`` -- the
+    agent's own id of the order, where it knows its orders by it alone; then
+    ``repeat`` too, and the key of the creation in a header."""
 
     url: Url
     kind: Literal["form", "json"]
+    headers: dict[HeaderName, Header] = Field(default_factory=dict)
     fields: dict[Name, Created] = Field(min_length=1)
-    page: FieldPath
+    page: FieldPath | None = None
+    order: FieldPath | None = None
+    repeat: Repeat | None = None
 
     @model_validator(mode="after")
     def _form(self) -> Self:
         _signs(self.fields, "fields")
+        if (self.order is None) != (self.repeat is None):
+            raise ValueError("order and repeat are given together")
+        if self.repeat is not None:
+            if not any(isinstance(h, Reference) for h in self.headers.values()):
+                raise ValueError("a creation repeated has its key in a header")
+            if any(isinstance(f, Moment) for f in self.fields.values()):
+                raise ValueError("a creation repeated sends no moment of its own")
         return self
 
 
@@ -194,6 +276,39 @@ class ReadSignature(_Closed):
     kind: Literal["field"]
     path: FieldPath
     of: list[FieldPath] = Field(min_length=1)
+
+
+class HeaderSignature(_Closed):
+    """The whole body signed in a header of entries ``name=value`` joined by
+    commas: one ``time``, seconds of Unix time, and any number of ``value``,
+    one of which is the signature of that moment and the body
+    (``Signature``). A moment ``tolerance_s`` away from now, either way, is
+    refused: a body recorded is not sent again. The entries of other names
+    are not read."""
+
+    kind: Literal["header"]
+    header: HeaderName
+    time: Mark
+    value: Mark
+    tolerance_s: int = Field(ge=1, le=3600)
+
+    @model_validator(mode="after")
+    def _form(self) -> Self:
+        if self.time == self.value:
+            raise ValueError("time and value are one entry")
+        return self
+
+
+class AnswerTrusted(_Closed):
+    """An answer the agent does not sign: the word of its server, known by
+    TLS, to a question that carried velpay's key."""
+
+    kind: Literal["tls"]
+
+
+HowSigned = Annotated[
+    ReadSignature | HeaderSignature | AnswerTrusted, Field(discriminator="kind")
+]
 
 
 class Expected(_Closed):
@@ -212,31 +327,37 @@ class Logged(_Closed):
 
 
 class Reading(_Closed):
-    """How a body of the agent is read, a callback's or an answer's."""
+    """How a body of the agent is read, a callback's or an answer's;
+    ``order`` -- the agent's own id of the order it speaks of. ``columns`` --
+    of those of the outcomes, the ones this body has: a truth of JSON is the
+    text ``true`` or ``false``."""
 
-    signature: ReadSignature
+    signature: HowSigned
     expects: list[Expected]
     reference: FieldPath
     amount: FieldPath
     currency: FieldPath
+    order: FieldPath | None = None
     columns: dict[Key, FieldPath] = Field(min_length=1)
     log: Logged
 
     @model_validator(mode="after")
     def _form(self) -> Self:
-        twice = _twice(self.signature.of)
-        if twice:
-            raise ValueError(f"signature.of names twice: {twice}")
-        money = {
-            self.reference,
-            self.amount,
-            self.currency,
-            *self.columns.values(),
-            *(expected.path for expected in self.expects),
-        }
-        loose = sorted(money - set(self.signature.of))
-        if loose:
-            raise ValueError(f"money stands on {loose}, not under the signature")
+        if isinstance(self.signature, ReadSignature):
+            twice = _twice(self.signature.of)
+            if twice:
+                raise ValueError(f"signature.of names twice: {twice}")
+            money = {
+                self.reference,
+                self.amount,
+                self.currency,
+                *([] if self.order is None else [self.order]),
+                *self.columns.values(),
+                *(expected.path for expected in self.expects),
+            }
+            loose = sorted(money - set(self.signature.of))
+            if loose:
+                raise ValueError(f"money stands on {loose}, not under the signature")
         strange = sorted({self.log.status, self.log.reason} - set(self.columns))
         if strange:
             raise ValueError(f"log names {strange}, no column")
@@ -259,7 +380,8 @@ class NotFoundByField(_Closed):
 
 
 class NotFoundByHttp(_Closed):
-    """The agent has no such order: its answer has this HTTP status."""
+    """The agent has no such order: its answer has this HTTP status. Of an
+    order asked by the agent's own id it is no such thing (``ByOrder``)."""
 
     kind: Literal["http"]
     status: int = Field(ge=400, le=499)
@@ -268,18 +390,37 @@ class NotFoundByHttp(_Closed):
 NotFound = Annotated[NotFoundByField | NotFoundByHttp, Field(discriminator="kind")]
 
 
+class ByOrder(_Closed):
+    """The question by the agent's own id of the order (DM-372): the last
+    part of the address. velpay asks by an id the agent itself gave, so "not
+    found" is the word of another account or mode, never "there is no such
+    order": the order is odd and the payment is not closed by it (TZ 10.9).
+    ``probe`` -- an id no order has: there "not found" is the agent in
+    form."""
+
+    probe: OrderId
+
+
 class Status(_Closed):
-    """The question of an order: a POST, its answer read by ``read``."""
+    """The question of an order, its answer read by ``read``: a POST of a
+    form or of JSON, or a GET with ``fields`` in the query."""
 
     url: Url
-    kind: Literal["form", "json"]
+    kind: Literal["form", "json", "get"]
+    headers: dict[HeaderName, Header] = Field(default_factory=dict)
     fields: dict[Name, Asked] = Field(min_length=1)
+    by_order: ByOrder | None = None
     read: Key = Field(description="a name of readings")
     not_found: NotFound
 
     @model_validator(mode="after")
     def _form(self) -> Self:
         _signs(self.fields, "fields")
+        if self.by_order is not None:
+            if not self.url.endswith("/") or "?" in self.url or "#" in self.url:
+                raise ValueError("the address of a question by_order ends with /")
+            if not isinstance(self.not_found, NotFoundByHttp):
+                raise ValueError("by_order: not_found is by the HTTP status")
         return self
 
 
@@ -350,6 +491,56 @@ class Outcomes(_Closed):
         return self
 
 
+# -- the embedded form (brick 7) ------------------------------------------------
+
+
+def of_source(source: str, host: str) -> bool:
+    """Whether a source of a policy takes the scripts of ``host``."""
+    match = SOURCE.fullmatch(source)
+    if match is None:
+        return False
+    return host.endswith(f".{match['host']}") if match["any"] else host == match["host"]
+
+
+def _sources(given: dict[str, list[str]]) -> dict[str, list[str]]:
+    if set(given) != DIRECTIVES:
+        raise ValueError(f"the sources are of {sorted(DIRECTIVES)}, each")
+    for source in (one for some in given.values() for one in some):
+        match = SOURCE.fullmatch(source)
+        if match is None or HOST.match(match["host"]) is None:
+            raise ValueError(f"{source!r} is no source: https of a host")
+    return given
+
+
+class Embedded(_Closed):
+    """The agent's form the page itself puts up (DM-372), by its script:
+    ``window[start](<key>)[create]({[option]: async () => <session>})`` gives
+    the form and its ``mount(selector)`` shows it. Names alone: what is done
+    with them is velpay's (``app/page_static/embedded.js``).
+
+    ``key`` -- the secret of the connection made for the browser, the only
+    one the page is given; ``session`` -- where the answer to the creation
+    holds what opens this one form; ``sources`` -- the hosts of the policy of
+    the document the form is in."""
+
+    script: Url
+    start: Identifier
+    create: Identifier
+    option: Identifier
+    key: Key
+    session: FieldPath
+    sources: Annotated[dict[Directive, list[str]], AfterValidator(_sources)]
+
+    @model_validator(mode="after")
+    def _form(self) -> Self:
+        match = _URL.fullmatch(self.script)
+        if match is None or not any(
+            of_source(source, match["host"]) for source in self.sources["script-src"]
+        ):
+            raise ValueError("script is on no host of script-src")
+        return self
+
+
 # -- the agent -----------------------------------------------------------------
 
 
@@ -379,8 +570,13 @@ class AgentFile(_Closed):
         description="the parameters of a connection, beside pages"
     )
     secrets: list[Key] = Field(min_length=1)
+    embedded: Embedded | None = None
     external_hosts: list[Host] = Field(
-        min_length=1, description="the hosts of the agent's pages"
+        description="the hosts of the agent's pages: none of an embedded form"
+    )
+    key_hosts: list[Host] = Field(
+        default_factory=list,
+        description="the only hosts a request with a secret in a header goes to",
     )
     person_fields: list[Name] = Field(description="*** in the log's raw bodies")
     dropped_fields: list[Name] = Field(description="in no line of the log")
@@ -397,12 +593,21 @@ class AgentFile(_Closed):
     status: Status
     outcomes: Outcomes
 
+    @field_validator("external_hosts")
+    @classmethod
+    def _hosts(cls, given: list[str], info: ValidationInfo[None]) -> list[str]:
+        """None -- of an embedded form alone, and always of it: an agent's
+        page could be nowhere, or a host be told to the product for nothing."""
+        if "embedded" in info.data and bool(given) == bool(info.data["embedded"]):
+            raise ValueError("the hosts of a page: none with embedded, some without")
+        return given
+
     @model_validator(mode="after")
     def _names(self) -> Self:
         """Every name points at what is declared."""
         if PAGES in self.params:
             raise ValueError(f"params: {PAGES} is of every connection already")
-        for name in ("words", "secrets", "external_hosts"):
+        for name in ("words", "secrets", "external_hosts", "key_hosts"):
             twice = _twice(getattr(self, name))
             if twice:
                 raise ValueError(f"{name}: twice {twice}")
@@ -415,14 +620,17 @@ class AgentFile(_Closed):
             match = _URL.fullmatch(url)
             if match is None or HOST.match(match["host"]) is None:
                 raise ValueError(f"{where}.url is not https of a DNS name")
-        fields = [*self.create.fields.values(), *self.status.fields.values()]
+        fields: list[object] = [
+            *self.create.fields.values(),
+            *self.create.headers.values(),
+            *self.status.fields.values(),
+            *self.status.headers.values(),
+        ]
         if isinstance(self.callback.reply, ReplyJson):
             fields += self.callback.reply.fields.values()
         asked = {s.name for s in fields if isinstance(s, Param)}
         for reading in self.readings.values():
             asked |= {expected.param for expected in reading.expects}
-            if set(reading.columns) != set(self.outcomes.columns):
-                raise ValueError("a reading has not exactly the columns of outcomes")
         strange = sorted(asked - set(self.params))
         if strange:
             raise ValueError(f"{strange} is no parameter")
@@ -432,13 +640,73 @@ class AgentFile(_Closed):
         ):
             if read not in self.readings:
                 raise ValueError(f"{where}.read: {read!r} is no reading")
+        self._columns()
         missing = self.status.not_found
         if isinstance(missing, NotFoundByField):
             named = {missing.column, *missing.when}
-            strange = sorted(named - set(self.outcomes.columns))
+            strange = sorted(named - set(self.readings[self.status.read].columns))
             if strange:
                 raise ValueError(f"status.not_found names {strange}, no column")
+        self._keys()
+        self._page()
         return self
+
+    def _columns(self) -> None:
+        """The columns of the bodies velpay reads are those of the outcomes,
+        and every row is one a body of them can fall in."""
+        read = [
+            set(self.readings[name].columns)
+            for name in (self.callback.read, self.status.read)
+        ]
+        every = set().union(*read)
+        strange = sorted(every - set(self.outcomes.columns))
+        if strange:
+            raise ValueError(f"a reading has {strange}, no column of outcomes")
+        loose = sorted(set(self.outcomes.columns) - every)
+        if loose:
+            raise ValueError(f"outcomes.columns: {loose} is in no reading")
+        for number, row in enumerate(self.outcomes.rows):
+            if not any(set(row.when) <= columns for columns in read):
+                raise ValueError(f"rows.{number} is of no reading's columns")
+
+    def _keys(self) -> None:
+        """Where a secret goes, and what is taken for the agent's word."""
+        keys: set[str] = set()
+        for where, request in (("create", self.create), ("status", self.status)):
+            carried = {h.key for h in request.headers.values() if isinstance(h, Bearer)}
+            names = [name.lower() for name in request.headers]
+            if _twice(names):
+                raise ValueError(f"{where}.headers: twice {_twice(names)}")
+            keys |= carried
+            match = _URL.fullmatch(request.url)
+            if carried and match is not None and match["host"] not in self.key_hosts:
+                raise ValueError(f"{where}.url is on no host of key_hosts")
+        if self.key_hosts and not keys:
+            raise ValueError("key_hosts: no request carries a secret")
+        strange = sorted(keys - set(self.secrets))
+        if strange:
+            raise ValueError(f"{strange} is no secret")
+        if isinstance(self.readings[self.callback.read].signature, AnswerTrusted):
+            raise ValueError("a callback is never read by tls: anyone may send it")
+        asked = self.readings[self.status.read].signature
+        if isinstance(asked, HeaderSignature):
+            raise ValueError("an answer is not read by a header")
+        if isinstance(asked, AnswerTrusted) and not any(
+            isinstance(header, Bearer) for header in self.status.headers.values()
+        ):
+            raise ValueError("an answer read by tls is to a question with a key")
+        if (self.create.order is None) != (self.status.by_order is None):
+            raise ValueError("create.order and status.by_order are given together")
+        if self.embedded is not None:
+            if self.embedded.key not in self.secrets:
+                raise ValueError(f"embedded.key: {self.embedded.key!r} is no secret")
+            if self.embedded.key in {*keys, self.signature.key}:
+                raise ValueError("embedded.key is a secret velpay asks or signs with")
+
+    def _page(self) -> None:
+        """One way to the agent's form: its page, or embedded."""
+        if (self.create.page is None) == (self.embedded is None):
+            raise ValueError("the form of the agent is create.page or embedded")
 
 
 # -- the samples ---------------------------------------------------------------
@@ -466,7 +734,12 @@ class _Sample(_Closed):
 
 
 class CallbackSample(_Sample):
+    """``headers`` and ``at``, the moment it is read, seconds of Unix time --
+    of a body signed in a header alone."""
+
     call: Literal["callback"]
+    headers: dict[HeaderName, str] = Field(default_factory=dict)
+    at: int | None = Field(default=None, ge=0)
 
 
 class StatusSample(_Sample):

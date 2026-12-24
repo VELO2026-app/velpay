@@ -30,6 +30,60 @@
       "title": "Amount",
       "type": "object"
     },
+    "AnswerTrusted": {
+      "additionalProperties": false,
+      "description": "An answer the agent does not sign: the word of its server, known by\nTLS, to a question that carried velpay's key.",
+      "properties": {
+        "kind": {
+          "const": "tls",
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "AnswerTrusted",
+      "type": "object"
+    },
+    "Bearer": {
+      "additionalProperties": false,
+      "description": "A secret of the connection as ``Bearer <secret>``: of a header alone,\nsent to a host of ``key_hosts`` alone.",
+      "properties": {
+        "key": {
+          "pattern": "^[A-Za-z][A-Za-z0-9]{0,62}$",
+          "title": "Key",
+          "type": "string"
+        },
+        "kind": {
+          "const": "bearer",
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "key"
+      ],
+      "title": "Bearer",
+      "type": "object"
+    },
+    "ByOrder": {
+      "additionalProperties": false,
+      "description": "The question by the agent's own id of the order (DM-372): the last\npart of the address. velpay asks by an id the agent itself gave, so \"not\nfound\" is the word of another account or mode, never \"there is no such\norder\": the order is odd and the payment is not closed by it (TZ 10.9).\n``probe`` -- an id no order has: there \"not found\" is the agent in\nform.",
+      "properties": {
+        "probe": {
+          "pattern": "^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,254}$",
+          "title": "Probe",
+          "type": "string"
+        }
+      },
+      "required": [
+        "probe"
+      ],
+      "title": "ByOrder",
+      "type": "object"
+    },
     "Callback": {
       "additionalProperties": false,
       "properties": {
@@ -97,7 +151,7 @@
     },
     "Create": {
       "additionalProperties": false,
-      "description": "The creation of a payment: a POST whose answer, 200 and a JSON object,\nholds the address of the agent's page at ``page``.",
+      "description": "The creation of a payment: a POST whose answer, 200 and a JSON object,\nholds the address of the agent's page at ``page`` -- or, with none, what\nthe embedded form is opened with (``Embedded.session``). ``order`` -- the\nagent's own id of the order, where it knows its orders by it alone; then\n``repeat`` too, and the key of the creation in a header.",
       "properties": {
         "fields": {
           "additionalProperties": {
@@ -141,6 +195,37 @@
           "title": "Fields",
           "type": "object"
         },
+        "headers": {
+          "patternProperties": {
+            "^[A-Za-z][A-Za-z0-9-]{0,62}$": {
+              "discriminator": {
+                "mapping": {
+                  "bearer": "#/$defs/Bearer",
+                  "const": "#/$defs/Const",
+                  "param": "#/$defs/Param",
+                  "reference": "#/$defs/Reference"
+                },
+                "propertyName": "kind"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/Const"
+                },
+                {
+                  "$ref": "#/$defs/Param"
+                },
+                {
+                  "$ref": "#/$defs/Reference"
+                },
+                {
+                  "$ref": "#/$defs/Bearer"
+                }
+              ]
+            }
+          },
+          "title": "Headers",
+          "type": "object"
+        },
         "kind": {
           "enum": [
             "form",
@@ -149,11 +234,44 @@
           "title": "Kind",
           "type": "string"
         },
+        "order": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "pattern": "^[^.\\s]+(\\.[^.\\s]+)*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Order"
+        },
         "page": {
-          "maxLength": 200,
-          "pattern": "^[^.\\s]+(\\.[^.\\s]+)*$",
-          "title": "Page",
-          "type": "string"
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "pattern": "^[^.\\s]+(\\.[^.\\s]+)*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Page"
+        },
+        "repeat": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Repeat"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "url": {
           "maxLength": 500,
@@ -164,10 +282,75 @@
       "required": [
         "url",
         "kind",
-        "fields",
-        "page"
+        "fields"
       ],
       "title": "Create",
+      "type": "object"
+    },
+    "Embedded": {
+      "additionalProperties": false,
+      "description": "The agent's form the page itself puts up (DM-372), by its script:\n``window[start](<key>)[create]({[option]: async () => <session>})`` gives\nthe form and its ``mount(selector)`` shows it. Names alone: what is done\nwith them is velpay's (``app/page_static/embedded.js``).\n\n``key`` -- the secret of the connection made for the browser, the only\none the page is given; ``session`` -- where the answer to the creation\nholds what opens this one form; ``sources`` -- the hosts of the policy of\nthe document the form is in.",
+      "properties": {
+        "create": {
+          "pattern": "^[A-Za-z][A-Za-z0-9]{0,62}$",
+          "title": "Create",
+          "type": "string"
+        },
+        "key": {
+          "pattern": "^[A-Za-z][A-Za-z0-9]{0,62}$",
+          "title": "Key",
+          "type": "string"
+        },
+        "option": {
+          "pattern": "^[A-Za-z][A-Za-z0-9]{0,62}$",
+          "title": "Option",
+          "type": "string"
+        },
+        "script": {
+          "maxLength": 500,
+          "title": "Script",
+          "type": "string"
+        },
+        "session": {
+          "maxLength": 200,
+          "pattern": "^[^.\\s]+(\\.[^.\\s]+)*$",
+          "title": "Session",
+          "type": "string"
+        },
+        "sources": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "propertyNames": {
+            "enum": [
+              "script-src",
+              "frame-src",
+              "connect-src",
+              "img-src"
+            ]
+          },
+          "title": "Sources",
+          "type": "object"
+        },
+        "start": {
+          "pattern": "^[A-Za-z][A-Za-z0-9]{0,62}$",
+          "title": "Start",
+          "type": "string"
+        }
+      },
+      "required": [
+        "script",
+        "start",
+        "create",
+        "option",
+        "key",
+        "session",
+        "sources"
+      ],
+      "title": "Embedded",
       "type": "object"
     },
     "Expected": {
@@ -191,6 +374,71 @@
         "param"
       ],
       "title": "Expected",
+      "type": "object"
+    },
+    "HeaderSignature": {
+      "additionalProperties": false,
+      "description": "The whole body signed in a header of entries ``name=value`` joined by\ncommas: one ``time``, seconds of Unix time, and any number of ``value``,\none of which is the signature of that moment and the body\n(``Signature``). A moment ``tolerance_s`` away from now, either way, is\nrefused: a body recorded is not sent again. The entries of other names\nare not read.",
+      "properties": {
+        "header": {
+          "pattern": "^[A-Za-z][A-Za-z0-9-]{0,62}$",
+          "title": "Header",
+          "type": "string"
+        },
+        "kind": {
+          "const": "header",
+          "title": "Kind",
+          "type": "string"
+        },
+        "time": {
+          "pattern": "^[A-Za-z0-9]{1,20}$",
+          "title": "Time",
+          "type": "string"
+        },
+        "tolerance_s": {
+          "maximum": 3600,
+          "minimum": 1,
+          "title": "Tolerance S",
+          "type": "integer"
+        },
+        "value": {
+          "pattern": "^[A-Za-z0-9]{1,20}$",
+          "title": "Value",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "header",
+        "time",
+        "value",
+        "tolerance_s"
+      ],
+      "title": "HeaderSignature",
+      "type": "object"
+    },
+    "KeyUsed": {
+      "additionalProperties": false,
+      "description": "The agent's word that the key of the creation was used with another\nrequest: the text ``value`` at ``path`` of its refusal.",
+      "properties": {
+        "path": {
+          "maxLength": 200,
+          "pattern": "^[^.\\s]+(\\.[^.\\s]+)*$",
+          "title": "Path",
+          "type": "string"
+        },
+        "value": {
+          "maxLength": 100,
+          "minLength": 1,
+          "title": "Value",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "value"
+      ],
+      "title": "KeyUsed",
       "type": "object"
     },
     "Languages": {
@@ -300,7 +548,7 @@
     },
     "NotFoundByHttp": {
       "additionalProperties": false,
-      "description": "The agent has no such order: its answer has this HTTP status.",
+      "description": "The agent has no such order: its answer has this HTTP status. Of an\norder asked by the agent's own id it is no such thing (``ByOrder``).",
       "properties": {
         "kind": {
           "const": "http",
@@ -374,7 +622,7 @@
     },
     "Payment": {
       "additionalProperties": false,
-      "description": "A field of the payment asked for: ``amount`` in the agent's form,\n``method`` and ``lang`` in the agent's codes.",
+      "description": "A field of the payment asked for: ``amount`` in the agent's form,\n``method`` and ``lang`` in the agent's codes; ``expires_at`` -- the end of\nthe attempt, ``lifetime_s`` from its own moment, in seconds of Unix time:\nthe same in a creation repeated (DM-370).",
       "properties": {
         "field": {
           "enum": [
@@ -384,7 +632,8 @@
             "lang",
             "item_name",
             "callback_url",
-            "lifetime_s"
+            "lifetime_s",
+            "expires_at"
           ],
           "title": "Field",
           "type": "string"
@@ -438,7 +687,7 @@
     },
     "Reading": {
       "additionalProperties": false,
-      "description": "How a body of the agent is read, a callback's or an answer's.",
+      "description": "How a body of the agent is read, a callback's or an answer's;\n``order`` -- the agent's own id of the order it speaks of. ``columns`` --\nof those of the outcomes, the ones this body has: a truth of JSON is the\ntext ``true`` or ``false``.",
       "properties": {
         "amount": {
           "maxLength": 200,
@@ -474,6 +723,20 @@
         "log": {
           "$ref": "#/$defs/Logged"
         },
+        "order": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "pattern": "^[^.\\s]+(\\.[^.\\s]+)*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Order"
+        },
         "reference": {
           "maxLength": 200,
           "pattern": "^[^.\\s]+(\\.[^.\\s]+)*$",
@@ -481,7 +744,26 @@
           "type": "string"
         },
         "signature": {
-          "$ref": "#/$defs/ReadSignature"
+          "discriminator": {
+            "mapping": {
+              "field": "#/$defs/ReadSignature",
+              "header": "#/$defs/HeaderSignature",
+              "tls": "#/$defs/AnswerTrusted"
+            },
+            "propertyName": "kind"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ReadSignature"
+            },
+            {
+              "$ref": "#/$defs/HeaderSignature"
+            },
+            {
+              "$ref": "#/$defs/AnswerTrusted"
+            }
+          ],
+          "title": "Signature"
         }
       },
       "required": [
@@ -510,6 +792,37 @@
         "kind"
       ],
       "title": "Reference",
+      "type": "object"
+    },
+    "Repeat": {
+      "additionalProperties": false,
+      "description": "A creation asked again with the same key (DM-370). The HTTP status\n``refused`` -- no order was made -- unless its body says the key was used:\nan order may be there. ``odd`` -- the statuses that say neither.",
+      "properties": {
+        "odd": {
+          "items": {
+            "maximum": 499,
+            "minimum": 400,
+            "type": "integer"
+          },
+          "title": "Odd",
+          "type": "array"
+        },
+        "refused": {
+          "maximum": 499,
+          "minimum": 400,
+          "title": "Refused",
+          "type": "integer"
+        },
+        "used": {
+          "$ref": "#/$defs/KeyUsed"
+        }
+      },
+      "required": [
+        "refused",
+        "used",
+        "odd"
+      ],
+      "title": "Repeat",
       "type": "object"
     },
     "ReplyEmpty": {
@@ -627,10 +940,13 @@
     },
     "Signature": {
       "additionalProperties": false,
-      "description": "How the agent and velpay sign: the texts of the fields, in the order\neach place names them, joined by ``separator``.",
+      "description": "How the agent and velpay sign: the texts of the fields, in the order\neach place names them, joined by ``separator``; of a body signed in a\nheader (``HeaderSignature``) -- its moment and the body.",
       "properties": {
         "hash": {
-          "const": "md5",
+          "enum": [
+            "md5",
+            "sha256"
+          ],
           "title": "Hash",
           "type": "string"
         },
@@ -690,8 +1006,19 @@
     },
     "Status": {
       "additionalProperties": false,
-      "description": "The question of an order: a POST, its answer read by ``read``.",
+      "description": "The question of an order, its answer read by ``read``: a POST of a\nform or of JSON, or a GET with ``fields`` in the query.",
       "properties": {
+        "by_order": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ByOrder"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "fields": {
           "additionalProperties": {
             "discriminator": {
@@ -730,10 +1057,42 @@
           "title": "Fields",
           "type": "object"
         },
+        "headers": {
+          "patternProperties": {
+            "^[A-Za-z][A-Za-z0-9-]{0,62}$": {
+              "discriminator": {
+                "mapping": {
+                  "bearer": "#/$defs/Bearer",
+                  "const": "#/$defs/Const",
+                  "param": "#/$defs/Param",
+                  "reference": "#/$defs/Reference"
+                },
+                "propertyName": "kind"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/Const"
+                },
+                {
+                  "$ref": "#/$defs/Param"
+                },
+                {
+                  "$ref": "#/$defs/Reference"
+                },
+                {
+                  "$ref": "#/$defs/Bearer"
+                }
+              ]
+            }
+          },
+          "title": "Headers",
+          "type": "object"
+        },
         "kind": {
           "enum": [
             "form",
-            "json"
+            "json",
+            "get"
           ],
           "title": "Kind",
           "type": "string"
@@ -802,15 +1161,35 @@
       "title": "Dropped Fields",
       "type": "array"
     },
+    "embedded": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Embedded"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "external_hosts": {
-      "description": "the hosts of the agent's pages",
+      "description": "the hosts of the agent's pages: none of an embedded form",
       "items": {
         "maxLength": 253,
         "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$",
         "type": "string"
       },
-      "minItems": 1,
       "title": "External Hosts",
+      "type": "array"
+    },
+    "key_hosts": {
+      "description": "the only hosts a request with a secret in a header goes to",
+      "items": {
+        "maxLength": 253,
+        "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$",
+        "type": "string"
+      },
+      "title": "Key Hosts",
       "type": "array"
     },
     "languages": {
