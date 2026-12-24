@@ -9,15 +9,15 @@ A body is read in two steps (DM-278). Confirmed or not: JSON of an object,
 every signed field a string or a number, the signature -- anything wrong, of
 whatever kind (DM-287), is ``unconfirmed``: until the signature holds nothing
 of it is the agent's. A number of JSON is kept as the text it came in
-(``_Number``, DM-308): that text goes into the signature, and an amount is
-the ``Decimal`` of it, never a float. Then the form of what the signature
-confirms: the parameters the connection expects, the outcome, the
-reference, the amount and the currency -- a refusal there is ``form`` in a
-callback, ``OrderOdd`` in an answer of an order (DM-281). A reference that is
-no payment id in velpay's form is ``NotOurs`` in a callback (DM-370), an
-event the table says is ``not_ours`` too. The agent's status and code go to
-the log only once the signature holds (``note``, DM-313); nothing else of
-the body is kept.
+(``_Number``, DM-308): that text goes into the signature, and an amount is the
+``Decimal`` of it, never a float. Then the form of what the signature confirms:
+the parameters the connection expects, the outcome, the reference, the amount
+and the currency -- a refusal there is ``form`` in a callback, with the payment
+once its reference is read (DM-384), ``OrderOdd`` in an answer of an order
+(DM-281). A reference that is no payment id in velpay's form is ``NotOurs`` in
+a callback (DM-370), an event the table says is ``not_ours`` too. The agent's
+status and code go to the log only once the signature holds (``note``, DM-313);
+nothing else of the body is kept.
 
 "Not found" is read before the table (DM-308): the code of "no such order"
 with a status not seen is ``OrderOdd`` -- ``Unknown`` ends an attempt in
@@ -94,6 +94,15 @@ class _NotOursError(FormError):
     def __init__(self, reference: str) -> None:
         super().__init__("of no payment of velpay")
         self.reference = reference
+
+
+class _OrderFormError(FormError):
+    """An answer of this payment of velpay's, not of the agent's form: its
+    reference was read under the signature (DM-384)."""
+
+    def __init__(self, payment_id: uuid.UUID, what: str) -> None:
+        super().__init__(what)
+        self.payment_id = payment_id
 
 
 class _Number(str):
@@ -186,6 +195,8 @@ class Reader:
             return self._checked(confirmed)
         except _NotOursError as other:
             return NotOurs(reference=other.reference)
+        except _OrderFormError as order:
+            return CallbackRefused(reason="form", payment_id=order.payment_id)
         except FormError:
             return CallbackRefused(reason="form")
 
@@ -293,10 +304,13 @@ class Reader:
         if str(payment_id) != reference:
             raise _NotOursError(reference)
         if result is None:
-            raise FormError("no row of the outcomes")
+            raise _OrderFormError(payment_id, "no row of the outcomes")
         form = self._agent.amount
-        currency = currency_from_agent(confirmed.text(reading.currency) or "", form)
-        amount = from_agent(number(confirmed.text(reading.amount)), currency, form)
+        try:
+            currency = currency_from_agent(confirmed.text(reading.currency) or "", form)
+            amount = from_agent(number(confirmed.text(reading.amount)), currency, form)
+        except FormError as error:
+            raise _OrderFormError(payment_id, str(error)) from None
         return Verified(
             payment_id=payment_id, result=result, amount=amount, currency=currency
         )

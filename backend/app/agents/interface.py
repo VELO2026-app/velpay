@@ -273,10 +273,16 @@ class CallbackRefused:
       anyone may send it -- and is never an error of the connection;
     * ``form`` -- the signature holds, and what it confirms is not the
       agent's form (an account, a reference, a status, an amount not of the
-      agent): the agent changed its format. An error of the connection.
+      agent): the agent changed its format. Never counted either (DM-314); it
+      is one of the orders the boundary watches the agent's form by (DM-384).
+
+    ``payment_id`` -- of a ``form`` whose reference, signed, is a payment id
+    of velpay's; ``None`` where none was read, and always of an
+    ``unconfirmed``.
     """
 
     reason: Literal["unconfirmed", "form"]
+    payment_id: uuid.UUID | None = None
 
 
 @dataclass(frozen=True)

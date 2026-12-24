@@ -24,7 +24,14 @@ import pytest
 from app.agents.boundary import Connections
 from app.agents.interface import CallbackRefused, RawRequest, Verified
 from app.configuration.loader import read_set, resolve
-from tests.agents.wayforpay.test_adapter import KEY, agent_set, callback, params, raw
+from tests.agents.wayforpay.test_adapter import (
+    KEY,
+    PAYMENT,
+    agent_set,
+    callback,
+    params,
+    raw,
+)
 from tests.fakes import tariffs_of
 
 FAILURES = 3
@@ -133,7 +140,9 @@ def test_a_signed_callback_of_another_form_is_not_counted(
     counted, and ``FAILURES`` of them took the connection down."""
     request = raw(callback(transactionStatus="SomethingNew"))
     for _ in range(TIMES):
-        assert parse(connections, request) == CallbackRefused(reason="form")
+        assert parse(connections, request) == CallbackRefused(
+            reason="form", payment_id=PAYMENT
+        )
     assert connections.available() == frozenset({"c1"})
     assert connections.details()["c1"] == {"state": "healthy", "failures": 0}
 
@@ -154,7 +163,7 @@ def test_garbage_does_not_undo_a_counted_error(connections: Connections) -> None
     assert asyncio.run(connections.odd_is_the_order("c1")) is False
     assert connections.details()["c1"] == {"state": "healthy", "failures": 1}
     assert parse(connections, raw(callback(transactionStatus="x"))) == (
-        CallbackRefused(reason="form")
+        CallbackRefused(reason="form", payment_id=PAYMENT)
     )
     assert connections.details()["c1"] == {"state": "healthy", "failures": 1}
     request = RawRequest(headers={}, body=b"{}")

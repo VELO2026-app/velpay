@@ -37,6 +37,9 @@ from tests.agent_data import KEY, ORDER, agent_document, signed
 PAYMENT = uuid.UUID(ORDER)
 NOW = 1_765_000_000
 
+OF_THE_ORDER = CallbackRefused(reason="form", payment_id=PAYMENT)
+"""Refused once the reference was read: the payment is named (DM-384)."""
+
 Handler = Callable[[httpx.Request], httpx.Response]
 
 
@@ -184,7 +187,7 @@ def test_the_outcome_is_of_several_fields_nested_too(
 )
 def test_no_row_is_not_of_the_form(state: str, step: str) -> None:
     """One column alone is no match, nor is another case: never a guess."""
-    assert parsed(signed(state=state, step=step)) == CallbackRefused(reason="form")
+    assert parsed(signed(state=state, step=step)) == OF_THE_ORDER
 
 
 def test_an_event_not_ours_is_taken_whatever_its_money() -> None:
@@ -205,12 +208,12 @@ def test_another_shop_s_event_is_refused_before_the_table() -> None:
 
 @pytest.mark.parametrize("amount", [507.5, "50750.5", "-1", "x", ""])
 def test_an_amount_not_of_whole_minor_units_is_refused(amount: object) -> None:
-    assert parsed(signed(amount=amount)) == CallbackRefused(reason="form")
+    assert parsed(signed(amount=amount)) == OF_THE_ORDER
 
 
 @pytest.mark.parametrize("currency", ["EUR", "Eur", "xts", ""])
 def test_a_currency_not_as_the_agent_writes_it_is_refused(currency: str) -> None:
-    assert parsed(signed(currency=currency)) == CallbackRefused(reason="form")
+    assert parsed(signed(currency=currency)) == OF_THE_ORDER
 
 
 @pytest.mark.parametrize("path", ["data", "step"])

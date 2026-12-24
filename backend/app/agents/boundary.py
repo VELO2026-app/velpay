@@ -84,8 +84,44 @@ passport (DM-327, ``app.connection_secrets``): ``no_secret``. A finishing
 connection with no payment started is let go by the reconciliation
 (``let_go``): its adapter and the key in it leave the memory.
 
+The agent's form is watched beside the health (DM-384): an agent that
+changed its API answers, so nothing of it is an error of the connection --
+no payment is closed by an answer not understood (TZ 10.9), and nobody would
+know. Each connection, offered or finishing, has two ``Window``s of its last
+``WINDOW`` orders, each order once with its last answer: the creation
+(``create_payment``, ``repeat``) and the outcome (``status``, a callback) --
+apart, for they are two forms, and new orders created in form would hide the
+broken answers of the paid ones. ``RAISED_AT`` orders out of form or more
+raise the alarm of a window, ``CLEARED_AT`` or fewer take it off, between
+them it stays; each change is one line ``connection.answers`` of the log, an
+error. ``out_of_form()`` names the connections with one raised, for the
+``warnings`` of ``/health`` (``app.admin_warnings``). It moves no counter,
+hides no channel, closes no payment and calls no ``on_change``.
+
+What enters a window (the gate of DM-384) is what nobody outside can make
+(TZ 10.8) -- an answer to our call, a callback whose signature holds:
+
+* in form -- the page's action; ``Ordered``; an end of a payment (approved,
+  declined, cancelled, expired);
+* out of form -- an action off the agent's hosts or with an id not of its
+  form; ``OrderOdd``; an answer to ``status`` that cannot be read at all
+  (``ConnectionFailedError.unread``); a callback refused as ``form`` whose
+  payment is known;
+* neither, but it takes the mark off its order -- ``pending`` and
+  ``Unknown`` of the outcome: understood, and whoever opens forms and leaves
+  them makes any number, which must not push the paid orders out;
+* nothing at all -- a refusal of a creation, a ``probe`` (a failed one is
+  counted by the health), ``NotAsked``, ``NotOurs``, an ``unconfirmed``
+  callback, a failure of the call: no answer, 5xx, 429, and 401 and 403 of
+  ``status``, which are our key.
+
+On the test server the signing key is public: there a callback can raise the
+alarm and take it off from outside; on production's it cannot.
+
 The state lives in the memory of the process: there is one (``--workers 1``,
-backend/Dockerfile). A restart starts every connection healthy.
+backend/Dockerfile). A restart starts every connection healthy and every window
+empty: the first step of the reconciliation asks the open orders and fills it
+again.
 
 The log sees each call and the counter (TZ 10.13, DM-313):
 
@@ -107,7 +143,10 @@ The log sees each call and the counter (TZ 10.13, DM-313):
   ``rate_limited``, ``form``, ``unfinished_parse``, ``reply`` (DM-314),
   ``agent_order``, ``not_asked`` (DM-369), ``repeat``, ``not_ours``
   (DM-370);
-* ``connection.state`` -- healthy -> unhealthy and back.
+* ``connection.state`` -- healthy -> unhealthy and back;
+* ``connection.answers`` -- the alarm of the agent's form raised or cleared
+  (DM-384): the call of the window, the orders out of form, the orders in
+  it, their share in percent.
 
 On the test server (``raw``: the role ``test`` of the passport, as for the
 stand's command, DM-263) a line of a call holds the raw body too -- the
@@ -178,7 +217,7 @@ import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Collection, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Final, Literal, TypeVar, cast
 from urllib.parse import urlsplit
 
@@ -242,6 +281,9 @@ ALLOWED: Final = frozenset(
         "failures",
         "allowed",
         "state",
+        "out_of_form",
+        "answers",
+        "share",
     }
 )
 """The fields a line of the boundary holds on a server other than the test
@@ -275,6 +317,22 @@ LOUD: Final = frozenset({"off_host", "agent_order"})
 """The reasons not to count that are an error of the log all the same:
 somebody must look (DM-314, DM-369)."""
 
+OUR_KEY: Final = frozenset({401, 403})
+"""The agent's answer to a key it does not take: ours, not its form (DM-384)."""
+
+WINDOW: Final = 6
+"""The last orders of a connection its agent's form is watched by (DM-384):
+orders, not answers -- the reconciliation asks one strange order every step."""
+RAISED_AT: Final = 3
+"""The orders out of form in a window that raise the alarm: half of it, and
+the least number that is no longer an order or two."""
+CLEARED_AT: Final = 1
+"""The orders out of form at most that take the alarm off: below the raise by
+two, so an order on the border does not blink in the Panel."""
+PASSED: Final = 1000
+"""The orders out of a window that are remembered, so that one asked for ever
+does not come back into it as new."""
+
 TOKEN_LEN: Final = 20
 """A run of this many characters with no space and with a digit is taken for
 a token (DM-373): above the agent's statuses and codes, below any secret that
@@ -303,6 +361,12 @@ class ConnectionFailedError(Exception):
         self.answered = False
         """Whether the agent answered the call at all (its HTTP status came):
         an answer, whatever it is, is not the agent down (DM-370)."""
+        self.unread = False
+        """Whether the agent answered the call and the answer cannot be read
+        (DM-384): it came whole, and is no 5xx, no 429, no word of our key.
+        One order's, as far as anybody knows: the next one is asked."""
+        self.off_host = False
+        """Whether the page's action led off the agent's hosts (DM-314)."""
         self.action: PageAction | None = None
         """The action thrown away, for the line alone: its values are taken
         out of it (DM-373)."""
@@ -323,6 +387,50 @@ class Stranded:
 
 
 @dataclass
+class Window:
+    """The last ``WINDOW`` orders of one kind of the agent's answers, each
+    with whether its last answer was out of form (DM-384), in the order they
+    first came: an answer more of an order in it moves nothing. An order
+    pushed out does not come back while it is one of the last ``PASSED``."""
+
+    orders: dict[uuid.UUID, bool] = field(default_factory=dict)
+    passed: dict[uuid.UUID, None] = field(default_factory=dict)
+    raised: bool = False
+
+    def answered(self, order: uuid.UUID, out_of_form: bool) -> None:
+        if order in self.passed:
+            del self.passed[order]
+            self.passed[order] = None  # seen now: forgotten last
+            return
+        self.orders[order] = out_of_form
+        if len(self.orders) > WINDOW:
+            oldest = next(iter(self.orders))
+            del self.orders[oldest]
+            self.passed[oldest] = None
+            if len(self.passed) > PASSED:
+                del self.passed[next(iter(self.passed))]
+
+    def understood(self, order: uuid.UUID) -> None:
+        """An answer in form that is no end: the mark of the order goes, and
+        its place with it."""
+        if self.orders.get(order):
+            del self.orders[order]
+
+    def count(self) -> int:
+        return sum(self.orders.values())
+
+    def changed(self) -> bool:
+        """Whether the alarm is to change by the orders as they are, and the
+        change of it."""
+        count = self.count()
+        raised = count > CLEARED_AT if self.raised else count >= RAISED_AT
+        if raised == self.raised:
+            return False
+        self.raised = raised
+        return True
+
+
+@dataclass
 class _Health:
     adapter: Adapter
     failures_allowed: int
@@ -337,6 +445,8 @@ class _Health:
     probe_wanted_since: float | None = None
     """When a refusal of an order on ``create_payment`` asked for a probe
     (DM-314); ``None`` -- none asked since the last probe."""
+    creation: Window = field(default_factory=Window)
+    outcome: Window = field(default_factory=Window)
 
 
 def agent_address(url: str, hosts: Collection[str]) -> bool:
@@ -429,7 +539,9 @@ def _repeated(answer: object, payment_id: uuid.UUID) -> bool:
 
 def _parsed(verdict: object) -> bool:
     if isinstance(verdict, CallbackRefused):
-        return verdict.reason in ("unconfirmed", "form")
+        if verdict.payment_id is None:
+            return verdict.reason in ("unconfirmed", "form")
+        return verdict.reason == "form" and isinstance(verdict.payment_id, uuid.UUID)
     if isinstance(verdict, NotOurs):
         return isinstance(verdict.reference, str)
     return _verified(verdict)
@@ -524,7 +636,12 @@ class Connections:
 
     def let_go(self, ident: str) -> None:
         """A finishing connection with no payment started (DM-327): its
-        adapter -- and the key it holds -- leaves the boundary."""
+        adapter -- and the key it holds -- leaves the boundary, its alarm of
+        the agent's form (DM-384) taken off."""
+        health = self._finishing[ident]
+        for window in (health.creation, health.outcome):
+            window.orders.clear()
+            self._watched(ident, health, window)
         del self._finishing[ident]
 
     def finished_by_nobody(self, stranded: Mapping[str, Stranded]) -> None:
@@ -609,6 +726,15 @@ class Connections:
                 entry["confirm"] = asks
             found[ident] = entry
         return found
+
+    def out_of_form(self) -> list[str]:
+        """The connections, offered and finishing, whose agent answers out of
+        the form velpay knows (DM-384), by name."""
+        return sorted(
+            ident
+            for ident, health in {**self._health, **self._finishing}.items()
+            if health.creation.raised or health.outcome.raised
+        )
 
     def limits(self, ident: str) -> Mapping[Call, float]:
         """The timeouts of an offered connection's calls, in seconds."""
@@ -709,6 +835,49 @@ class Connections:
             health.unhealthy_since = None
             self._state(ident, "healthy", 0)
             self._on_change()
+
+    def _created(self, ident: str, order: uuid.UUID, out_of_form: bool) -> None:
+        """An answer to a creation of ``order``, for the agent's form."""
+        health = self._adapter(ident)
+        if health is not None:
+            health.creation.answered(order, out_of_form)
+            self._watched(ident, health, health.creation)
+
+    def _ended(self, ident: str, order: uuid.UUID, verdict: object) -> None:
+        """An answer of the agent on the outcome of ``order``, for its form;
+        ``None`` -- one that cannot be read."""
+        health = self._adapter(ident)
+        if health is None:
+            return
+        if isinstance(verdict, NotAsked):
+            return
+        window = health.outcome
+        if isinstance(verdict, Unknown) or (
+            isinstance(verdict, Verified) and verdict.result == "pending"
+        ):
+            window.understood(order)
+        else:
+            window.answered(order, not isinstance(verdict, Verified))
+        self._watched(ident, health, window)
+
+    def _watched(self, ident: str, health: _Health, window: Window) -> None:
+        """The alarm of a window after an answer, its change a line."""
+        if not window.changed():
+            return
+        answers, count = len(window.orders), window.count()
+        call: Call = "status" if window is health.outcome else "create_payment"
+        self._line(
+            logging.ERROR,
+            "connection.answers",
+            {
+                "connection": ident,
+                "call": call,
+                "state": "raised" if window.raised else "cleared",
+                "out_of_form": count,
+                "answers": answers,
+                "share": 100 * count // answers if answers else 0,
+            },
+        )
 
     def _state(self, ident: str, state: State, failures: int) -> None:
         self._line(
@@ -858,7 +1027,10 @@ class Connections:
             kind = type(error).__name__
             reason = _not_counted_reason(call, trace, False)
             self._failed(ident, call, kind, "connection.error", reason)
-            raise ConnectionFailedError(ident, call, kind) from None
+            failed = ConnectionFailedError(ident, call, kind)
+            broken = isinstance(error, (TimeoutError, httpx.TransportError))
+            failed.unread = _is_unread(reason, trace) and not broken
+            raise failed from None
         if time.monotonic() - started > limit:
             if _unconfirmed(result):
                 # The loop stood still -- a fact to see in the log -- but over
@@ -874,7 +1046,10 @@ class Connections:
         if not in_form(result):
             reason = _not_counted_reason(call, trace, True)
             self._failed(ident, call, "form", "connection.error", reason)
-            raise _thrown_away(ident, call, "form", result)
+            thrown = _thrown_away(ident, call, "form", result)
+            thrown.unread = _is_unread(reason, trace)
+            thrown.off_host = reason == "off_host"
+            raise thrown
         if isinstance(result, PageAction) and not _order_in_form(
             result, health.repeats
         ):
@@ -891,14 +1066,20 @@ class Connections:
         if health is None:
             raise ConnectionFailedError(ident, "create_payment")
         hosts = health.hosts
-        action = await self._call(
-            ident,
-            "create_payment",
-            lambda a: a.create_payment(request),
-            lambda found: _page_action(found, hosts),
-            order=request.payment_id,
-        )
+        try:
+            action = await self._call(
+                ident,
+                "create_payment",
+                lambda a: a.create_payment(request),
+                lambda found: _page_action(found, hosts),
+                order=request.payment_id,
+            )
+        except ConnectionFailedError as failed:
+            if failed.off_host or failed.kind == "agent_order":
+                self._created(ident, request.payment_id, True)
+            raise
         self._succeeded(ident, "create_payment")
+        self._created(ident, request.payment_id, False)
         return action
 
     async def status(
@@ -914,19 +1095,25 @@ class Connections:
         neither too: nobody was called (DM-369); only an agent that declares
         ``repeats_creation`` may need one (DM-370)."""
         repeats = self.repeats(ident)
-        verdict = await self._call(
-            ident,
-            "status",
-            lambda a: a.status(payment_id, agent_order),
-            lambda v: (
-                _verified(v, payment_id)
-                or _unknown(v, payment_id)
-                or _odd(v, payment_id)
-                or (repeats and _not_asked(v, payment_id))
-            ),
-            order=payment_id,
-            agent_order=agent_order,
-        )
+        try:
+            verdict = await self._call(
+                ident,
+                "status",
+                lambda a: a.status(payment_id, agent_order),
+                lambda v: (
+                    _verified(v, payment_id)
+                    or _unknown(v, payment_id)
+                    or _odd(v, payment_id)
+                    or (repeats and _not_asked(v, payment_id))
+                ),
+                order=payment_id,
+                agent_order=agent_order,
+            )
+        except ConnectionFailedError as failed:
+            if failed.unread:
+                self._ended(ident, payment_id, None)
+            raise
+        self._ended(ident, payment_id, verdict)
         if isinstance(verdict, OrderOdd):
             self._not_counted(ident, "status", "order_odd", "order_odd")
         elif isinstance(verdict, NotAsked):
@@ -951,6 +1138,8 @@ class Connections:
         )
         if isinstance(answer, OrderOdd):
             self._not_counted(ident, "repeat", "order_odd", "order_odd")
+        if not isinstance(answer, Unknown):
+            self._created(ident, request.payment_id, isinstance(answer, OrderOdd))
         return answer
 
     async def odd_is_the_order(self, ident: str) -> bool:
@@ -989,8 +1178,12 @@ class Connections:
         if isinstance(verdict, CallbackRefused):
             reason = "form" if verdict.reason == "form" else "unconfirmed"
             self._not_counted(ident, "parse_callback", f"refused:{reason}", reason)
+            if verdict.payment_id is not None:
+                self._ended(ident, verdict.payment_id, verdict)
         elif isinstance(verdict, NotOurs):
             self._not_counted(ident, "parse_callback", "not_ours", "not_ours")
+        else:
+            self._ended(ident, verdict.payment_id, verdict)
         return verdict
 
     async def callback_reply(self, ident: str, verdict: Verified | NotOurs) -> RawReply:
@@ -1065,6 +1258,13 @@ def _not_counted_reason(call: Call, trace: Trace, out_of_form: bool) -> str | No
             "off_host" if out_of_form and call == "create_payment" else "order_answer"
         )
     return None
+
+
+def _is_unread(reason: str | None, trace: Trace) -> bool:
+    """Whether a failure of ``status`` is an answer of the agent nobody can
+    read (DM-384), by the ``reason`` it is not counted: ``order_answer`` is
+    any below 5xx but 429; our key is not the agent's form."""
+    return reason == "order_answer" and trace.http_status not in OUR_KEY
 
 
 def _thrown_away(

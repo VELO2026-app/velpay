@@ -172,7 +172,7 @@ def test_a_confirmed_body_not_of_the_form_is_not_counted_either(world: World) ->
     and the agent does not send it again on our 503 -- not counted."""
     for _ in range(FAILURES):
         assert world.parse(callback(transactionStatus="Settled")) == CallbackRefused(
-            reason="form"
+            reason="form", payment_id=PAYMENT
         )
     assert world.health() == HEALTHY
 

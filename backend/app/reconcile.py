@@ -137,25 +137,31 @@ logged (``reconcile.failed``, the kind of the error and the item) and the
 step goes on with the next; a failure of the step itself is logged the same
 way and the next step tries again.
 
-An agent down holds no step (DM-290). A call of a connection that fails in
-a step -- an error or a timeout of ``status`` -- takes the connection down
-for the rest of the step: its other payments of the step are not asked and
-its odd orders not probed; the other connections' payments are asked as
-before. The cursor is set by the whole batch before any question, so the
-payments left are asked on the next round of the walk -- none is lost, none
-starves the others. Between steps an offered connection has its health (the
-boundary counts the failure; unhealthy, it leaves ``available()`` until
-``probe_due`` brings it back). A finishing one has none (DM-285): it rests
-instead -- not taken by the query until its connection's ``health.retry_s``
-has passed by the clock of the reconciliation, after a failed ``status`` or
-a failed ``probe`` alike; then it is asked again, and its payments are
-finished when its agent is back. The rest lives in the memory of the task:
-no health counted, nothing in ``/health``, no ``profile.changed``; after a
-restart the connection is asked at once, once. A known limit (DM-334):
-one call of ``status`` (or ``probe``) for each finishing connection still
-down, at the first step after each start, as long as its timeout; then it
-rests again. Keeping the rest in the database would be a table and a writer
-for that one call.
+An answer to ``status`` that cannot be read at all (DM-384,
+``ConnectionFailedError.unread``) -- a 4xx, no JSON -- is of its order as far
+as anybody knows: the payment is left and the step goes on with the next.
+Were the connection taken down by it, the next step would begin with the
+same order, and the payments behind it would never be asked.
+
+An agent down holds no step (DM-290). A call of a connection that fails in a
+step in any other way -- no answer to ``status``, 5xx, 429, our key not taken
+(401, 403) -- takes the connection down for the rest of the step: its other
+payments of the step are not asked and its odd orders not probed; the other
+connections' payments are asked as before. The cursor is set by the whole batch
+before any question, so the payments left are asked on the next round of the
+walk -- none is lost, none starves the others. Between steps an offered
+connection has its health (the boundary counts the failure; unhealthy, it
+leaves ``available()`` until ``probe_due`` brings it back). A finishing one has
+none (DM-285): it rests instead -- not taken by the query until its
+connection's ``health.retry_s`` has passed by the clock of the reconciliation,
+after a failed ``status`` or a failed ``probe`` alike; then it is asked again,
+and its payments are finished when its agent is back. The rest lives in the
+memory of the task: no health counted, nothing in ``/health``, no
+``profile.changed``; after a restart the connection is asked at once, once. A
+known limit (DM-334): one call of ``status`` (or ``probe``) for each finishing
+connection still down, at the first step after each start, as long as its
+timeout; then it rests again. Keeping the rest in the database would be a table
+and a writer for that one call.
 
 None of these numbers is a rule of money: they say how often velpay looks.
 """
@@ -413,8 +419,10 @@ class Reconciler:
                 continue  # asked again on the next round of the walk
             try:
                 asked = await self._ask(payment_id, connection)
-            except ConnectionFailedError:
+            except ConnectionFailedError as failed:
                 # the boundary counted (an offered one) and logged it
+                if failed.unread:
+                    continue  # this order's answer alone (DM-384)
                 down.add(connection)
                 self._rest_finishing(connection)
                 continue
@@ -472,7 +480,9 @@ class Reconciler:
             asked.add(payment_id)
             try:
                 found = await self._ask(payment_id, connection)
-            except ConnectionFailedError:
+            except ConnectionFailedError as failed:
+                if failed.unread:
+                    continue
                 down.add(connection)
                 self._rest_finishing(connection)
                 continue

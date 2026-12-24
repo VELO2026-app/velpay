@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 from pydantic import TypeAdapter
 
 from app.admin_warnings import (
+    AGENT_FORM,
     KEY_EXTRA,
     KEY_MALFORMED,
     KEY_MISSING,
@@ -151,10 +152,7 @@ def test_over_ten_lines_the_tenth_counts_the_rest(extra: int, more: int | None) 
         assert found == expected
     else:
         assert found == [*expected[:9], MORE.format(more)]
-        assert found[-1] == (
-            f"And {more} more problems with connection keys or channel tariffs."
-            " See the service log."
-        )
+        assert found[-1] == f"And {more} more problems. See the service log."
 
 
 def test_both_sources_over_ten_share_the_bound() -> None:
@@ -169,6 +167,32 @@ def test_both_sources_over_ten_share_the_bound() -> None:
     assert found[9] == MORE.format(3)
 
 
+def test_an_agent_s_form_is_after_the_unreadable_and_before_the_rest() -> None:
+    """DM-384: somebody's money waits already -- before a key missing."""
+    found = warnings_of(
+        secrets(unreadable=True, malformed={"c3": ["x"]}),
+        tariffs(unreadable=True, missing={"qr"}, extra={"yy"}),
+        ["c1", "c2"],
+    )
+    assert found == [
+        KEYS_UNREADABLE,
+        TARIFFS_UNREADABLE,
+        'The agent of connection "c1" answers in a form velpay does not know, so'
+        " payments on it may wait without a result. Report it to the velpay team.",
+        AGENT_FORM.format("c2"),
+        KEY_MALFORMED.format("c3"),
+        TARIFF_EXTRA.format("yy"),
+    ]
+
+
+def test_the_agents_share_the_bound_of_ten() -> None:
+    names = {f"k{n}" for n in range(9)}
+    found = warnings_of(secrets(extra=names), TariffsState(), ["c1", "c2"])
+    assert len(found) == 10
+    assert found[:2] == [AGENT_FORM.format("c1"), AGENT_FORM.format("c2")]
+    assert found[9] == MORE.format(2)
+
+
 def test_every_line_fits_with_the_longest_name() -> None:
     """Each kind of each source with a name of 63: within ``WARNING_LONGEST``
     and of the blank's form of a line -- no cutting anywhere."""
@@ -181,11 +205,12 @@ def test_every_line_fits_with_the_longest_name() -> None:
         ),
         KEYS_UNREADABLE,
         TARIFFS_UNREADABLE,
+        AGENT_FORM.format(LONGEST),
         MORE.format(9999),
     ]
-    assert len(found) == 9
+    assert len(found) == 10
     assert max(len(line) for line in found) <= WARNING_LONGEST == 300
-    assert max(len(line) for line in found) == 198
+    assert max(len(line) for line in found) == 204
     assert LINES.validate_python(found, strict=True) == found
 
 

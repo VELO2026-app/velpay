@@ -528,7 +528,7 @@ def test_the_table_is_exactly_the_statuses_of_the_page() -> None:
 def test_a_status_not_of_the_page_is_not_taken(status: str) -> None:
     adapter, _ = make()
     verdict = run(adapter.parse_callback(raw(callback(transactionStatus=status))))
-    assert verdict == CallbackRefused(reason="form")
+    assert verdict == CallbackRefused(reason="form", payment_id=PAYMENT)
 
 
 @pytest.mark.parametrize(
@@ -553,7 +553,7 @@ def test_the_amount_is_the_decimal_of_its_own_text(amount: object, minor: int) -
 def test_an_amount_finer_than_its_currency_is_not_taken() -> None:
     adapter, _ = make()
     verdict = run(adapter.parse_callback(raw(callback(amount=Decimal("507.505")))))
-    assert verdict == CallbackRefused(reason="form")
+    assert verdict == CallbackRefused(reason="form", payment_id=PAYMENT)
 
 
 @pytest.mark.parametrize(
@@ -622,22 +622,24 @@ def test_a_callback_without_a_signed_field_is_not_taken(field: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "changed",
+    ("changed", "payment"),
     [
-        {"merchantAccount": "another_merchant"},
-        {"merchantAccount": "another_merchant", "orderReference": "DH783023"},
-        {"currency": "XTS"},
+        ({"merchantAccount": "another_merchant"}, None),
+        ({"merchantAccount": "another_merchant", "orderReference": "DH783023"}, None),
+        ({"currency": "XTS"}, PAYMENT),
     ],
     ids=["another account", "another account's order", "no money"],
 )
 def test_a_signed_callback_not_of_this_connection_or_form_is_not_taken(
-    changed: dict[str, object],
+    changed: dict[str, object], payment: uuid.UUID | None
 ) -> None:
     """Changed by DM-370: a reference not in velpay's form is no refusal any
-    more (``test_a_signed_callback_of_no_payment_of_velpay_is_taken``)."""
+    more (``test_a_signed_callback_of_no_payment_of_velpay_is_taken``); by
+    DM-384: the payment is named once its reference is read -- another
+    merchant's is not."""
     adapter, _ = make()
     assert run(adapter.parse_callback(raw(callback(**changed)))) == CallbackRefused(
-        reason="form"
+        reason="form", payment_id=payment
     )
 
 

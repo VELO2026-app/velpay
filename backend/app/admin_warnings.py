@@ -16,12 +16,17 @@ wrong form stays in the log). Built from the same states as ``details``, on
 every ``/health``, from memory: a key let go by the reconciliation after the
 start (``SecretsState.let_go``) is a line from the next answer on.
 
-The order: by kind -- not readable, missing (no payment without them), of a
-wrong form, extra; within a kind the secrets, then the tariffs; within a
-source by name. A source not readable gives no line ``missing`` of its own:
-those are its consequence, and its line says what to do. At most
-``WARNINGS_MOST`` lines: over it, the first nine and a tenth that counts the
-rest. Every line fits ``WARNING_LONGEST`` with the longest identifier (63).
+The agent of a connection that answers in a form velpay does not know
+(DM-384, ``Connections.out_of_form``) is a line too, by name, offered or
+finishing: payments on it wait, and nothing else in ``/health`` says why.
+
+The order: by kind -- not readable, the agents' form (somebody's money waits
+already), missing (no payment without them), of a wrong form, extra; within a
+kind the secrets, then the tariffs; within a source by name. A source not
+readable gives no line ``missing`` of its own: those are its consequence, and
+its line says what to do. At most ``WARNINGS_MOST`` lines: over it, the first
+nine and a tenth that counts the rest. Every line fits ``WARNING_LONGEST`` with
+the longest identifier (63).
 
 KNOWN CEILING -- a machine older than pridem v0.1.30.
 1. Mechanics: a machine before protocol 1.19 checks ``/health`` field by
@@ -74,9 +79,11 @@ TARIFF_EXTRA: Final = (
     'Channel tariff "{}" is not of a channel in this instance\'s profile and is'
     " ignored. Remove it from the channel tariffs."
 )
-MORE: Final = (
-    "And {} more problems with connection keys or channel tariffs. See the service log."
+AGENT_FORM: Final = (
+    'The agent of connection "{}" answers in a form velpay does not know, so'
+    " payments on it may wait without a result. Report it to the velpay team."
 )
+MORE: Final = "And {} more problems. See the service log."
 
 _KINDS: Final = ("unreadable", "missing", "malformed", "extra")
 
@@ -131,11 +138,15 @@ def tariffs_warnings(state: TariffsState) -> list[str]:
     return [line for kind in _KINDS for line in found[kind]]
 
 
-def warnings_of(secrets: SecretsState, tariffs: TariffsState) -> Sequence[str]:
-    """``warnings`` of ``/health``: both sources, by kind, at most
+def warnings_of(
+    secrets: SecretsState, tariffs: TariffsState, agents: Sequence[str] = ()
+) -> Sequence[str]:
+    """``warnings`` of ``/health``: every source, by kind, at most
     ``WARNINGS_MOST`` lines -- over it nine and the count of the rest."""
     of_secrets, of_tariffs = _secrets(secrets), _tariffs(tariffs)
     lines = [line for kind in _KINDS for line in (*of_secrets[kind], *of_tariffs[kind])]
+    whole = len(of_secrets["unreadable"]) + len(of_tariffs["unreadable"])
+    lines[whole:whole] = [AGENT_FORM.format(ident) for ident in agents]
     if len(lines) <= WARNINGS_MOST:
         return lines
     kept = lines[: WARNINGS_MOST - 1]

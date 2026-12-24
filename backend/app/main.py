@@ -39,7 +39,8 @@ and must not make ``/ready`` red nor fail a deploy. The tariffs of the
 channels (DM-330, ``app.channel_tariffs``) the same way: a channel with no
 tariff, or one of a wrong form, is not offered; each is a line ``error`` at
 every start and ``/health.details.tariffs``, identifiers alone. Both are
-also ``/health.warnings`` (DM-339, protocol 1.19; ``app.admin_warnings``):
+also ``/health.warnings`` (DM-339, protocol 1.19; ``app.admin_warnings``),
+with the connections whose agent answers in a form unknown (DM-384):
 lines for the server's administrator, shown by the Panel, which change
 neither ``status``, ``checks`` nor ``/ready`` -- a machine before pridem
 v0.1.30 calls the field one too many (the KNOWN CEILING there).
@@ -334,6 +335,8 @@ def create_app(
             "tariffs": active.tariffs.details(),
             "max_body_bytes": MAX_BODY_BYTES,
         },
-        warnings=lambda: warnings_of(active.secrets, active.tariffs),
+        warnings=lambda: warnings_of(
+            active.secrets, active.tariffs, connections.out_of_form()
+        ),
     )
     return report.install(app)
