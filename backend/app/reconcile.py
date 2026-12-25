@@ -174,7 +174,8 @@ one order more to the end, and the orders it answers are asked before them.
 Offered or finishing alike: an offered connection counts one failure a step
 as before, and is unhealthy after as many when its agent is down -- but an
 answer of another order takes the count back, so one order no longer hides
-its channel; it is seen in the log alone. The orders put off live in the
+its channel; it is seen in the log alone, unless our key was refused on it
+(``Connections.key_refused``, DM-399). The orders put off live in the
 memory of the task and leave it once no longer started (``overdue``); after a
 restart such an order is first once more, for one step.
 
@@ -269,13 +270,16 @@ _ASKS_DUE = text(
 _ASK_START: Final = (datetime.min.replace(tzinfo=UTC), 0)
 """The cursor of the asks before every ask."""
 _STARTED = text(
-    "SELECT p.id, p.status IN ('created', 'pending') AS live FROM payments p"
+    "SELECT p.id, p.status IN ('created', 'pending') AS live, EXISTS ("
+    " SELECT 1 FROM payment_asks a WHERE a.payment_id = p.id"
+    " AND a.ended_at IS NULL AND a.due_at <= :now) AS due FROM payments p"
     " WHERE p.id = ANY(:ids) AND (p.status IN ('created', 'pending') OR EXISTS ("
     " SELECT 1 FROM payment_asks a WHERE a.payment_id = p.id AND a.ended_at IS NULL))"
 )
 """Of the payments ``ids``, those still started (DM-334): ``created`` or
 ``pending`` (``live``), or an ask open -- the one notion of
-``_STRANDED`` and ``_STARTED_BY_CONNECTION``."""
+``_STRANDED`` and ``_STARTED_BY_CONNECTION``; ``due`` -- an ask open and due
+by ``now`` (DM-399)."""
 STRANDED_LOG_S: Final = 3600
 """Payments nobody can finish are logged at most once in this many seconds for
 each connection (DM-285): every step counts them, the log is for a person."""
@@ -750,13 +754,20 @@ class Reconciler:
         odd orders logged leave the memory of their lines, and the orders put
         off theirs (DM-393), once no longer started -- neither ``created`` nor
         ``pending``, no ask open (DM-334: an ask is asked on, its odd answer
-        logged at most once in ``ODD_LOG_S`` as any)."""
-        kept = {*self._overdue, *self._odd_logged, *self._put_off}
+        logged at most once in ``ODD_LOG_S`` as any). The orders our key was
+        refused on are told to the boundary once there is nothing to ask of
+        them now -- neither, and no ask due (DM-399): one due in a day would
+        hold the alarm that day."""
+        refused = self._connections.refused_orders()
+        kept = {*self._overdue, *self._odd_logged, *self._put_off, *refused}
         if kept:
             async with self._engine.connect() as conn:
-                rows = (await conn.execute(_STARTED, {"ids": sorted(kept)})).all()
-            started = {payment_id for payment_id, _ in rows}
-            live = {payment_id for payment_id, is_live in rows if is_live}
+                given = {"ids": sorted(kept), "now": self._clock()}
+                rows = (await conn.execute(_STARTED, given)).all()
+            started = {payment_id for payment_id, _, _ in rows}
+            live = {payment_id for payment_id, is_live, _ in rows if is_live}
+            due = {payment_id for payment_id, _, is_due in rows if is_due}
+            self._connections.asked_no_more(refused - live - due)
             for payment_id in kept - live:
                 self._overdue.pop(payment_id, None)
             for payment_id in kept - started:

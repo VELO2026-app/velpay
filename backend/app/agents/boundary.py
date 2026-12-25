@@ -48,7 +48,8 @@ one probe a ``retry_s``, and a wrong key is counted by the probe's rule. 401 and
 ``status`` and on ``repeat`` say the same of our key and mark it the same way
 (DM-391): with no new payment nothing else would, and the payments started
 would wait on a connection that looks healthy. The answer itself is not
-counted: the probe is. A finishing connection has no health, so no mark.
+counted: the probe is. A finishing connection has no health, so no probe is
+asked for.
 
 The action of the page is in form (DM-261) when an ``external`` or a
 ``frame`` leads to an https address on a host of the agent's own
@@ -128,10 +129,38 @@ What enters a window (the gate of DM-384) is what nobody outside can make
 On the test server the signing key is public: there a callback can raise the
 alarm and take it off from outside; on production's it cannot.
 
+Our key is watched too (DM-399, ``KeyRefusals``): a key with one right missing
+is refused -- 401 or 403 -- on a question of a payment or on a creation, while
+the probe, whose rights it has, passes: the connection is healthy, and the
+payments wait or do not open. A failed ``status``, ``repeat`` or
+``create_payment`` answered so marks its order. The alarm is raised by a
+refusal that comes while a mark stands that a probe begun after it has passed
+over -- of the same order or of another, on any of the three calls: a refusal
+on each side of a probe that passed, so one answer astray raises nothing, and
+one order waiting is enough. A probe that failed takes the marks off while
+there is no alarm: the key refused whole is the health's. A finishing
+connection is never probed by the monitor: there, a mark ``health.retry_s``
+old stands for the probe passed, so a key refused whole raises it as well --
+nothing else would tell.
+
+A mark of ``status`` or ``repeat`` goes with an answer to either on its order
+that is not 401, 403, 429 or 5xx, or when there is nothing to ask of the order
+now (``asked_no_more``, from the reconciliation) -- never with the answer of
+another order: an order nobody paid may need less of the key's rights. The
+marks of a creation go all at once, with a creation of any order that gave the
+page its action, and with nothing else: the payment of a creation refused ends
+at once and is created no more, and only an order created shows the right to
+create (a ``repeat`` may be an old answer). The price: the right given back and
+nobody paying, the alarm stands until the next creation or a restart. No mark
+left -- the alarm is off. Each change is one line ``connection.key`` of the
+log, an error; ``key_refused()`` names the connections for the ``warnings`` of
+``/health``. It moves no counter, no window, asks for no probe and closes no
+payment. A callback marks nothing: it is no answer to our key.
+
 The state lives in the memory of the process: there is one (``--workers 1``,
 backend/Dockerfile). A restart starts every connection healthy and every window
-empty: the first step of the reconciliation asks the open orders and fills it
-again.
+empty, no order marked: the first step of the reconciliation asks the open
+orders and fills them again.
 
 The log sees each call and the counter (TZ 10.13, DM-313):
 
@@ -157,7 +186,10 @@ The log sees each call and the counter (TZ 10.13, DM-313):
 * ``connection.state`` -- healthy -> unhealthy and back;
 * ``connection.answers`` -- the alarm of the agent's form raised or cleared
   (DM-384): the call of the window, the orders out of form, the orders in
-  it, their share in percent.
+  it, their share in percent;
+* ``connection.key`` -- the alarm of our key raised or cleared (DM-399): the
+  call and the HTTP status of the last refusal, at a clearing too, and
+  ``refused``, the orders marked.
 
 On the test server (``raw``: the role ``test`` of the passport, as for the
 stand's command, DM-263) a line of a call holds the raw body too -- the
@@ -296,6 +328,7 @@ ALLOWED: Final = frozenset(
         "out_of_form",
         "answers",
         "share",
+        "refused",
     }
 )
 """The fields a line of the boundary holds on a server other than the test
@@ -340,6 +373,9 @@ BY_OUR_KEY: Final[frozenset[Call]] = frozenset({"status", "repeat"})
 """The calls whose answer of ``OUR_KEY`` asks for a probe (DM-391); on
 ``create_payment`` any refusal does."""
 
+BY_KEY: Final[frozenset[Call]] = BY_OUR_KEY | {"create_payment"}
+"""The calls whose answer of ``OUR_KEY`` marks its order (DM-399)."""
+
 WINDOW: Final = 6
 """The last orders of a connection its agent's form is watched by (DM-384):
 orders, not answers -- the reconciliation asks one strange order every step."""
@@ -352,6 +388,9 @@ two, so an order on the border does not blink in the Panel."""
 PASSED: Final = 1000
 """The orders out of a window that are remembered, so that one asked for ever
 does not come back into it as new."""
+CREATIONS: Final = 1000
+"""The last creations refused to our key that are remembered (DM-399):
+whoever opens the forms makes any number."""
 
 TOKEN_LEN: Final = 20
 """A run of this many characters with no space and with a digit is taken for
@@ -451,6 +490,47 @@ class Window:
         return True
 
 
+@dataclass(eq=False)
+class Mark:
+    """An order our key was refused on (DM-399): when first, and whether a
+    probe begun after that has passed."""
+
+    at: float
+    passed: bool = False
+
+
+@dataclass
+class KeyRefusals:
+    """The orders of a connection our key is refused on, and its alarm
+    (DM-399): ``asked`` by ``status`` and ``repeat``, ``creations`` by
+    ``create_payment`` -- apart, for they are taken off apart."""
+
+    asked: dict[uuid.UUID, Mark] = field(default_factory=dict)
+    creations: dict[uuid.UUID, Mark] = field(default_factory=dict)
+    raised: bool = False
+    last: tuple[Call, int] | None = None
+    """The call and the HTTP status of the last refusal."""
+
+    def marks(self) -> list[Mark]:
+        return [*self.asked.values(), *self.creations.values()]
+
+    def refused(
+        self, call: Call, order: uuid.UUID, http_status: int, at: float
+    ) -> None:
+        marked = self.creations if call == "create_payment" else self.asked
+        marked.setdefault(order, Mark(at))
+        self.last = (call, http_status)
+        if len(self.creations) > CREATIONS:
+            del self.creations[next(iter(self.creations))]
+
+    def clear(self) -> None:
+        self.asked.clear()
+        self.creations.clear()
+
+    def count(self) -> int:
+        return len(self.asked.keys() | self.creations.keys())
+
+
 @dataclass
 class _Health:
     adapter: Adapter
@@ -469,6 +549,7 @@ class _Health:
     ``None`` -- none asked since the last probe."""
     creation: Window = field(default_factory=Window)
     outcome: Window = field(default_factory=Window)
+    key: KeyRefusals = field(default_factory=KeyRefusals)
 
 
 def agent_address(url: str, hosts: Collection[str]) -> bool:
@@ -658,12 +739,14 @@ class Connections:
 
     def let_go(self, ident: str) -> None:
         """A finishing connection with no payment started (DM-327): its
-        adapter -- and the key it holds -- leaves the boundary, its alarm of
-        the agent's form (DM-384) taken off."""
+        adapter -- and the key it holds -- leaves the boundary, its alarms of
+        the agent's form (DM-384) and of the key (DM-399) taken off."""
         health = self._finishing[ident]
         for window in (health.creation, health.outcome):
             window.orders.clear()
             self._watched(ident, health, window)
+        health.key.clear()
+        self._key_cleared(ident, health.key)
         del self._finishing[ident]
 
     def finished_by_nobody(self, stranded: Mapping[str, Stranded]) -> None:
@@ -749,14 +832,40 @@ class Connections:
             found[ident] = entry
         return found
 
-    def out_of_form(self) -> list[str]:
+    def out_of_form(self, call: Call | None = None) -> list[str]:
         """The connections, offered and finishing, whose agent answers out of
-        the form velpay knows (DM-384), by name."""
+        the form velpay knows (DM-384), by name: in the window of ``call`` --
+        ``create_payment`` or ``status``, as its line names it -- or in
+        either."""
         return sorted(
             ident
             for ident, health in {**self._health, **self._finishing}.items()
-            if health.creation.raised or health.outcome.raised
+            if (call != "status" and health.creation.raised)
+            or (call != "create_payment" and health.outcome.raised)
         )
+
+    def key_refused(self) -> list[str]:
+        """The connections, offered and finishing, whose agent refuses our
+        key (DM-399), by name."""
+        return sorted(
+            ident
+            for ident, health in {**self._health, **self._finishing}.items()
+            if health.key.raised
+        )
+
+    def refused_orders(self) -> frozenset[uuid.UUID]:
+        """The orders our key was refused on by ``status`` or ``repeat``
+        (DM-399): the reconciliation tells those there is nothing to ask of."""
+        kept = (*self._health.values(), *self._finishing.values())
+        return frozenset(order for health in kept for order in health.key.asked)
+
+    def asked_no_more(self, orders: Collection[uuid.UUID]) -> None:
+        """The orders there is nothing to ask of now: their marks go; those
+        of a creation stay (DM-399)."""
+        for ident, health in {**self._health, **self._finishing}.items():
+            for order in health.key.asked.keys() & set(orders):
+                del health.key.asked[order]
+            self._key_cleared(ident, health.key)
 
     def limits(self, ident: str) -> Mapping[Call, float]:
         """The timeouts of an offered connection's calls, in seconds."""
@@ -909,6 +1018,56 @@ class Connections:
             },
         )
 
+    def _key_answered(
+        self, ident: str, call: Call, order: uuid.UUID, trace: Trace, failed: bool
+    ) -> None:
+        """What an answer to a call of ``BY_KEY`` says of our key (DM-399): a
+        failure by ``OUR_KEY`` marks its order and may raise the alarm; no
+        answer, 429 and 5xx say nothing."""
+        health, http_status = self._adapter(ident), trace.http_status
+        if health is None or http_status is None:
+            return
+        key = health.key
+        if failed and http_status in OUR_KEY:
+            now = self._clock()
+            again = any(
+                mark.passed
+                if ident in self._health
+                else now - mark.at >= health.retry_s
+                for mark in key.marks()
+            )
+            key.refused(call, order, http_status, now)
+            if again and not key.raised:
+                key.raised = True
+                self._key_line(ident, key)
+            return
+        if call == "create_payment":
+            if not failed:
+                key.creations.clear()
+        elif http_status != TOO_MANY and http_status < 500:
+            key.asked.pop(order, None)
+        self._key_cleared(ident, key)
+
+    def _key_cleared(self, ident: str, key: KeyRefusals) -> None:
+        """The alarm of our key taken off once no order is marked."""
+        if key.raised and not key.count():
+            key.raised = False
+            self._key_line(ident, key)
+
+    def _key_line(self, ident: str, key: KeyRefusals) -> None:
+        call, http_status = key.last or (None, None)
+        self._line(
+            logging.ERROR,
+            "connection.key",
+            {
+                "connection": ident,
+                "call": call,
+                "http_status": http_status,
+                "state": "raised" if key.raised else "cleared",
+                "refused": key.count(),
+            },
+        )
+
     def _state(self, ident: str, state: State, failures: int) -> None:
         self._line(
             logging.WARNING if state == "unhealthy" else logging.INFO,
@@ -1026,11 +1185,15 @@ class Connections:
                     failed.kind,
                     failed.action,
                 )
+                if call in BY_KEY and order is not None:
+                    self._key_answered(ident, call, order, trace, True)
                 raise
             kind = "blocked" if blocked else None
             self._outcome(
                 ident, call, order, agent_order, trace, _verdict(result), kind, result
             )
+            if call in BY_KEY and order is not None:
+                self._key_answered(ident, call, order, trace, False)
             return result
         finally:
             TRACE.reset(token)
@@ -1189,10 +1352,22 @@ class Connections:
         changed: one error of the connection, counted and logged as any;
         false. Once a step of the reconciliation, however many odd answers:
         never a call of the agent per odd order."""
+        return await self._probed(ident)
+
+    async def _probed(self, ident: str) -> bool:
+        """One ``probe``: whether it passed. Of an offered connection it says
+        of our key too (DM-399): passed -- of the orders marked before it
+        began; failed -- the marks go, unless the alarm is raised."""
+        health = self._health.get(ident)
+        before = [] if health is None else health.key.marks()
         try:
             await self._call(ident, "probe", lambda a: a.probe(), _none)
         except ConnectionFailedError:
+            if health is not None and not health.key.raised:
+                health.key.clear()
             return False
+        for mark in before:
+            mark.passed = True
         self._succeeded(ident, "probe")
         return True
 
@@ -1264,11 +1439,7 @@ class Connections:
             elif wanted is None or now - wanted < health.retry_s:
                 continue
             health.probe_wanted_since = None
-            try:
-                await self._call(ident, "probe", lambda a: a.probe(), _none)
-            except ConnectionFailedError:
-                continue
-            self._succeeded(ident, "probe")
+            await self._probed(ident)
 
     async def monitor(self, every_s: float = 1.0) -> None:
         """``probe_due`` for ever, every ``every_s``: the app's task."""

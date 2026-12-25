@@ -689,7 +689,9 @@ def test_the_alarm_is_a_warning_of_health_and_goes_with_it(
 ) -> None:
     """Three signed callbacks out of form through the app: the line of the
     connection, ``status`` ok, ``/ready`` 200, the refusal of the callback as
-    it was, no fact; two of the orders put right -- no ``warnings``."""
+    it was, no fact; two of the orders put right -- no ``warnings``.
+
+    Changed by DM-399: the text is of the window of the outcome."""
 
     async def idle(self: object) -> None:
         await asyncio.Event().wait()
@@ -714,8 +716,9 @@ def test_the_alarm_is_a_warning_of_health_and_goes_with_it(
             assert client.post("/v1/callback/c1", content=b"{}").status_code == 503
         body = client.get("/health").json()
         assert body["warnings"] == [
-            'The agent of connection "c1" answers in a form velpay does not know, so'
-            " payments on it may wait without a result. Report it to the velpay team."
+            'The agent of connection "c1" answers about payments in a form velpay'
+            " does not know, so payments on it may wait without a result. Report it"
+            " to the velpay team."
         ]
         assert (body["status"], client.get("/ready").status_code) == ("ok", 200)
         assert body["details"]["connections"]["c1"] == HEALTHY

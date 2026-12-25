@@ -19,12 +19,14 @@ from fastapi.testclient import TestClient
 from pydantic import TypeAdapter
 
 from app.admin_warnings import (
-    AGENT_FORM,
+    CREATION_FORM,
     KEY_EXTRA,
     KEY_MALFORMED,
     KEY_MISSING,
+    KEY_REFUSED,
     KEYS_UNREADABLE,
     MORE,
+    OUTCOME_FORM,
     TARIFF_EXTRA,
     TARIFF_MALFORMED,
     TARIFF_MISSING,
@@ -168,34 +170,53 @@ def test_both_sources_over_ten_share_the_bound() -> None:
 
 
 def test_an_agent_s_form_is_after_the_unreadable_and_before_the_rest() -> None:
-    """DM-384: somebody's money waits already -- before a key missing."""
+    """DM-384: somebody's money waits already -- before a key missing.
+
+    Changed by DM-399: a text for each window, the keys refused between them
+    -- what holds money before what opens no payment."""
     found = warnings_of(
         secrets(unreadable=True, malformed={"c3": ["x"]}),
         tariffs(unreadable=True, missing={"qr"}, extra={"yy"}),
-        ["c1", "c2"],
+        outcomes=["c1", "c2"],
+        keys=["c1", "c4"],
+        creations=["c1", "c5"],
     )
     assert found == [
         KEYS_UNREADABLE,
         TARIFFS_UNREADABLE,
-        'The agent of connection "c1" answers in a form velpay does not know, so'
-        " payments on it may wait without a result. Report it to the velpay team.",
-        AGENT_FORM.format("c2"),
+        'The agent of connection "c1" answers about payments in a form velpay does'
+        " not know, so payments on it may wait without a result. Report it to the"
+        " velpay team.",
+        OUTCOME_FORM.format("c2"),
+        'The agent refuses the key of connection "c1", so payments on it may not'
+        " open or may wait without a result. Check this key and its rights at the"
+        " agent.",
+        KEY_REFUSED.format("c4"),
+        'The agent of connection "c1" answers new payments in a form velpay does'
+        " not know, so payments on it may not open. Report it to the velpay team.",
+        CREATION_FORM.format("c5"),
         KEY_MALFORMED.format("c3"),
         TARIFF_EXTRA.format("yy"),
     ]
 
 
 def test_the_agents_share_the_bound_of_ten() -> None:
+    """Changed by DM-399: the three kinds of an agent's line share it."""
     names = {f"k{n}" for n in range(9)}
-    found = warnings_of(secrets(extra=names), TariffsState(), ["c1", "c2"])
+    found = warnings_of(secrets(extra=names), TariffsState(), ["c1"], ["c2"], ["c3"])
     assert len(found) == 10
-    assert found[:2] == [AGENT_FORM.format("c1"), AGENT_FORM.format("c2")]
-    assert found[9] == MORE.format(2)
+    assert found[:3] == [
+        OUTCOME_FORM.format("c1"),
+        KEY_REFUSED.format("c2"),
+        CREATION_FORM.format("c3"),
+    ]
+    assert found[9] == MORE.format(3)
 
 
 def test_every_line_fits_with_the_longest_name() -> None:
     """Each kind of each source with a name of 63: within ``WARNING_LONGEST``
-    and of the blank's form of a line -- no cutting anywhere."""
+    and of the blank's form of a line -- no cutting anywhere. Changed by
+    DM-399: three lines of an agent for one."""
     found = [
         *secrets_warnings(
             secrets(missing={LONGEST}, malformed={LONGEST: ["x"]}, extra={LONGEST})
@@ -205,12 +226,15 @@ def test_every_line_fits_with_the_longest_name() -> None:
         ),
         KEYS_UNREADABLE,
         TARIFFS_UNREADABLE,
-        AGENT_FORM.format(LONGEST),
+        OUTCOME_FORM.format(LONGEST),
+        KEY_REFUSED.format(LONGEST),
+        CREATION_FORM.format(LONGEST),
         MORE.format(9999),
     ]
-    assert len(found) == 10
+    assert len(found) == 12
+    assert len(KEY_REFUSED.format(LONGEST)) == 211
     assert max(len(line) for line in found) <= WARNING_LONGEST == 300
-    assert max(len(line) for line in found) == 204
+    assert max(len(line) for line in found) == 219
     assert LINES.validate_python(found, strict=True) == found
 
 

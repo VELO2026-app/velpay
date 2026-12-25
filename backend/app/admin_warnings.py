@@ -18,10 +18,14 @@ start (``SecretsState.let_go``) is a line from the next answer on.
 
 The agent of a connection that answers in a form velpay does not know
 (DM-384, ``Connections.out_of_form``) is a line too, by name, offered or
-finishing: payments on it wait, and nothing else in ``/health`` says why.
+finishing, one for each window (DM-399): on the outcome -- payments on it
+wait; on the creation -- they do not open. So is an agent that refuses the key
+of a connection its probe passes with (DM-399, ``Connections.key_refused``):
+the key has not every right. Nothing else in ``/health`` says why.
 
-The order: by kind -- not readable, the agents' form (somebody's money waits
-already), missing (no payment without them), of a wrong form, extra; within a
+The order: by kind -- not readable, the agents' form of the outcome and the
+keys refused (somebody's money waits already), the agents' form of the
+creation and missing (no payment without them), of a wrong form, extra; within a
 kind the secrets, then the tariffs; within a source by name. A source not
 readable gives no line ``missing`` of its own: those are its consequence, and
 its line says what to do. At most ``WARNINGS_MOST`` lines: over it, the first
@@ -79,9 +83,19 @@ TARIFF_EXTRA: Final = (
     'Channel tariff "{}" is not of a channel in this instance\'s profile and is'
     " ignored. Remove it from the channel tariffs."
 )
-AGENT_FORM: Final = (
-    'The agent of connection "{}" answers in a form velpay does not know, so'
-    " payments on it may wait without a result. Report it to the velpay team."
+OUTCOME_FORM: Final = (
+    'The agent of connection "{}" answers about payments in a form velpay does'
+    " not know, so payments on it may wait without a result. Report it to the"
+    " velpay team."
+)
+KEY_REFUSED: Final = (
+    'The agent refuses the key of connection "{}", so payments on it may not'
+    " open or may wait without a result. Check this key and its rights at the"
+    " agent."
+)
+CREATION_FORM: Final = (
+    'The agent of connection "{}" answers new payments in a form velpay does'
+    " not know, so payments on it may not open. Report it to the velpay team."
 )
 MORE: Final = "And {} more problems. See the service log."
 
@@ -139,14 +153,24 @@ def tariffs_warnings(state: TariffsState) -> list[str]:
 
 
 def warnings_of(
-    secrets: SecretsState, tariffs: TariffsState, agents: Sequence[str] = ()
+    secrets: SecretsState,
+    tariffs: TariffsState,
+    outcomes: Sequence[str] = (),
+    keys: Sequence[str] = (),
+    creations: Sequence[str] = (),
 ) -> Sequence[str]:
     """``warnings`` of ``/health``: every source, by kind, at most
-    ``WARNINGS_MOST`` lines -- over it nine and the count of the rest."""
+    ``WARNINGS_MOST`` lines -- over it nine and the count of the rest.
+    ``outcomes``, ``creations`` -- the connections whose agent answers so out
+    of form; ``keys`` -- those whose key it refuses."""
     of_secrets, of_tariffs = _secrets(secrets), _tariffs(tariffs)
     lines = [line for kind in _KINDS for line in (*of_secrets[kind], *of_tariffs[kind])]
     whole = len(of_secrets["unreadable"]) + len(of_tariffs["unreadable"])
-    lines[whole:whole] = [AGENT_FORM.format(ident) for ident in agents]
+    lines[whole:whole] = [
+        *(OUTCOME_FORM.format(ident) for ident in outcomes),
+        *(KEY_REFUSED.format(ident) for ident in keys),
+        *(CREATION_FORM.format(ident) for ident in creations),
+    ]
     if len(lines) <= WARNINGS_MOST:
         return lines
     kept = lines[: WARNINGS_MOST - 1]

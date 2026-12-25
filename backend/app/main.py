@@ -338,7 +338,11 @@ def create_app(
             "max_body_bytes": MAX_BODY_BYTES,
         },
         warnings=lambda: warnings_of(
-            active.secrets, active.tariffs, connections.out_of_form()
+            active.secrets,
+            active.tariffs,
+            outcomes=connections.out_of_form("status"),
+            keys=connections.key_refused(),
+            creations=connections.out_of_form("create_payment"),
         ),
     )
     return report.install(app)
