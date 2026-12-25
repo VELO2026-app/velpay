@@ -109,7 +109,11 @@ def test_every_route_of_the_page_has_its_type_and_the_three_headers(
 
 @pytest.mark.parametrize(
     ("path", "body"),
-    [("/v1/page/invoice", {"token": "x.y"}), ("/v1/page/payment", {"token": "x.y"})],
+    [
+        ("/v1/page/invoice", {"token": "x.y"}),
+        ("/v1/page/payment", {"token": "x.y"}),
+        ("/v1/page/attempt", {"attempt": "x.y"}),
+    ],
 )
 def test_the_endpoints_of_the_page_have_the_three_headers_on_a_refusal(
     client: TestClient, path: str, body: object
@@ -357,8 +361,9 @@ def test_the_page_loads_nothing_but_its_own() -> None:
 def test_the_page_writes_text_never_html_and_hears_no_message() -> None:
     """Trusted Types are required and the page needs none: no sink of HTML or
     code; no listener of ``message`` -- a frame of the agent or a window
-    tells the page nothing."""
-    for name in ("logic.js", "page.js"):
+    tells the page nothing. Changed by DM-411: the document of an embedded form
+    too -- what it stored, the agent's script would read."""
+    for name in ("logic.js", "page.js", "embedded.js"):
         code = (STATIC / name).read_text()
         for sink in (
             "innerHTML",

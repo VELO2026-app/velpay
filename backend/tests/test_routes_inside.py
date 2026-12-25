@@ -41,6 +41,7 @@ OPEN: Final = {
     "/v1/page/texts",
     "/v1/page/invoice",
     "/v1/page/payment",
+    "/v1/page/attempt",
     "/v1/callback/{connection}",
 }
 MACHINE: Final = {"/health", "/ready"}

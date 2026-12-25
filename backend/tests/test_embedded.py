@@ -316,6 +316,7 @@ def test_the_document_names_the_agent_s_script_and_no_key(client: TestClient) ->
     assert response.headers["cache-control"] == "no-store"
     metas = Metas(response.text).found
     assert {k: v for k, v in metas.items() if k.startswith("velpay-")} == {
+        "velpay-product-origin": "https://instance.test",  # DM-411: the way out
         "velpay-channel": "card",
         "velpay-script": "https://js.zz.example/v1.js",
         "velpay-scripts": "https://js.zz.example https://*.js.zz.example",
@@ -341,12 +342,15 @@ def test_a_channel_with_no_such_form_has_no_agent_in_the_document(
     client: TestClient, name: str
 ) -> None:
     """Of the page's own policy, and not blank: ``embedded.js`` says the
-    failure, and the neutral text is there without it."""
+    failure, and the neutral text is there without it. Changed by DM-411: the
+    product's origin is there, for the way out."""
     response = client.get(f"/v1/page/embedded/{name}")
     assert response.headers["content-security-policy"] == USUAL
     metas = Metas(response.text).found
+    assert metas.pop("velpay-product-origin") == "https://instance.test"
     assert {v for k, v in metas.items() if k.startswith("velpay-")} == {""}
     assert re.search(r'<p id="fallback" role="alert">[^<]+</p>', response.text)
+    assert '<button id="close" type="button" hidden>Close</button>' in response.text
 
 
 def test_a_channel_of_a_page_of_its_own_has_no_document_either(

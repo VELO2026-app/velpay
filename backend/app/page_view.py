@@ -24,10 +24,14 @@ as a whole.
   document once, with it, and the page learns the way to pay only after the
   person chose: so the form has a document of its own, the page gives it its
   place in the same window, and ``GET /`` holds no source of such an agent.
-  What the document needs to call the agent's script by is in its ``meta``;
-  the key and the session it asks for itself. A channel with no such form --
-  the same document with no agent in it: it shows a failure, never a blank
-  page;
+  What the document needs to call the agent's script by is in its ``meta``,
+  and the product's origin, the only one it signals to; the key and the
+  session it asks for itself, by the key of the attempt in its address
+  (``app.attempt``, DM-411). The way out of a dead end is its button; for the
+  one when the texts never came the document holds a neutral name
+  (``NEUTRAL["close"]``), set in as the text of the failure is. A channel
+  with no such form -- the same document with no agent in it: it shows a
+  failure, never a blank page;
 * ``GET /v1/page/texts?lang=<tag>`` -- ``{"lang", "texts", "logo"}``: the
   texts of the language the server chose (``app.brand``, contract 8.2) and
   whether the Brand has a logo; nothing else is asked -- the token never
@@ -90,6 +94,7 @@ LOGO_POLICY: Final = "default-src 'none'; style-src 'unsafe-inline'"
 ORIGIN_MARK: Final = "__VELPAY_PRODUCT_ORIGIN__"
 HOSTS_MARK: Final = "__VELPAY_AGENT_HOSTS__"
 FAILURE_MARK: Final = "__VELPAY_FAILURE__"
+CLOSE_MARK: Final = "__VELPAY_CLOSE__"
 CHANNEL_MARK: Final = "__VELPAY_CHANNEL__"
 FORM_MARKS: Final = {
     "__VELPAY_SCRIPT__": "script",
@@ -120,22 +125,29 @@ class PageView:
     """The embedded form of each channel of the profile that has one."""
 
 
-def _document(name: str, marks: Collection[str]) -> str:
+def _document(name: str, marks: Collection[str], own: Mapping[str, str]) -> str:
     """A document with its marks of a request, read once at the start; the
-    mark of the failure's text is set in here, once: the neutral text is the
-    same for every request."""
+    marks of ``own`` -- neutral texts, the same for every request -- are set in
+    here, once."""
     text = (STATIC / name).read_text(encoding="utf-8")
-    for mark in (*marks, FAILURE_MARK):
+    for mark in (*marks, *own):
         if text.count(mark) != 1:
             raise RuntimeError(f"{name} holds {mark} not once")
-    return text.replace(FAILURE_MARK, html.escape(NEUTRAL["failure"], quote=True))
+    for mark, value in own.items():
+        text = text.replace(mark, html.escape(value, quote=True))
+    return text
 
 
 def read_page() -> tuple[str, str, dict[str, bytes]]:
     """``index.html``, ``embedded.html`` and the page's files, read once at
     the start: a file missing stops the start, not a request."""
-    index = _document("index.html", (ORIGIN_MARK, HOSTS_MARK))
-    document = _document("embedded.html", (CHANNEL_MARK, SCRIPTS_MARK, *FORM_MARKS))
+    failure = {FAILURE_MARK: NEUTRAL["failure"]}
+    index = _document("index.html", (ORIGIN_MARK, HOSTS_MARK), failure)
+    document = _document(
+        "embedded.html",
+        (ORIGIN_MARK, CHANNEL_MARK, SCRIPTS_MARK, *FORM_MARKS),
+        {**failure, CLOSE_MARK: NEUTRAL["close"]},
+    )
     files = {path: (STATIC / name).read_bytes() for path, (name, _) in FILES.items()}
     return index, document, files
 
@@ -216,7 +228,11 @@ def _file(request: Request, path: str) -> Response:
 async def embedded(request: Request, channel: str) -> Response:
     view: PageView = request.app.state.page_view
     form = view.forms.get(channel)
-    given = {CHANNEL_MARK: "" if form is None else channel, SCRIPTS_MARK: ""}
+    given = {
+        ORIGIN_MARK: origin(view.product_origin),
+        CHANNEL_MARK: "" if form is None else channel,
+        SCRIPTS_MARK: "",
+    }
     if form is not None:
         given[SCRIPTS_MARK] = " ".join(form.sources["script-src"])
     for mark, name in FORM_MARKS.items():

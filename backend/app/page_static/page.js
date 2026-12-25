@@ -132,8 +132,12 @@ function signal(data) {
 function act() {
   if (state.action.screen === "embedded") {
     // The form of this agent is in a document of its own, under a policy of
-    // its own (DM-372), in this same window: nothing to come back to here.
-    window.location.replace(embeddedAddress(state.chosen.id, token));
+    // its own (DM-372), in this same window: nothing to come back to here. The
+    // token is off this address first: the browser tells the next document
+    // where its window came from (navigation.activation.from), and the agent's
+    // script runs there (DM-411).
+    window.history.replaceState(null, "", window.location.pathname);
+    window.location.replace(embeddedAddress(state.chosen.id, state.action.attempt));
     return;
   }
   const step = afterPayment(state, inProduct);

@@ -123,10 +123,14 @@ def test_an_attempt_is_created_at_the_agent_and_pending(
     assert code == 200
     assert isinstance(body, dict)
     payment = body.pop("payment")
+    params = dict(action.params)
+    if action is EMBEDDED:  # DM-411: the key of the attempt, not the form's
+        params = body["action"]["params"]
+        assert list(params) == ["attempt"]
     assert body == {
         "action": {
             "kind": action.kind,
-            "params": dict(action.params),
+            "params": params,
             "url": action.url,
         }
     }

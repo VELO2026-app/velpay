@@ -2,12 +2,23 @@
 // agent's own script, in a document whose policy lets that script in.
 //
 // The page (page.js) gives this document its place in the window once the
-// server said the way to pay is ``embedded``, with the token in the fragment.
-// The fragment is taken off the address before anything else is done: the
-// agent's script runs in this document, and the invoice's token is not its
-// to read. The action is asked for again -- the same live attempt answers
-// with the same one, no second order -- so neither the key nor the session
-// is ever in an address.
+// server said the way to pay is ``embedded``, with the key of the attempt in
+// the fragment (app/attempt.py, DM-411). The key stays in the address: the
+// document loaded again -- its frame reloaded, "back", a tab restored --
+// shows the same form of the same attempt, no second order.
+//
+// The agent's script runs in this document and can read all of it: the
+// address, its history, the browser's timings, the storage. So the invoice's
+// token never comes here -- not to be taken away, but not given: this
+// document gets no token, stores nothing, and the page takes the token off
+// its own address before it goes here, for a browser tells a document where
+// its window came from. The key gives the script the form it has already,
+// while the attempt lives, and the invoice's key, which proves nothing.
+//
+// With no form to show there is a text and, in the product's window, a button
+// that signals ``velpay.close`` (contract 3.5) to the product's origin alone:
+// the person is never stuck here. Without a key there is nothing to name in
+// the signal: the text alone, the product's window has its own button.
 //
 // The agent's names are data (``meta``, app/page_view.py); what is done with
 // them is here. The form gets nothing to call back: what the browser says of
@@ -15,11 +26,14 @@
 // product closes its window by the fact.
 
 import {
+  closeSignal,
+  invoiceKeyFrom,
   langFrom,
   ofSources,
-  readPayment,
+  readForm,
   readTexts,
   refusalText,
+  targetOrigin,
   tokenFrom,
 } from "/logic.js";
 
@@ -30,8 +44,8 @@ const meta = (name) => document.querySelector(`meta[name="${name}"]`).content;
 // script did not come, or gave no form.
 const SCRIPT_FAILED = "agent_script";
 
-const token = tokenFrom(window.location.hash);
-window.history.replaceState(null, "", window.location.pathname);
+const attempt = tokenFrom(window.location.hash);
+const invoice = invoiceKeyFrom(attempt);
 
 let texts = null;
 
@@ -42,9 +56,34 @@ function say(text, kind, code = "") {
   element("code").textContent = code;
 }
 
+// The way out of a dead end: in the product's window, with a key to name. Its
+// name is the Brand's, or without the texts the neutral one of the document.
+function wayOut() {
+  if (window.parent === window || invoice === null) {
+    return;
+  }
+  const button = element("close");
+  if (texts !== null) {
+    button.textContent = texts.close;
+  }
+  button.addEventListener("click", () => {
+    window.parent.postMessage(closeSignal(invoice), targetOrigin(meta("velpay-product-origin")));
+  });
+  button.hidden = false;
+}
+
+// A code of the server: the key itself refused leaves nothing to name.
+function refuse(code) {
+  say(refusalText(texts, code), "refused");
+  if (code !== "bad_signature") {
+    wayOut();
+  }
+}
+
 // Never a blank page (DM-277): with the texts, the Brand's; without them, the
 // neutral text the document holds, at once.
 function fail(code = "") {
+  wayOut();
   if (texts !== null) {
     say(texts.failure, "failure", code);
     return;
@@ -63,21 +102,21 @@ async function json(response) {
 }
 
 async function loadTexts() {
-  const query = new URLSearchParams({ lang: langFrom(token) ?? "" });
+  const query = new URLSearchParams({ lang: langFrom(attempt) ?? "" });
   const response = await fetch(`/v1/page/texts?${query}`, { credentials: "omit", cache: "no-store" });
   return readTexts(response.status, await json(response));
 }
 
-async function askAction(channel) {
-  const response = await fetch("/v1/page/payment", {
+async function askForm(channel) {
+  const response = await fetch("/v1/page/attempt", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ token, channel }),
+    body: JSON.stringify({ attempt, channel }),
     credentials: "omit",
     cache: "no-store",
     referrerPolicy: "no-referrer",
   });
-  return readPayment(response.status, await json(response), []);
+  return readForm(response.status, await json(response));
 }
 
 // The agent's script. Trusted Types are required here as on the page: only an
@@ -98,11 +137,11 @@ function loadScript(address, sources) {
   });
 }
 
-async function putUp(action) {
+async function putUp(found) {
   await loadScript(meta("velpay-script"), meta("velpay-scripts").split(" "));
-  const agent = window[meta("velpay-start")](action.key);
+  const agent = window[meta("velpay-start")](found.key);
   const form = await agent[meta("velpay-create")]({
-    [meta("velpay-option")]: async () => action.session,
+    [meta("velpay-option")]: async () => found.session,
   });
   form.mount("#form");
 }
@@ -118,8 +157,8 @@ async function run() {
   document.documentElement.lang = found.lang;
   document.title = texts.title;
   const channel = meta("velpay-channel");
-  if (token === null) {
-    say(refusalText(texts, "bad_signature"), "refused");
+  if (attempt === null) {
+    refuse("bad_signature");
     return;
   }
   if (channel === "") {
@@ -127,18 +166,17 @@ async function run() {
     return;
   }
   say(texts.wait, "");
-  const action = await askAction(channel);
-  const code = action.screen === "reload" ? "no_method" : action.code;
-  if (code !== undefined) {
-    say(refusalText(texts, code), "refused");
+  const form = await askForm(channel);
+  if (form.screen === "refused") {
+    refuse(form.code);
     return;
   }
-  if (action.screen !== "embedded") {
+  if (form.screen !== "form") {
     fail();
     return;
   }
   try {
-    await putUp(action);
+    await putUp(form);
   } catch {
     fail(SCRIPT_FAILED);
     return;

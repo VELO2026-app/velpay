@@ -14,6 +14,7 @@ export const SIGNAL_OPEN_EXTERNAL = "velpay.open_external";
 // text (DM-278).
 const TAG = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*$/;
 const TAG_MAX = 35;
+const KEY = /^[A-Za-z0-9_-]{1,64}$/;
 const CURRENCY = /^[A-Z]{3}$/;
 const CODE = /^[a-z_]{1,32}$/;
 const UNSAFE = /[\s\u0000-\u001f\u007f\\]/;
@@ -38,26 +39,38 @@ function base64url(text) {
   return Uint8Array.from(binary, (char) => char.charCodeAt(0));
 }
 
-// The language of the invoice, read from the token's payload only to choose
-// the texts: the payload is not checked here -- the server checks the
-// signature -- so nothing else of it is used. null when it cannot be read.
-export function langFrom(token) {
-  if (typeof token !== "string") {
+// The payload of a signed text, not checked here -- the server checks the
+// signature --, or null when it cannot be read.
+function payloadOf(signed) {
+  if (typeof signed !== "string") {
     return null;
   }
-  const payload = token.split(".")[0];
-  let document;
   try {
-    const bytes = base64url(payload);
+    const bytes = base64url(signed.split(".")[0]);
     if (bytes === null) {
       return null;
     }
-    document = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    const found = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    return found !== null && typeof found === "object" ? found : null;
   } catch {
-    return null; // not base64url of JSON in UTF-8: the neutral language
+    return null; // not base64url of JSON in UTF-8
   }
-  const lang = document !== null && typeof document === "object" ? document.lang : null;
+}
+
+// The language of the page, read from the payload of the token or of an
+// attempt's key only to choose the texts. null when it cannot be read: the
+// neutral language.
+export function langFrom(token) {
+  const lang = payloadOf(token)?.lang;
   return typeof lang === "string" && lang.length <= TAG_MAX && TAG.test(lang) ? lang : null;
+}
+
+// The invoice's key in the payload of an attempt's key (app/attempt.py): only
+// for the signal "you may close", which says nothing about money -- so it is
+// there when the server does not answer too. null when it cannot be read.
+export function invoiceKeyFrom(attempt) {
+  const key = payloadOf(attempt)?.key;
+  return typeof key === "string" && KEY.test(key) ? key : null;
 }
 
 // -- amounts -----------------------------------------------------------------
@@ -204,8 +217,8 @@ const AGAIN = ["agent_unavailable", "too_many_attempts", "attempt_open"];
 // page outside (external) or here (frame); ask for the invoice again
 // (no_method: the channels changed); the channels again with a text
 // (AGAIN); a refusal; a failure. ``embedded`` -- the agent's form put up by
-// a script: ``key`` and ``session`` open it, in a document of its own
-// (DM-372, embedded.js); the page itself only goes there.
+// a script, in a document of its own (DM-372, embedded.js): the page only
+// goes there, with the key of the attempt (DM-411).
 export function readPayment(status, body, hosts) {
   if (status === 422) {
     const found = refusal(body);
@@ -229,12 +242,9 @@ export function readPayment(status, body, hosts) {
     const sound =
       params !== null &&
       typeof params === "object" &&
-      isText(params.key) &&
-      isText(params.session) &&
+      isText(params.attempt) &&
       (action.url === null || action.url === undefined);
-    return sound
-      ? { screen: "embedded", key: params.key, session: params.session }
-      : { screen: "failure" };
+    return sound ? { screen: "embedded", attempt: params.attempt } : { screen: "failure" };
   }
   if (
     !(action.kind === "external" || action.kind === "frame") ||
@@ -244,6 +254,20 @@ export function readPayment(status, body, hosts) {
     return { screen: "failure" };
   }
   return { screen: action.kind, url: action.url };
+}
+
+// The answer of POST /v1/page/attempt: what opens the agent's form, a refusal
+// with its code, or a failure.
+export function readForm(status, body) {
+  if (status === 422) {
+    return refusal(body);
+  }
+  const params = status === 200 && body !== null && typeof body === "object" ? body.params : null;
+  const sound =
+    params !== null && typeof params === "object" && isText(params.key) && isText(params.session);
+  return sound
+    ? { screen: "form", key: params.key, session: params.session }
+    : { screen: "failure" };
 }
 
 // The text of a refusal: the Brand's text of its code, or the text of a
@@ -364,10 +388,10 @@ export function afterPayment(state, hasParent) {
   };
 }
 
-// The document of an embedded form of a channel (app/page_view.py), the
-// token in the fragment as the page got it.
-export function embeddedAddress(channel, token) {
-  return `/v1/page/embedded/${encodeURIComponent(channel)}#${token}`;
+// The document of an embedded form of a channel (app/page_view.py), the key
+// of the attempt in the fragment: no log of a server has it.
+export function embeddedAddress(channel, attempt) {
+  return `/v1/page/embedded/${encodeURIComponent(channel)}#${attempt}`;
 }
 
 // Whether an address is of the sources of scripts the server named --

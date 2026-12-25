@@ -6,7 +6,10 @@ page (DM-261), not the contract's for products:
 
 * 200 -- ``{"payment": "<id>", "action": {"kind", "params", "url"}}``: the
   payment is at the agent; the page opens the agent's form as ``action``
-  says -- a new attempt's, or the one of a live attempt of the same channel;
+  says -- a new attempt's, or the one of a live attempt of the same channel.
+  Of an ``embedded`` one ``params`` is ``{"attempt": "<key>"}``: what opens
+  the agent's form is given to the document of the form alone, by that key
+  (``app.attempt``, DM-411);
 * 422 -- ``{"code": "<code>"}``: the codes of ``POST /v1/page/invoice``
   (DM-257: ``bad_signature``, ``bad_invoice``, ``expired``, ``already_paid``,
   ``bad_currency``, ``no_method``, ``key_conflict``), ``no_method`` for a
@@ -167,7 +170,8 @@ from app.agents.interface import (
     RawRequest,
     Verified,
 )
-from app.invoices import RefusalError, accept, check
+from app.attempt import attempt_key
+from app.invoices import Invoice, RefusalError, accept, check
 from app.ledger import (
     Asked,
     agent_order_of,
@@ -226,8 +230,16 @@ _HOLD_PAYMENT = text("SELECT status FROM payments WHERE id = :id FOR UPDATE")
 
 
 def _action(
-    payment: str, kind: str, params: Mapping[str, JsonValue], url: str | None
+    state: PageState,
+    invoice: Invoice,
+    payment: str,
+    kind: str,
+    params: Mapping[str, JsonValue],
+    url: str | None,
 ) -> JSONResponse:
+    if kind == "embedded":
+        key = attempt_key(payment, invoice.lang, invoice.key, state.secret)
+        params = {"attempt": key}
     return JSONResponse(
         {
             "payment": payment,
@@ -308,7 +320,14 @@ async def page_payment(request: Request) -> JSONResponse:
                 if row.channel != quote.channel.id:
                     continue
                 if row.kind is not None and row.charge == quote.charge:
-                    return _action(str(row.id), row.kind, row.params or {}, row.url)
+                    return _action(
+                        state,
+                        invoice,
+                        str(row.id),
+                        row.kind,
+                        row.params or {},
+                        row.url,
+                    )
                 if row.kind is None and _opening(state, row, at):
                     return refused("attempt_open")
             if len(live) >= MAX_ACTIVE_ATTEMPTS:
@@ -427,7 +446,9 @@ async def page_payment(request: Request) -> JSONResponse:
         raise AttemptNotKeptError(kind) from None
     if action is None:
         return refused("agent_unavailable")
-    return _action(str(payment_id), action.kind, action.params, action.url)
+    return _action(
+        state, invoice, str(payment_id), action.kind, action.params, action.url
+    )
 
 
 def _lives(state: PageState, row: _Open, at: datetime) -> bool:

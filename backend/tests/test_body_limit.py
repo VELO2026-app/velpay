@@ -204,6 +204,7 @@ ROWS = (
 PATHS = {
     "the invoice": ("/v1/page/invoice", {}),
     "the payment": ("/v1/page/payment", {}),
+    "the attempt": ("/v1/page/attempt", {}),
     "the callback": ("/v1/callback/c1", {}),
     "the acknowledgement": ("/v1/facts/ack", AUTH),
 }

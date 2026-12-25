@@ -76,6 +76,7 @@ from app.admin_warnings import warnings_of
 from app.agents.boundary import TIMEOUTS, Connections
 from app.agents.interface import HttpClient, Stand
 from app.agents.registry import Known, discover_stand
+from app.attempt import router as attempt_router
 from app.body_limit import BodyLimit, CloseOutside
 from app.brand import NEUTRAL_BRAND, Brand
 from app.brand import read as read_brand
@@ -287,6 +288,7 @@ def create_app(
     )
     app.include_router(page_router)
     app.include_router(payments_router)
+    app.include_router(attempt_router)
     app.state.page_view = PageView(
         brand=brand,
         product_origin=settings.product_origin,

@@ -792,19 +792,28 @@ def choose(client: TestClient) -> tuple[int, Body]:
 def test_the_page_gets_the_form_and_the_second_ask_the_same_one(
     client: TestClient, agent: Wire, migrated_db: str, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The page asks, goes to the document of the form, and that asks again
-    (DM-372): one order at the agent, one payment, the same action -- and
-    what opens the form is in no line of the log."""
+    """The page asks twice: one order at the agent, one payment, the same key
+    of the attempt (DM-372; changed by DM-411: the page is not given what
+    opens the form). The document of the form asks by the key, as often as it
+    is loaded, and is given it -- and none of the two is in a line of the
+    log."""
     agent.answers["POST"] = (200, session(client_secret=SECRET))
     with caplog.at_level("DEBUG"):
         first, second = choose(client), choose(client)
     assert first[0] == 200
     assert second == first
-    assert first[1]["action"] == {
-        "kind": "embedded",
-        "url": None,
-        "params": {"key": "pk_test_velpay_invented", "session": SECRET},
-    }
+    action: dict[str, dict[str, str]] = first[1]["action"]  # type: ignore[assignment]
+    key = action["params"]["attempt"]
+    assert action == {"kind": "embedded", "url": None, "params": {"attempt": key}}
+    with caplog.at_level("DEBUG"):
+        for _ in range(2):
+            form = client.post(
+                "/v1/page/attempt", json={"attempt": key, "channel": "card"}
+            )
+            assert (form.status_code, form.json()) == (
+                200,
+                {"params": {"key": "pk_test_velpay_invented", "session": SECRET}},
+            )
     assert len(agent.sent) == 1
     assert query_scalar(migrated_db, "SELECT count(*) FROM payments") == 1
     assert query_scalar(migrated_db, "SELECT agent_order FROM payments") == SESSION
@@ -813,7 +822,7 @@ def test_the_page_gets_the_form_and_the_second_ask_the_same_one(
         for record in caplog.records
     )
     assert SESSION in shown
-    for hidden in (SECRET, *KEYS.values()):
+    for hidden in (SECRET, key, *KEYS.values()):
         assert hidden not in shown
 
 
