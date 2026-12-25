@@ -135,3 +135,41 @@ samples:
     verdict: order_odd
     amount: null
     currency: null
+  # The answers to a creation (DM-392): what opens the form, each refusal of an
+  # order, and the answers that are neither. None was recorded yet.
+  - call: create
+    source: documented
+    origin: "[S] a session made"
+    http_status: 200
+    body: '{"id":"cs_test_velpayInvented1","object":"checkout.session","client_secret":"cs_test_velpayInvented1_secret_velpayInvented","status":"open","ui_mode":"embedded_page","url":null}'
+    verdict: page
+  - call: create
+    source: documented
+    origin: "[S] what opens the form under another name"
+    http_status: 200
+    body: '{"id":"cs_test_velpayInvented1","object":"checkout.session","embedded_secret":"cs_test_velpayInvented1_secret_velpayInvented","status":"open","ui_mode":"embedded_page","url":null}'
+    verdict: not_in_form
+  - call: create
+    source: documented
+    origin: "[X] an amount below the least"
+    http_status: 400
+    body: '{"error":{"code":"amount_too_small","message":"invented","param":"line_items[0][price_data][unit_amount]","type":"invalid_request_error"}}'
+    verdict: refused
+  - call: create
+    source: documented
+    origin: "[X] an amount above the most"
+    http_status: 400
+    body: '{"error":{"code":"amount_too_large","message":"invented","param":"line_items[0][price_data][unit_amount]","type":"invalid_request_error"}}'
+    verdict: refused
+  - call: create
+    source: documented
+    origin: "[X] an amount not taken"
+    http_status: 400
+    body: '{"error":{"code":"invalid_charge_amount","message":"invented","param":"line_items[0][price_data][unit_amount]","type":"invalid_request_error"}}'
+    verdict: refused
+  - call: create
+    source: documented
+    origin: "[X] a parameter the agent knows no more"
+    http_status: 400
+    body: '{"error":{"code":"parameter_unknown","message":"invented","param":"ui_mode","type":"invalid_request_error"}}'
+    verdict: not_in_form

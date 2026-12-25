@@ -189,10 +189,16 @@ def test_the_package_of_the_agent_passes_the_check(tmp_path: Path) -> None:
 
 
 def test_the_samples_are_the_recorded_bodies_and_the_two_of_12_22() -> None:
+    """Changed by DM-392: the answers to a creation, with no money, are apart
+    (``test_refusal.py``)."""
     given = yaml.safe_load(
         (PACKAGE / "agents/wayforpay.samples.yaml").read_text(encoding="utf-8")
     )
-    found = [(s["source"], s["verdict"], s["amount"]) for s in given["samples"]]
+    found = [
+        (s["source"], s["verdict"], s["amount"])
+        for s in given["samples"]
+        if s["call"] != "create"
+    ]
     assert found == [
         ("recorded", "unknown", None),
         ("recorded", "declined", 2000),

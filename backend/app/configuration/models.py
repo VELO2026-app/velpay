@@ -2,9 +2,10 @@
 
 Three layers (TZ 10.2), each a file of the package ``velpay-config`` (contract
 for products 1.3). The type of an agent -- ``agents/<type>.yaml`` and the
-bodies that show its table of money, ``agents/<type>.samples.yaml`` (DM-371,
-TZ 10.1) -- has the form of the bricks (``app.agents.registry.AGENT_FILE``,
-``SAMPLES_FILE``). A connection and a profile are checked here:
+bodies that show its table of money and its refusals of an order,
+``agents/<type>.samples.yaml`` (DM-371, DM-392, TZ 10.1) -- has the
+form of the bricks (``app.agents.registry.AGENT_FILE``, ``SAMPLES_FILE``). A
+connection and a profile are checked here:
 
 * ``connections.yaml`` -- ``connections: {<id>: {type, enabled, params,
   health, attempt, reconcile}}``: a merchant account of an agent; ``params`` is checked

@@ -53,6 +53,7 @@ _AGENT: Final[dict[str, object]] = {
             "sign": {"kind": "signature", "of": ["ref", "sum", "cur", "at"]},
         },
         "page": "links.page",
+        "refused": [{"http": 200, "when": {"fault.code": "17"}}],
     },
     "readings": {
         "event": {
@@ -126,11 +127,27 @@ def sample(verdict: str = "approved", **body: object) -> dict[str, object]:
     }
 
 
+def created_sample(
+    verdict: str = "refused", http: int = 200, body: str = '{"fault":{"code":17}}'
+) -> dict[str, object]:
+    """A sample of an answer to a creation of ``zzpay`` (DM-392)."""
+    return {
+        "call": "create",
+        "source": "documented",
+        "origin": "tests",
+        "http_status": http,
+        "body": body,
+        "verdict": verdict,
+    }
+
+
 def samples_document(*samples: dict[str, object]) -> dict[str, object]:
+    """The samples given, or the least the document asks for; the refusal of an
+    order is always shown."""
     return {
         "params": {"shop": "s-1", "pages": {"m-card": "frame"}},
         "secrets": {"zzkey": KEY},
-        "samples": list(samples) or [sample()],
+        "samples": [*(list(samples) or [sample()]), created_sample()],
     }
 
 

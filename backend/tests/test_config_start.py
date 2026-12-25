@@ -11,6 +11,7 @@ import shlex
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -21,6 +22,7 @@ import yaml
 from app.agents.interface import AgentType
 from app.configuration.loader import ConfigError, read_set
 from app.main import create_app
+from app.reconcile import Reconciler
 from tests.agent_data import agent_document, write_agent
 from tests.conftest import (
     BACKEND,
@@ -82,13 +84,29 @@ def test_the_app_takes_the_agents_it_is_given(tmp_path: Path, test_url: str) -> 
 
 
 def test_a_missing_secret_takes_down_its_connection_alone(
-    tmp_path: Path, test_url: str, caplog: pytest.LogCaptureFixture
+    tmp_path: Path,
+    migrated_db: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Changed by DM-327 (was: a missing secret stops the build): a fault of
     one connection never takes the instance down (TZ 10.4) -- the app is
     built, ``c2`` with no key is ``no_secret``, ``c1`` works; the extra
     ``zz`` and the missing ``c2`` are lines ``error`` and
-    ``details.secrets``; no value of a key anywhere."""
+    ``details.secrets``; no value of a key anywhere.
+
+    Changed by DM-403: the database is its own, clean, and ``/health`` is read
+    after the first step of the reconciliation. On a database left by other
+    tests that step asked the agent of their payments, and whether it came
+    before the end of the test was a race."""
+    stepped = threading.Event()
+    step = Reconciler.step
+
+    async def told(self: Reconciler, own: bool = True) -> None:
+        await step(self, own)
+        stepped.set()
+
+    monkeypatch.setattr(Reconciler, "step", told)
     write_set(
         tmp_path,
         {"c1": connection(), "c2": connection()},
@@ -108,7 +126,8 @@ def test_a_missing_secret_takes_down_its_connection_alone(
         }
     )
     with caplog.at_level(logging.INFO):
-        for client in client_for(create_app(settings, test_url, AGENTS)):
+        for client in client_for(create_app(settings, migrated_db, AGENTS)):
+            assert stepped.wait(10), "no step of the reconciliation"
             details = client.get("/health").json()["details"]
     assert details["secrets"] == {
         "unreadable": False,

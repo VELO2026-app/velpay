@@ -134,6 +134,18 @@ create:
     paymentSystems: { kind: payment, field: method }
     defaultPaymentSystem: { kind: payment, field: method }
   page: url
+  # The refusals of one order, by its own sum, currency and number (DM-392).
+  # [C] lists the codes of every answer of the agent; which body an answer to
+  # Purchase with no address has, [P] does not say, and none was recorded yet:
+  # the stand of DM-263 is to show it. A code not here -- 1113 of a signature,
+  # 1109 and 1115 of a request -- would meet every order alike: not a refusal
+  # of one, the agent's form.
+  refused:
+    - { http: 200, when: { reasonCode: "1110" } } # the currency
+    - { http: 200, when: { reasonCode: "1112" } } # the number of the order, used
+    - { http: 200, when: { reasonCode: "1114" } } # taken for a fraud
+    - { http: 200, when: { reasonCode: "1118" } } # a limit of the merchant
+    - { http: 200, when: { reasonCode: "1130" } } # the amount
 
 # A callback to serviceUrl ([P]) and the answer of Check Status ([S]) are read
 # alike: signed over the same fields in the same order.

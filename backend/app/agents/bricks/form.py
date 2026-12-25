@@ -212,6 +212,25 @@ OUR_KEY: Final = frozenset({401, 403, 429})
 """The statuses that say nothing of an order: velpay's key, or its pace."""
 
 
+class Refusal(_Closed):
+    """The agent's word that it does not take this one order (DM-392): the
+    HTTP status ``http`` and, in a JSON object, every text of ``when`` at its
+    path exactly as written -- a number by the text it came in, a truth of
+    JSON as ``true`` or ``false``. Only what depends on the payment itself
+    belongs here -- its sum, its currency, its number: a refusal every order
+    would get is the agent's form changed, or velpay's own mistake."""
+
+    http: int
+    when: dict[FieldPath, Name] = Field(min_length=1)
+
+    @field_validator("http")
+    @classmethod
+    def _status(cls, given: int) -> int:
+        if given in OUR_KEY or not (given == 200 or 400 <= given <= 499):
+            raise ValueError(f"{given} is no status of a refusal of an order")
+        return given
+
+
 class KeyUsed(_Closed):
     """The agent's word that the key of the creation was used with another
     request: the text ``value`` at ``path`` of its refusal."""
@@ -244,7 +263,13 @@ class Create(_Closed):
     holds the address of the agent's page at ``page`` -- or, with none, what
     the embedded form is opened with (``Embedded.session``). ``order`` -- the
     agent's own id of the order, where it knows its orders by it alone; then
-    ``repeat`` too, and the key of the creation in a header."""
+    ``repeat`` too, and the key of the creation in a header.
+
+    ``refused`` -- how the agent refuses one order (DM-392), the first row
+    that matches; it is read only of an answer with nothing that opens the
+    form. No row -- the answer is not of the agent's form, and the boundary
+    watches it. Always given: an agent known to refuse no order says so by an
+    empty list."""
 
     url: Url
     kind: Literal["form", "json"]
@@ -253,10 +278,17 @@ class Create(_Closed):
     page: FieldPath | None = None
     order: FieldPath | None = None
     repeat: Repeat | None = None
+    refused: list[Refusal]
 
     @model_validator(mode="after")
     def _form(self) -> Self:
         _signs(self.fields, "fields")
+        for number, row in enumerate(self.refused):
+            for before, other in enumerate(self.refused[:number]):
+                if other.http == row.http and other.when.items() <= row.when.items():
+                    raise ValueError(
+                        f"refused.{number} is never reached: refused.{before} takes it"
+                    )
         if (self.order is None) != (self.repeat is None):
             raise ValueError("order and repeat are given together")
         if self.repeat is not None:
@@ -714,18 +746,23 @@ class AgentFile(_Closed):
 Verdict = Result | Literal["unknown", "order_odd", "not_ours", "form", "unconfirmed"]
 
 
-class _Sample(_Closed):
-    """One body of the agent and what it must come to."""
+class _Body(_Closed):
+    """One body of the agent and where it is from."""
 
     source: Literal["recorded", "documented"] = Field(
         description="recorded: byte for byte from the agent; documented:"
         " put together by its documentation"
     )
     origin: Annotated[str, StringConstraints(min_length=1, max_length=300)]
+    body: str
+
+
+class _Sample(_Body):
+    """A body that speaks of an order and what it must come to."""
+
     order: Annotated[
         str, StringConstraints(pattern=r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
     ] = Field(description="the payment the body is of")
-    body: str
     verdict: Verdict
     amount: int | None = Field(
         ge=0, description="minor units; null where the verdict is not of money"
@@ -747,13 +784,25 @@ class StatusSample(_Sample):
     http_status: int = Field(ge=100, le=599)
 
 
-Sample = Annotated[CallbackSample | StatusSample, Field(discriminator="call")]
+class CreateSample(_Body):
+    """An answer to a creation (DM-392): ``page`` -- it opens the agent's
+    form; ``refused`` -- a row of ``create.refused``; ``not_in_form`` --
+    neither."""
+
+    call: Literal["create"]
+    http_status: int = Field(ge=100, le=599)
+    verdict: Literal["page", "refused", "not_in_form"]
+
+
+Sample = Annotated[
+    CallbackSample | StatusSample | CreateSample, Field(discriminator="call")
+]
 
 
 class SamplesFile(_Closed):
-    """``agents/<type>.samples.yaml``: the money table checked on bodies of
-    the agent (TZ 10.1). ``params`` and ``secrets`` are the agent's public
-    test merchant's alone (par0 13)."""
+    """``agents/<type>.samples.yaml``: the money table, and the refusals of
+    an order (DM-392), checked on bodies of the agent (TZ 10.1). ``params``
+    and ``secrets`` are the agent's public test merchant's alone (par0 13)."""
 
     params: dict[Name, JsonValue]
     secrets: dict[Key, str]

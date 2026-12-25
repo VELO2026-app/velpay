@@ -151,7 +151,7 @@
     },
     "Create": {
       "additionalProperties": false,
-      "description": "The creation of a payment: a POST whose answer, 200 and a JSON object,\nholds the address of the agent's page at ``page`` -- or, with none, what\nthe embedded form is opened with (``Embedded.session``). ``order`` -- the\nagent's own id of the order, where it knows its orders by it alone; then\n``repeat`` too, and the key of the creation in a header.",
+      "description": "The creation of a payment: a POST whose answer, 200 and a JSON object,\nholds the address of the agent's page at ``page`` -- or, with none, what\nthe embedded form is opened with (``Embedded.session``). ``order`` -- the\nagent's own id of the order, where it knows its orders by it alone; then\n``repeat`` too, and the key of the creation in a header.\n\n``refused`` -- how the agent refuses one order (DM-392), the first row\nthat matches; it is read only of an answer with nothing that opens the\nform. No row -- the answer is not of the agent's form, and the boundary\nwatches it. Always given: an agent known to refuse no order says so by an\nempty list.",
       "properties": {
         "fields": {
           "additionalProperties": {
@@ -262,6 +262,13 @@
           "default": null,
           "title": "Page"
         },
+        "refused": {
+          "items": {
+            "$ref": "#/$defs/Refusal"
+          },
+          "title": "Refused",
+          "type": "array"
+        },
         "repeat": {
           "anyOf": [
             {
@@ -282,7 +289,8 @@
       "required": [
         "url",
         "kind",
-        "fields"
+        "fields",
+        "refused"
       ],
       "title": "Create",
       "type": "object"
@@ -792,6 +800,37 @@
         "kind"
       ],
       "title": "Reference",
+      "type": "object"
+    },
+    "Refusal": {
+      "additionalProperties": false,
+      "description": "The agent's word that it does not take this one order (DM-392): the\nHTTP status ``http`` and, in a JSON object, every text of ``when`` at its\npath exactly as written -- a number by the text it came in, a truth of\nJSON as ``true`` or ``false``. Only what depends on the payment itself\nbelongs here -- its sum, its currency, its number: a refusal every order\nwould get is the agent's form changed, or velpay's own mistake.",
+      "properties": {
+        "http": {
+          "title": "Http",
+          "type": "integer"
+        },
+        "when": {
+          "minProperties": 1,
+          "patternProperties": {
+            "^[^.\\s]+(\\.[^.\\s]+)*$": {
+              "maxLength": 100,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "propertyNames": {
+            "maxLength": 200
+          },
+          "title": "When",
+          "type": "object"
+        }
+      },
+      "required": [
+        "http",
+        "when"
+      ],
+      "title": "Refusal",
       "type": "object"
     },
     "Repeat": {

@@ -52,6 +52,7 @@ Answer = Callable[[httpx.Request], httpx.Response]
 
 REASONS = {
     "order_answer",
+    "not_in_form",
     "off_host",
     "rate_limited",
     "form",
@@ -66,12 +67,14 @@ REASONS = {
 
 
 def refusal(_: httpx.Request) -> httpx.Response:
-    """The agent's refusal of an order on Purchase: 200, no address."""
-    return httpx.Response(200, json={"reason": "Invalid signature", "reasonCode": 1113})
+    """The agent's refusal of an order on Purchase: 200, no address, a code of
+    ``create.refused`` (DM-392; it was 1113, the code of our key)."""
+    return httpx.Response(200, json={"reason": "Invalid Amount", "reasonCode": 1130})
 
 
 def unsigned(_: httpx.Request) -> httpx.Response:
-    """Check Status with a key the agent does not know: its refusal, unsigned."""
+    """A key the agent does not know: its refusal on Check Status, unsigned,
+    and the same on Purchase -- no refusal of an order (DM-392)."""
     return httpx.Response(200, json={"reason": "Invalid signature", "reasonCode": 1113})
 
 
@@ -263,19 +266,28 @@ def test_a_probe_out_of_form_still_counts(world: World, answer: Answer) -> None:
 
 
 @pytest.mark.parametrize(
-    "answer",
-    [refusal, status_of(400), status_of(403), status_of(404), status_of(499)],
-    ids=["a refusal", "400", "403", "404", "499"],
+    ("answer", "reason"),
+    [
+        (refusal, "order_answer"),
+        (unsigned, "not_in_form"),
+        (status_of(400), "not_in_form"),
+        (status_of(403), "order_answer"),
+        (status_of(404), "not_in_form"),
+        (status_of(499), "not_in_form"),
+    ],
+    ids=["a refusal", "1113", "400", "403", "404", "499"],
 )
 def test_an_answer_of_purchase_below_5xx_is_not_counted(
-    world: World, answer: Answer, caplog: pytest.LogCaptureFixture
+    world: World, answer: Answer, reason: str, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """Changed by DM-392: the reason tells a refusal of the order, or of our
+    key, from an answer the agent's data does not know."""
     world.agent.purchase = answer
     with caplog.at_level(logging.INFO, logger="app.agents.boundary"):
         for _ in range(FAILURES + 2):
             world.purchase()
     assert world.health() == HEALTHY
-    assert {line["reason"] for line in health_lines(caplog)} == {"order_answer"}
+    assert {line["reason"] for line in health_lines(caplog)} == {reason}
 
 
 @pytest.mark.parametrize(
@@ -422,8 +434,9 @@ def test_a_wrong_key_takes_the_connection_down_by_the_probe(world: World) -> Non
     """Our key typed wrong: the agent refuses every Purchase and answers
     Check Status unsigned. The refusals count nothing; each marks a probe,
     the probe is not of the form and counts -- ``FAILURES`` of them, one a
-    ``retry_s``, take the connection down."""
-    world.agent.purchase = refusal
+    ``retry_s``, take the connection down. Since DM-392 1113 is no refusal of
+    an order: ``not_in_form`` marks the probe the same."""
+    world.agent.purchase = unsigned
     world.agent.check = unsigned
     for step in range(1, FAILURES + 1):
         world.purchase()

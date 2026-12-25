@@ -18,8 +18,9 @@ with no network and no environment of the instance but the path):
 * a type of an agent (DM-371) is ``agents/<type>.yaml`` in the form of the
   bricks (``app.agents.registry``), its timeouts lower than the core's; every
   body of ``agents/<type>.samples.yaml`` comes to the verdict it says, and
-  every row of the type's table that says ``approved`` is shown by one (TZ
-  10.1) -- at the start as in the check: one reading;
+  every row of the type's table that says ``approved``, and every row of its
+  refusals of an order (DM-392), is shown by one (TZ 10.1) -- at the
+  start as in the check: one reading;
 * a connection's type is one of these, and its ``params`` pass the type's
   schema;
 * a channel names a connection of the set and a method of the connection's
@@ -81,9 +82,9 @@ from app.agents.registry import (
     AGENT_FILE,
     SAMPLES_FILE,
     Known,
-    approved_rows,
     known_of,
     sample_problems,
+    shown_rows,
 )
 from app.channel_tariffs import TariffsState, priced
 from app.config import PROFILE_LABEL
@@ -339,7 +340,7 @@ def _agent_type(
         if limit > TIMEOUTS[call]
     ]
     if samples is None:
-        if approved_rows(given):
+        if shown_rows(given):
             problems.append(f"{AGENTS}/{name}{SAMPLES_SUFFIX}: no such file")
         return known
     where = f"{AGENTS}/{samples.name}"

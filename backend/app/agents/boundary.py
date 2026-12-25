@@ -18,7 +18,10 @@ the same for every adapter, none has to remember it:
 * ``create_payment`` and ``status`` count only with no answer (a timeout, a
   break) or an answer of 5xx. Any other answer is the agent's word of one
   order -- its refusal by the order's data, a strange answer of the
-  reconciliation: ``order_answer``, not counted; an action of the page off
+  reconciliation: ``order_answer``, not counted; an answer to a creation that
+  is neither an action nor a refusal the adapter knows
+  (``OrderRefusedError``) is ``not_in_form`` (DM-392), not counted either --
+  whether a person can cause it nobody knows; an action of the page off
   the agent's hosts after such an answer is ``off_host``, not counted, never
   given to the page, its line an error (a substitution or a breakage at the
   agent's side);
@@ -37,11 +40,11 @@ the same for every adapter, none has to remember it:
   signed and not of the agent's form (``form``): the agent does not send it
   again on our 503 (TZ 13.2), the reconciliation finishes the payment.
 
-A refusal of an order on ``create_payment`` may be our own key typed wrong
-(the agent refuses every order alike): it marks the connection for one
-``probe`` -- ``probe_due``, at least ``retry_s`` after the mark, the mark
-taken off by the probe -- so whoever gets refusals gets at most one probe a
-``retry_s``, and a wrong key is counted by the probe's rule. 401 and 403 on
+A refusal of an order on ``create_payment``, in a form known or not, may be
+our own key typed wrong (the agent refuses every order alike): it marks the
+connection for one ``probe`` -- ``probe_due``, at least ``retry_s`` after the
+mark, the mark taken off by the probe -- so whoever gets refusals gets at most
+one probe a ``retry_s``, and a wrong key is counted by the probe's rule. 401 and 403 on
 ``status`` and on ``repeat`` say the same of our key and mark it the same way
 (DM-391): with no new payment nothing else would, and the payments started
 would wait on a connection that looks healthy. The answer itself is not
@@ -108,16 +111,19 @@ What enters a window (the gate of DM-384) is what nobody outside can make
 * in form -- the page's action; ``Ordered``; an end of a payment (approved,
   declined, cancelled, expired);
 * out of form -- an action off the agent's hosts or with an id not of its
-  form; ``OrderOdd``; an answer to ``status`` that cannot be read at all
-  (``ConnectionFailedError.unread``); a callback refused as ``form`` whose
-  payment is known;
+  form; an answer to a creation with no action that is no refusal of an order
+  the agent's data tells (``not_in_form``, DM-392): an agent that renamed the
+  address answers every creation so; ``OrderOdd``; an answer to ``status``
+  that cannot be read at all (``ConnectionFailedError.unread``); a callback
+  refused as ``form`` whose payment is known;
 * neither, but it takes the mark off its order -- ``pending`` and
   ``Unknown`` of the outcome: understood, and whoever opens forms and leaves
   them makes any number, which must not push the paid orders out;
-* nothing at all -- a refusal of a creation, a ``probe`` (a failed one is
+* nothing at all -- a refusal of an order by the agent's data
+  (``OrderRefusedError``: a person can make it), a ``probe`` (a failed one is
   counted by the health), ``NotAsked``, ``NotOurs``, an ``unconfirmed``
-  callback, a failure of the call: no answer, 5xx, 429, and 401 and 403 of
-  ``status``, which are our key.
+  callback, a failure of the call: no answer or one cut short, 5xx, 429, and
+  401 and 403, which are our key.
 
 On the test server the signing key is public: there a callback can raise the
 alarm and take it off from outside; on production's it cannot.
@@ -143,8 +149,9 @@ The log sees each call and the counter (TZ 10.13, DM-313):
   error that counted, or its reset; and ``counted: false`` with the reason
   where an answer that might look like an error is not counted on purpose
   -- ``unconfirmed`` and ``blocked_unconfirmed`` (DM-287), ``order_odd``
-  (DM-281), ``finishing`` (DM-285), ``order_answer``, ``off_host``,
-  ``rate_limited``, ``form``, ``unfinished_parse``, ``reply`` (DM-314),
+  (DM-281), ``finishing`` (DM-285), ``order_answer``, ``not_in_form``
+  (DM-392), ``off_host``, ``rate_limited``, ``form``, ``unfinished_parse``,
+  ``reply`` (DM-314),
   ``agent_order``, ``not_asked`` (DM-369), ``repeat``, ``not_ours``
   (DM-370);
 * ``connection.state`` -- healthy -> unhealthy and back;
@@ -239,6 +246,7 @@ from app.agents.interface import (
     NotOurs,
     Ordered,
     OrderOdd,
+    OrderRefusedError,
     PageAction,
     PaymentRequest,
     RawReply,
@@ -324,6 +332,10 @@ somebody must look (DM-314, DM-369)."""
 OUR_KEY: Final = frozenset({401, 403})
 """The agent's answer to a key it does not take: ours, not its form (DM-384)."""
 
+REFUSED: Final = frozenset({"order_answer", "not_in_form"})
+"""The reasons not to count a creation that ask for a probe: whatever the
+agent refused it by may be our key (DM-314, DM-392)."""
+
 BY_OUR_KEY: Final[frozenset[Call]] = frozenset({"status", "repeat"})
 """The calls whose answer of ``OUR_KEY`` asks for a probe (DM-391); on
 ``create_payment`` any refusal does."""
@@ -371,8 +383,9 @@ class ConnectionFailedError(Exception):
         an answer, whatever it is, is not the agent down (DM-370)."""
         self.unread = False
         """Whether the agent answered the call and the answer cannot be read
-        (DM-384): it came whole, and is no 5xx, no 429, no word of our key.
-        One order's, as far as anybody knows: the next one is asked."""
+        (DM-384; of a creation, ``not_in_form``, DM-392): it came whole, and
+        is no 5xx, no 429, no word of our key. One order's, as far as anybody
+        knows: the next one is asked."""
         self.off_host = False
         """Whether the page's action led off the agent's hosts (DM-314)."""
         self.action: PageAction | None = None
@@ -789,7 +802,7 @@ class Connections:
             return
         if reason is not None:
             self._not_counted(ident, call, kind, reason)
-            refused = call == "create_payment" and reason == "order_answer"
+            refused = call == "create_payment" and reason in REFUSED
             wanted = refused or (call in BY_OUR_KEY and http_status in OUR_KEY)
             if wanted and health.probe_wanted_since is None:
                 health.probe_wanted_since = self._clock()
@@ -1043,12 +1056,16 @@ class Connections:
         except Exception as error:  # the trap of the boundary (TZ 10.8)
             kind = type(error).__name__
             reason = _not_counted_reason(call, trace, False)
+            broken = isinstance(error, (TimeoutError, httpx.TransportError))
+            unread = _is_unread(reason, trace) and not broken
+            if call == "create_payment":
+                unread = unread and not isinstance(error, OrderRefusedError)
+                reason = "not_in_form" if unread else reason
             self._failed(
                 ident, call, kind, "connection.error", reason, trace.http_status
             )
             failed = ConnectionFailedError(ident, call, kind)
-            broken = isinstance(error, (TimeoutError, httpx.TransportError))
-            failed.unread = _is_unread(reason, trace) and not broken
+            failed.unread = unread
             raise failed from None
         if time.monotonic() - started > limit:
             if _unconfirmed(result):
@@ -1098,7 +1115,7 @@ class Connections:
                 order=request.payment_id,
             )
         except ConnectionFailedError as failed:
-            if failed.off_host or failed.kind == "agent_order":
+            if failed.off_host or failed.unread or failed.kind == "agent_order":
                 self._created(ident, request.payment_id, True)
             raise
         self._succeeded(ident, "create_payment")
@@ -1284,7 +1301,7 @@ def _not_counted_reason(call: Call, trace: Trace, out_of_form: bool) -> str | No
 
 
 def _is_unread(reason: str | None, trace: Trace) -> bool:
-    """Whether a failure of ``status`` is an answer of the agent nobody can
+    """Whether a failure of a call is an answer of the agent nobody can
     read (DM-384), by the ``reason`` it is not counted: ``order_answer`` is
     any below 5xx but 429; our key is not the agent's form."""
     return reason == "order_answer" and trace.http_status not in OUR_KEY

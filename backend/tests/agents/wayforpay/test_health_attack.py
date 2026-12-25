@@ -93,6 +93,9 @@ def channels_of(
 
 REFUSALS = {
     "a refusal of the order": lambda: httpx.Response(
+        200, json={"reason": "Invalid Amount", "reasonCode": 1130}
+    ),
+    "an answer not of the form": lambda: httpx.Response(
         200, json={"reason": "Invalid payment system", "reasonCode": 1109}
     ),
     "too many requests": lambda: httpx.Response(429, json={"reason": "Too many"}),

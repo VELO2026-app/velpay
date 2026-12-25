@@ -2,10 +2,12 @@
 
 ``create_payment`` -- the request of ``create``, its address of the agent's
 page; its host is judged by the boundary alone (``external_hosts``). An
-answer with no address is ``FormError``: the boundary tells it by the HTTP
-status -- below 5xx, the agent's word of one order, not counted. An agent
-whose form the page puts up itself (``Embedded``, DM-372) gives no address:
-the action holds the key made for the browser and what opens this one form.
+answer with no address is read by the rows of ``create.refused`` (DM-392): the
+agent refused this one order (``OrderRefusedError``) -- or it is not of its
+form (``FormError``), an agent that renamed the address among them: the two are
+different news to the boundary. An agent whose form the page puts up itself
+(``Embedded``, DM-372) gives no address: the action holds the key made
+for the browser and what opens this one form.
 
 A body is read in two steps (DM-278). Confirmed or not: JSON of an object,
 every signed field a string or a number, the signature -- anything wrong, of
@@ -101,6 +103,7 @@ from app.agents.interface import (
     NotOurs,
     Ordered,
     OrderOdd,
+    OrderRefusedError,
     PageAction,
     PaymentRequest,
     RawReply,
@@ -257,6 +260,39 @@ class Reader:
             return CallbackRefused(reason="form", payment_id=order.payment_id)
         except FormError:
             return CallbackRefused(reason="form")
+
+    def read_created(self, http_status: int, body: bytes) -> tuple[str, str | None]:
+        """What opens the agent's form -- the address of its page or the
+        session of the embedded one -- and the agent's id of the order, if it
+        has one. With nothing that opens it, ``OrderRefusedError`` by a row of
+        ``create.refused`` and ``FormError`` by none; so a row is never read
+        of an order that was made."""
+        create, embedded = self._agent.create, self._agent.embedded
+        found = _json(body)
+        if http_status == 200:
+            opens = _at(found, embedded.session if embedded else create.page or "")
+            # A number of JSON is ``_Number``, a ``str`` too: no address.
+            if type(opens) is str and opens:
+                order = None if create.order is None else _order(found, create.order)
+                if create.order is not None and order is None:
+                    raise FormError("the creation gave no id of the order")
+                return opens, order
+        if self.refusal(http_status, found) is not None:
+            raise OrderRefusedError
+        raise FormError(f"the creation answered {http_status}, nothing of its form")
+
+    def refusal(self, http_status: int, found: dict[str, object]) -> int | None:
+        """The first row of ``create.refused`` an answer falls in."""
+        for index, row in enumerate(self._agent.create.refused):
+            if row.http == http_status and all(
+                _word(_at(found, path)) == text for path, text in row.when.items()
+            ):
+                return index
+        return None
+
+    def refused_row(self, http_status: int, body: bytes) -> int | None:
+        """``refusal`` of a body, for the samples."""
+        return self.refusal(http_status, _json(body))
 
     def read_status(
         self, http_status: int, body: bytes, payment_id: uuid.UUID
@@ -515,22 +551,11 @@ class Agent(Reader):
         return await self._send(create.url, create.kind, fields, headers)
 
     async def create_payment(self, request: PaymentRequest) -> PageAction:
-        create, embedded = self._agent.create, self._agent.embedded
-        http_status, body = await self._created(request)
-        if http_status != 200:
-            raise FormError(f"the creation answered {http_status}")
-        found = _json(body)
-        order = None if create.order is None else _order(found, create.order)
-        if create.order is not None and order is None:
-            raise FormError("the creation gave no id of the order")
-        opens = _at(found, embedded.session if embedded else create.page or "")
-        if type(opens) is not str:  # a number of JSON is ``_Number``, a str too
-            raise FormError("the creation gave nothing that opens the agent's form")
+        embedded = self._agent.embedded
+        opens, order = self.read_created(*await self._created(request))
         if embedded is None:
             kind = self._params[PAGES][request.method]
             return PageAction(kind=kind, url=opens, agent_order=order)
-        if not opens:
-            raise FormError("the creation gave nothing that opens the agent's form")
         given = {"key": self._secrets[embedded.key], "session": opens}
         return PageAction(kind="embedded", params=given, agent_order=order)
 

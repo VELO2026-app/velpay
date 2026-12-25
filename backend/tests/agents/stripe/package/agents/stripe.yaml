@@ -8,6 +8,7 @@
 #   [W] docs.stripe.com/webhooks -- the signature of an event
 #   [I] docs.stripe.com/api/idempotent_requests
 #   [E] docs.stripe.com/api/errors
+#   [X] docs.stripe.com/error-codes, a copy of 2026-12-23
 #   [R] docs.stripe.com/payments/checkout/custom-success-page
 #   [C] docs.stripe.com/api/charges/object -- the refund of a payment
 #   [P] docs.stripe.com/security/guide -- the policy of the page's content
@@ -111,6 +112,16 @@ create:
     refused: 400
     used: { path: error.type, value: idempotency_error }
     odd: [409]
+  # The refusals of one order, by its own amount (DM-392). The type alone is
+  # not enough ([E]): invalid_request_error is the answer to a parameter not
+  # known too, and that is the agent's form changed. The codes -- [X].
+  refused:
+    - http: 400
+      when: { error.type: invalid_request_error, error.code: amount_too_small }
+    - http: 400
+      when: { error.type: invalid_request_error, error.code: amount_too_large }
+    - http: 400
+      when: { error.type: invalid_request_error, error.code: invalid_charge_amount }
 
 readings:
   # An event of the webhook ([F]); the session is its object.

@@ -8,7 +8,8 @@ of it what the core reads -- an ``AgentType`` whose adapter is the bricks set
 by the data, and the agent's words. No type is in this build: with no
 package there is no agent. ``sample_problems`` runs the bodies recorded
 beside the type through that adapter, with no network: a table of money that
-takes a body for something else is refused (TZ 10.1).
+takes a body for something else is refused (TZ 10.1), and so is a refusal of an
+order with no body that shows it (DM-392).
 
 A package right under ``app.agents`` may declare ``STAND`` (a ``Stand``,
 DM-368): the measurement of an agent's embedded form on a test server.
@@ -43,6 +44,7 @@ from app.agents.bricks.form import (
     SOURCE,
     AgentFile,
     CallbackSample,
+    CreateSample,
     HeaderSignature,
     SamplesFile,
     StatusSample,
@@ -55,6 +57,7 @@ from app.agents.interface import (
     EmbeddedForm,
     NotOurs,
     OrderOdd,
+    OrderRefusedError,
     Stand,
     Unknown,
     Verified,
@@ -248,6 +251,25 @@ def approved_rows(given: BaseModel) -> frozenset[int]:
     return frozenset(n for n, row in enumerate(rows) if row.then == "approved")
 
 
+def shown_rows(given: BaseModel) -> bool:
+    """Whether the file has a row a sample must show: of money paid, or of a
+    refusal of an order."""
+    return bool(approved_rows(given)) or (
+        isinstance(given, AgentFile) and bool(given.create.refused)
+    )
+
+
+def _created(reader: Reader, sample: CreateSample) -> str:
+    """The verdict of an answer to a creation."""
+    try:
+        reader.read_created(sample.http_status, sample.body.encode("utf-8"))
+    except OrderRefusedError:
+        return "refused"
+    except FormError:
+        return "not_in_form"
+    return "page"
+
+
 def _came_to(
     reader: Reader, sample: CallbackSample | StatusSample
 ) -> tuple[str, int | None, str | None, bool]:
@@ -280,8 +302,9 @@ def _came_to(
 def sample_problems(known: Known, given: BaseModel, samples: BaseModel) -> list[str]:
     """What of the samples does not come to what they say, and every row of
     the outcomes that says ``approved`` with no sample in it: a payment the
-    table takes is shown by a body of the agent (TZ 10.1). A problem names
-    no value of a secret."""
+    table takes is shown by a body of the agent (TZ 10.1); and every row
+    of ``create.refused`` with none (DM-392). A problem names no value of a
+    secret."""
     if not isinstance(given, AgentFile) or not isinstance(samples, SamplesFile):
         raise TypeError("not the files of an agent")
     try:
@@ -298,8 +321,17 @@ def sample_problems(known: Known, given: BaseModel, samples: BaseModel) -> list[
     reader = Reader(given, connection)
     problems: list[str] = []
     shown: set[int | None] = set()
+    refusals: set[int | None] = set()
     whole = isinstance(given.readings[given.callback.read].signature, HeaderSignature)
     for number, sample in enumerate(samples.samples):
+        if isinstance(sample, CreateSample):
+            said = _created(reader, sample)
+            if said != sample.verdict:
+                problems.append(f"samples.{number}: {said}, expected {sample.verdict}")
+            elif said == "refused":
+                body = sample.body.encode("utf-8")
+                refusals.add(reader.refused_row(sample.http_status, body))
+            continue
         if isinstance(sample, CallbackSample) and (
             (sample.at is not None) != whole or bool(sample.headers) != whole
         ):
@@ -320,5 +352,10 @@ def sample_problems(known: Known, given: BaseModel, samples: BaseModel) -> list[
     problems += [
         f"no sample of outcomes.rows.{row}, which says approved"
         for row in sorted(approved_rows(given) - shown)
+    ]
+    problems += [
+        f"no sample of create.refused.{row}"
+        for row in range(len(given.create.refused))
+        if row not in refusals
     ]
     return problems

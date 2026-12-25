@@ -421,7 +421,7 @@ def test_the_amount_and_the_price_are_one_text(
     ],
     ids=[
         "a 5xx",
-        "a refusal",
+        "a signature refused",
         "not JSON",
         "not an object",
         "url not a string",

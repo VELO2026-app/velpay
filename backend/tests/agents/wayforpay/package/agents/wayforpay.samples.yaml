@@ -54,3 +54,59 @@ samples:
     verdict: approved
     amount: 100
     currency: UAH
+  # The answers to a creation (DM-392): what opens the form, each refusal of an
+  # order, and the answers that are neither. None was recorded yet.
+  - call: create
+    source: documented
+    origin: "[P] the address of the page"
+    http_status: 200
+    body: '{"url":"https://secure.wayforpay.com/page?vkh=velpayInvented1"}'
+    verdict: page
+  - call: create
+    source: documented
+    origin: "[P] the address under another name"
+    http_status: 200
+    body: '{"pageUrl":"https://secure.wayforpay.com/page?vkh=velpayInvented1"}'
+    verdict: not_in_form
+  - call: create
+    source: documented
+    origin: "[C] a refusal by the currency"
+    http_status: 200
+    body: '{"reason":"invalid Currency","reasonCode":1110}'
+    verdict: refused
+  - call: create
+    source: documented
+    origin: "[C] a refusal by the number of the order"
+    http_status: 200
+    body: '{"reason":"Duplicate Order ID","reasonCode":1112}'
+    verdict: refused
+  - call: create
+    source: documented
+    origin: "[C] a refusal as a fraud"
+    http_status: 200
+    body: '{"reason":"Fraud","reasonCode":1114}'
+    verdict: refused
+  - call: create
+    source: documented
+    origin: "[C] a refusal by a limit of the merchant"
+    http_status: 200
+    body: '{"reason":"Merchant Restriction","reasonCode":1118}'
+    verdict: refused
+  - call: create
+    source: documented
+    origin: "[C] a refusal by the amount"
+    http_status: 200
+    body: '{"reason":"Invalid Amount","reasonCode":1130}'
+    verdict: refused
+  - call: create
+    source: documented
+    origin: "[C] a signature not taken -- of every order alike"
+    http_status: 200
+    body: '{"reason":"Invalid signature","reasonCode":1113}'
+    verdict: not_in_form
+  - call: create
+    source: documented
+    origin: "[C] the code of success and no address"
+    http_status: 200
+    body: '{"reason":"Ok","reasonCode":1100}'
+    verdict: not_in_form

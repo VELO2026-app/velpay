@@ -22,6 +22,7 @@ from app.agents.interface import (
     NotOurs,
     Ordered,
     OrderOdd,
+    OrderRefusedError,
     PageAction,
     PaymentRequest,
     RawReply,
@@ -393,9 +394,13 @@ def test_creations_out_of_form_raise_the_alarm(
 
 
 def test_a_refusal_of_a_creation_is_not_the_agent_s_form(side: Side) -> None:
-    """The agent's word of one order: a person can make it (TZ 10.8)."""
+    """The agent's word of one order: a person can make it (TZ 10.8).
+
+    Changed by DM-392: the adapter says so by ``OrderRefusedError``; any other
+    answer with no action is not of the agent's form
+    (``tests/test_agent_refusal.py``)."""
     for order in new(6):
-        side.create(order, raises=FormError("refused"))
+        side.create(order, raises=OrderRefusedError())
     assert side.alarm() == []
 
 

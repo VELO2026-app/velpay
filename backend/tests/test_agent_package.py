@@ -266,7 +266,10 @@ def test_the_params_of_a_connection_are_of_the_type(
 
 
 def test_an_agent_that_takes_money_has_its_samples(tmp_path: Path) -> None:
-    write_agent(write_set(tmp_path), samples=False)
+    """Changed by DM-392: with no refusal of an order, which asks for them
+    too (``tests/agents/bricks/test_refusal.py``)."""
+    document = put(agent_document(), "create/refused", [])
+    write_agent(write_set(tmp_path), document, samples=False)
     assert problems(tmp_path) == ["agents/zzpay.samples.yaml: no such file"]
 
 

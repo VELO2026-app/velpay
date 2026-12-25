@@ -191,6 +191,13 @@ class PageAction:
     agent_order: str | None = None
 
 
+class OrderRefusedError(Exception):
+    """The agent refused to create this one order (DM-392): its answer is in
+    the form velpay knows a refusal of an order by -- its sum, its currency,
+    its number. Raised by ``create_payment`` alone; any other answer without
+    an action is not of the agent's form, and raises as anything else."""
+
+
 @dataclass(frozen=True)
 class RawRequest:
     """A callback of the agent as it came; its body is never stored."""
@@ -298,7 +305,8 @@ class Adapter(Protocol):
     """The calls of an adapter of one connection."""
 
     async def create_payment(self, request: PaymentRequest) -> PageAction:
-        """The payment at the agent and how the page opens its form."""
+        """The payment at the agent and how the page opens its form;
+        ``OrderRefusedError`` -- the agent's refusal of this one order."""
         ...
 
     async def parse_callback(

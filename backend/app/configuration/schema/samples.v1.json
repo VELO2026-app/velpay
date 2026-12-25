@@ -110,14 +110,69 @@
       "required": [
         "source",
         "origin",
-        "order",
         "body",
+        "order",
         "verdict",
         "amount",
         "currency",
         "call"
       ],
       "title": "CallbackSample",
+      "type": "object"
+    },
+    "CreateSample": {
+      "additionalProperties": false,
+      "description": "An answer to a creation (DM-392): ``page`` -- it opens the agent's\nform; ``refused`` -- a row of ``create.refused``; ``not_in_form`` --\nneither.",
+      "properties": {
+        "body": {
+          "title": "Body",
+          "type": "string"
+        },
+        "call": {
+          "const": "create",
+          "title": "Call",
+          "type": "string"
+        },
+        "http_status": {
+          "maximum": 599,
+          "minimum": 100,
+          "title": "Http Status",
+          "type": "integer"
+        },
+        "origin": {
+          "maxLength": 300,
+          "minLength": 1,
+          "title": "Origin",
+          "type": "string"
+        },
+        "source": {
+          "description": "recorded: byte for byte from the agent; documented: put together by its documentation",
+          "enum": [
+            "recorded",
+            "documented"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "verdict": {
+          "enum": [
+            "page",
+            "refused",
+            "not_in_form"
+          ],
+          "title": "Verdict",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "origin",
+        "body",
+        "call",
+        "http_status",
+        "verdict"
+      ],
+      "title": "CreateSample",
       "type": "object"
     },
     "JsonValue": {},
@@ -214,8 +269,8 @@
       "required": [
         "source",
         "origin",
-        "order",
         "body",
+        "order",
         "verdict",
         "amount",
         "currency",
@@ -228,7 +283,7 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "``agents/<type>.samples.yaml``: the money table checked on bodies of\nthe agent (TZ 10.1). ``params`` and ``secrets`` are the agent's public\ntest merchant's alone (par0 13).",
+  "description": "``agents/<type>.samples.yaml``: the money table, and the refusals of\nan order (DM-392), checked on bodies of the agent (TZ 10.1). ``params``\nand ``secrets`` are the agent's public test merchant's alone (par0 13).",
   "properties": {
     "params": {
       "additionalProperties": {
@@ -246,6 +301,7 @@
         "discriminator": {
           "mapping": {
             "callback": "#/$defs/CallbackSample",
+            "create": "#/$defs/CreateSample",
             "status": "#/$defs/StatusSample"
           },
           "propertyName": "call"
@@ -256,6 +312,9 @@
           },
           {
             "$ref": "#/$defs/StatusSample"
+          },
+          {
+            "$ref": "#/$defs/CreateSample"
           }
         ]
       },
