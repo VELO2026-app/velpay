@@ -180,7 +180,7 @@ from app.ledger import (
     write_action,
     write_agent_order,
 )
-from app.settle import open_control, opened_callback, settle
+from app.settle import log_contradicted, open_control, opened_callback, settle
 from app.state import PageState, refused
 
 logger = logging.getLogger(__name__)
@@ -409,7 +409,7 @@ async def page_payment(request: Request) -> JSONResponse:
                         {"code": "agent_unavailable"},
                         done,
                     )
-    except DBAPIError as error:
+    except (DBAPIError, OSError, PoolTimeoutError) as error:
         kind = type(error).__name__
         logger.error(
             "payment %s: the database failed after the agent's call (%s)",
@@ -590,6 +590,8 @@ async def _confirm(
         _log(connection, body, f"checked:{found}", f"db:{type(error).__name__}")
         return await _taken(state, connection, verdict)
     _log(connection, body, f"checked:{found}", outcome)
+    if outcome == "contradicted":
+        log_contradicted(verdict.payment_id, connection)
     if outcome == "mismatch":
         logger.error(
             "the agent's status of payment %s does not match it",

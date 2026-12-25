@@ -13,7 +13,10 @@ with no network and no environment of the instance but the path):
   connection has an agent; ``*.md`` may lie in its root; an entry whose name
   starts with ``.`` is the repository's (the package is a git worktree on the
   box: ``.git``, ``.github``) and is not read; any other entry is refused;
-* a YAML file is one mapping, without a key twice;
+* a YAML file is one mapping, without a key twice, nested no deeper than the
+  parser reads, with no alias inside itself, and its aliases repeat at most
+  ``ALIASED_MOST`` nodes (DM-409: a few lines of aliases of aliases are
+  millions of nodes to every reader after);
 * each file has the form of its model (``app.configuration.models``);
 * a type of an agent (DM-371) is ``agents/<type>.yaml`` in the form of the
   bricks (``app.agents.registry``), its timeouts lower than the core's; every
@@ -21,8 +24,9 @@ with no network and no environment of the instance but the path):
   every row of the type's table that says ``approved``, and every row of its
   refusals of an order (DM-392), is shown by one (TZ 10.1) -- at the
   start as in the check: one reading;
-* a connection's type is one of these, and its ``params`` pass the type's
-  schema;
+* a connection's type is one of these, its ``params`` pass the type's
+  schema, and its ``attempt.lifetime_s`` is within the type's ``lifetime``
+  (DM-409): beyond it the agent refuses every order;
 * a channel names a connection of the set and a method of the connection's
   agent, and its ``id`` holds no word of any agent's dictionary.
 
@@ -45,14 +49,16 @@ found is ``ActiveProfile.secrets``, ``app.connection_secrets``):
   until they end. The first step of the reconciliation lets go of the
   adapter of one with no payment started (``ActiveProfile.let_go``,
   ``app.reconcile``); of a wrong form, it is ``malformed`` too;
-* an entry of a connection not in the package is ``extra``: never read.
+* an entry of a connection not in the package is counted (``unnamed``), never
+  read and never named (DM-409).
 
 The channels of the profile are priced by ``VELPAY_CHANNEL_TARIFFS`` (DM-330,
 ``app.channel_tariffs``), channel by channel: a channel whose tariff is of
 the form is in ``ActiveProfile.profile`` with its fee and limits; one with
 no tariff on an enabled connection is ``missing``, one with a tariff of
 another form ``malformed`` -- neither is offered, every other channel is; a
-tariff of a channel the profile does not have is ``extra``, never read. The
+tariff of a channel the profile does not have is ``extra``, or counted where
+its name has no form of a channel's (``unnamed``), never read. The
 connections the profile names are those of every channel of the package,
 priced or not: a key of such a connection is never extra (DM-327).
 
@@ -106,6 +112,10 @@ PROFILE_SUFFIX = ".yaml"
 AGENTS = "agents"
 AGENT_SUFFIX = ".yaml"
 SAMPLES_SUFFIX = ".samples.yaml"
+
+
+ALIASED_MOST = 10_000
+"""The nodes of a YAML file its aliases may repeat, all together."""
 
 
 class ConfigError(Exception):
@@ -180,22 +190,49 @@ class ActiveProfile:
         self.secrets.let_go(ident, extra=ident not in self.connections)
 
 
-def _twice(node: object) -> list[str]:
-    """Every key written twice in one mapping of a composed YAML document."""
-    found: list[str] = []
-    if isinstance(node, yaml.MappingNode):
+class _AliasError(Exception):
+    """The aliases of a YAML document cannot be taken: what is wrong."""
+
+
+class _Walk:
+    """One pass over a composed YAML document, each node once however many
+    aliases lead to it: ``twice`` -- every key written twice in one mapping;
+    ``sizes`` -- the nodes under a node with its aliases followed."""
+
+    def __init__(self, root: yaml.Node | None) -> None:
+        self.twice: set[str] = set()
+        self.sizes: dict[int, int] = {}
+        self._open: set[int] = set()
+        whole = 0 if root is None else self._size(root)
+        if whole - len(self.sizes) > ALIASED_MOST:
+            raise _AliasError(f"its aliases repeat more than {ALIASED_MOST} nodes")
+
+    def _size(self, node: yaml.Node) -> int:
+        mark = id(node)
+        if mark in self._open:
+            raise _AliasError("an alias inside itself")
+        known = self.sizes.get(mark)
+        if known is not None:
+            return known
+        self._open.add(mark)
+        size = 1 + sum(self._size(each) for each in self._under(node))
+        self._open.remove(mark)
+        self.sizes[mark] = size
+        return size
+
+    def _under(self, node: yaml.Node) -> list[yaml.Node]:
+        if isinstance(node, yaml.SequenceNode):
+            return [*node.value]
+        if not isinstance(node, yaml.MappingNode):
+            return []
         seen: set[tuple[str, str]] = set()
-        for key, value in node.value:
+        for key, _ in node.value:
             if isinstance(key, yaml.ScalarNode):
-                mark = (str(key.tag), str(key.value))
-                if mark in seen:
-                    found.append(str(key.value))
-                seen.add(mark)
-            found += _twice(value)
-    elif isinstance(node, yaml.SequenceNode):
-        for item in node.value:
-            found += _twice(item)
-    return found
+                written = (str(key.tag), str(key.value))
+                if written in seen:
+                    self.twice.add(str(key.value))
+                seen.add(written)
+        return [each for pair in node.value for each in pair]
 
 
 def _load(path: Path, where: str, problems: list[str]) -> object:
@@ -203,7 +240,7 @@ def _load(path: Path, where: str, problems: list[str]) -> object:
     one mapping."""
     try:
         text = path.read_text(encoding="utf-8")
-        twice = _twice(yaml.compose(text, Loader=yaml.SafeLoader))
+        twice = _Walk(yaml.compose(text, Loader=yaml.SafeLoader)).twice
         loaded: object = yaml.safe_load(text)
     except UnicodeDecodeError:
         problems.append(f"{where}: not UTF-8")
@@ -211,8 +248,14 @@ def _load(path: Path, where: str, problems: list[str]) -> object:
     except yaml.YAMLError as error:
         problems.append(f"{where}: not YAML: {_one_line(str(error))}")
         return None
+    except RecursionError:
+        problems.append(f"{where}: nested too deep")
+        return None
+    except _AliasError as error:
+        problems.append(f"{where}: {error}")
+        return None
     if twice:
-        problems.append(f"{where}: a key twice in one mapping: {sorted(set(twice))}")
+        problems.append(f"{where}: a key twice in one mapping: {sorted(twice)}")
         return None
     if not isinstance(loaded, dict):
         problems.append(f"{where}: not a mapping")
@@ -355,7 +398,7 @@ def _agent_problems(
     connections: Mapping[str, Connection], agents: Mapping[str, Known]
 ) -> list[str]:
     """Each connection's type is one of the package's, its params pass the
-    type's schema."""
+    type's schema, its attempt lives as long as the type's agent lets it."""
     problems: list[str] = []
     for ident, connection in sorted(connections.items()):
         where = f"{CONNECTIONS}: connections.{ident}"
@@ -367,6 +410,17 @@ def _agent_problems(
             known.agent.params.model_validate(connection.params)
         except ValidationError as error:
             problems.extend(_errors(CONNECTIONS, error, f"connections.{ident}.params"))
+        given, bounds = connection.attempt.lifetime_s, known.agent.lifetime
+        if bounds.min_s is not None and given < bounds.min_s:
+            problems.append(
+                f"{where}.attempt.lifetime_s: {given} is less than the least of the"
+                f" agent {connection.type!r}, {bounds.min_s}"
+            )
+        if bounds.max_s is not None and given > bounds.max_s:
+            problems.append(
+                f"{where}.attempt.lifetime_s: {given} is more than the most of the"
+                f" agent {connection.type!r}, {bounds.max_s}"
+            )
     return problems
 
 
@@ -474,7 +528,8 @@ def fingerprint(
 def of_form(entry: object, schema: type[BaseModel]) -> BaseModel | list[str]:
     """The entry as its agent's secrets, or its problems: an object of
     strings (TZ 10.4), then the agent's schema; a problem is the path of a
-    field and its kind, never a value."""
+    field and its kind, never a value -- of a field the schema does not have,
+    the kind alone (DM-409): what is written there for a name may be a secret."""
     if not isinstance(entry, dict) or not all(
         isinstance(value, str) for value in entry.values()
     ):
@@ -482,11 +537,14 @@ def of_form(entry: object, schema: type[BaseModel]) -> BaseModel | list[str]:
     try:
         return schema.model_validate(entry)
     except ValidationError as error:
-        return [
-            f"{'.'.join(str(part) for part in item['loc']) or '(the entry)'}:"
+        problems = [
+            "(a field not of the form): extra_forbidden"
+            if item["type"] == "extra_forbidden"
+            else f"{'.'.join(str(part) for part in item['loc']) or '(the entry)'}:"
             f" {item['type']}"
             for item in error.errors(include_input=False, include_url=False)
         ]
+        return [*dict.fromkeys(problems)]
 
 
 def resolve(
@@ -534,7 +592,7 @@ def resolve(
         )
         if not offered:
             finishing[ident] = connection
-    state.extra.update(ident for ident in secrets if ident not in config.connections)
+    state.unnamed = len(secrets.keys() - config.connections.keys())
     found = TariffsState(unreadable=tariffs_unreadable)
     channels: list[Channel] = []
     for channel in package_profile.channels:
@@ -549,7 +607,8 @@ def resolve(
         fee, limits = tariff
         channels.append(Channel(**dict(channel), limits=limits, fee=fee))
     ids = {channel.id for channel in package_profile.channels}
-    found.extra.update(ident for ident in tariffs if ident not in ids)
+    for name in tariffs.keys() - ids:
+        found.surplus(name)
     profile = Profile(currency=package_profile.currency, channels=channels)
     return ActiveProfile(
         label=label,

@@ -640,6 +640,24 @@ def test_any_other_answer_to_the_probe_is_no_health(status: int) -> None:
 # -- the package ---------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    ("seconds", "sound"),
+    [(1859, False), (1860, True), (86_400, True), (86_401, False)],
+)
+def test_a_session_lives_as_long_as_the_agent_lets_it(
+    tmp_path: Path, seconds: int, sound: bool
+) -> None:
+    """[S] ``expires_at``: 30 minutes to 24 hours from the creation (DM-409).
+    A minute over the least: the core counts it before the call."""
+    root = agent_set(tmp_path)
+    path = root / "connections.yaml"
+    document = yaml.safe_load(path.read_text())
+    for each in document["connections"].values():
+        each["attempt"]["lifetime_s"] = seconds
+    path.write_text(yaml.safe_dump(document))
+    assert (check_package(root) == 0) is sound
+
+
 def agent_set(root: Path) -> Path:
     write_set(
         root,

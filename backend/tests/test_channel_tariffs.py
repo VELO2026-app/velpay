@@ -43,7 +43,13 @@ from tests.test_callback import attempt as start_attempt
 from tests.test_invoice_page import CARD, NOW, token
 from tests.test_profile import AUTH, app_on, published
 
-NO_ALARM = {"unreadable": False, "extra": [], "missing": [], "malformed": []}
+NO_ALARM = {
+    "unreadable": False,
+    "extra": [],
+    "unnamed": 0,
+    "missing": [],
+    "malformed": [],
+}
 ROW = {"percent": "1.5", "fixed": "0.00", "min": "1.00", "max": "10000.00"}
 """The row of ``CARD`` (tests.test_invoice_page): 1.5 %, limits 100 and
 1 000 000 cents."""

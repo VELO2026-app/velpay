@@ -7,8 +7,11 @@
   without an acknowledgement, the same facts come again (contract 4.4).
   With none and ``wait > 0`` the request waits for a fact's notification
   (``pg_notify`` of ``app.ledger.append_fact``, delivered at COMMIT) at most
-  ``wait`` seconds and reads again. It listens before its first read, so a
-  fact committed between the two is not missed.
+  ``wait`` seconds and reads again, until a fact is there or the time is out.
+  It is among the ``Readers`` before its first read, so a fact committed
+  between the two is not missed; while it waits it holds no connection
+  (DM-410). At most ``WAITING_MOST`` wait: one more lets go of the one that
+  waited longest, which reads and answers as if its time were out.
 * ``POST /v1/facts/ack`` ``{"up_to": n}`` -- ``n`` above ``issued_up_to`` is
   ``409`` and changes nothing; at or below ``acked_up_to`` changes nothing;
   else ``acked_up_to = n``. ``200 {"acked_up_to": <the bound now>}``. The
@@ -32,6 +35,14 @@ product asks ``VELPAY_URL`` -- ``http://<entry>-app:8000`` on the network
 neither (contract 4.1). The address of the peer tells nothing: nginx and
 the product are both on that network.
 
+One connection of the process, outside the pool, listens for every reader
+(``Readers.run``, DM-410): a notification comes from any process at its
+COMMIT -- a second container writes facts during an update, so an event of
+this process alone would miss them. The connection lost is an error of the
+log, once (``feed.listener_down``), and is made again; while it is not there,
+a reader answers when its time is out, with what the database holds then, and
+once it is back every reader looks again: no fact is missed, only late.
+
 Every request inside is checked by one dependency, in this order (contract
 4.6):
 the key -- exactly one ``Authorization: Bearer <VELPAY_API_KEY>``, compared
@@ -49,7 +60,7 @@ import hmac
 import logging
 import re
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Annotated, Final, Protocol, cast
 
@@ -63,7 +74,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app import strict_json
-from app.database import read_revision
+from app.database import CONNECT_TIMEOUT_S, make_engine, read_revision
 from app.models import BIGINT_MAX
 from app.waiting import woken_within
 
@@ -71,6 +82,16 @@ logger = logging.getLogger(__name__)
 
 CHANNEL = "velpay_facts"
 """The channel of ``pg_notify`` of a fact (``app.ledger``)."""
+
+WAITING_MOST: Final = 8
+"""The readers that wait at once (DM-410). A fact wakes them all, and each
+takes a connection of the pool to read: 8 of its 20 leave 12 to the payments.
+A product has one reader; an update or a restart leaves a few behind."""
+LISTENER_RETRY_S: Final = 1.0
+"""Between two tries to listen again."""
+LISTENER_CHECK_S: Final = 30.0
+"""How often the connection that listens is asked for a word: one whose other
+end is gone without a word would wake nobody for hours."""
 
 LIMIT = (1, 100)
 WAIT = (0, 30)
@@ -136,6 +157,7 @@ class FeedState:
     key: bytes
     head: str
     profile: Callable[[], dict[str, JsonValue]]
+    readers: "Readers"
 
 
 class RefusalError(Exception):
@@ -160,16 +182,108 @@ def bad_request() -> RefusalError:
 
 
 class _Listening(Protocol):
-    """The two methods of the driver's connection (asyncpg ships no types)
-    a waiting reader uses."""
+    """What ``Readers.run`` uses of the driver's connection (asyncpg ships no
+    types)."""
 
     async def add_listener(
         self, channel: str, callback: Callable[[object, int, str, str], None]
     ) -> None: ...
 
-    async def remove_listener(
-        self, channel: str, callback: Callable[[object, int, str, str], None]
-    ) -> None: ...
+    def add_termination_listener(self, callback: Callable[[object], None]) -> None: ...
+
+    async def execute(self, query: str) -> str: ...
+
+    def terminate(self) -> None: ...
+
+
+@dataclass(eq=False)
+class _Reader:
+    """A request with ``wait``: woken by a fact, or let go."""
+
+    woken: asyncio.Event = field(default_factory=asyncio.Event)
+    let_go: bool = False
+
+
+class Readers:
+    """The requests of the feed with ``wait``, and the one connection that
+    wakes them (DM-410; the module's docstring)."""
+
+    def __init__(self, url: str) -> None:
+        self._url = url
+        self._all: set[_Reader] = set()
+        self._waiting: dict[_Reader, None] = {}
+        """Those that found no fact, the longest waiting first."""
+        self._down = False
+
+    def enter(self) -> _Reader:
+        reader = _Reader()
+        self._all.add(reader)
+        return reader
+
+    def leave(self, reader: _Reader) -> None:
+        self._all.discard(reader)
+        self._waiting.pop(reader, None)
+
+    async def wait(self, reader: _Reader, seconds: float) -> None:
+        """Until a fact, ``seconds``, or a newer reader in its place; it keeps
+        its place when it waits again."""
+        if reader.let_go:
+            return
+        self._waiting.setdefault(reader)
+        if len(self._waiting) > WAITING_MOST:
+            oldest = next(iter(self._waiting))
+            del self._waiting[oldest]
+            oldest.let_go = True
+            oldest.woken.set()
+        await woken_within(reader.woken, seconds)
+
+    def wake(self) -> None:
+        for reader in self._all:
+            reader.woken.set()
+
+    async def run(self) -> None:
+        """Listen, for as long as the process lives."""
+        engine = make_engine(self._url)
+        while True:
+            try:
+                await self._listen(engine)
+            except Exception as error:  # of the driver, the engine or the network
+                if not self._down:
+                    self._down = True
+                    kind = type(error).__name__
+                    logger.error(
+                        "the feed does not listen for facts (%s)",
+                        kind,
+                        extra={
+                            "event": "feed.listener_down",
+                            "ctx": {"error_class": kind},
+                        },
+                    )
+            await asyncio.sleep(LISTENER_RETRY_S)
+
+    async def _listen(self, engine: AsyncEngine) -> None:
+        """One connection, until it is lost: always an error."""
+        async with engine.connect() as conn:
+            raw = await conn.get_raw_connection()
+            driver = cast(_Listening, raw.driver_connection)
+            lost = asyncio.Event()
+            try:
+                driver.add_termination_listener(lambda _: lost.set())
+                async with asyncio.timeout(CONNECT_TIMEOUT_S):
+                    await driver.add_listener(CHANNEL, lambda *_: self.wake())
+                if self._down:
+                    self._down = False
+                    logger.info(
+                        "the feed listens for facts again",
+                        extra={"event": "feed.listener_up", "ctx": {}},
+                    )
+                self.wake()  # a fact may have come while nobody listened
+                while not await woken_within(lost, LISTENER_CHECK_S):
+                    async with asyncio.timeout(CONNECT_TIMEOUT_S):
+                        await driver.execute("SELECT 1")
+            finally:
+                driver.terminate()  # a polite close waits for an end that is gone
+        raise ConnectionError("the connection was closed")
 
 
 def _state(request: Request) -> FeedState:
@@ -253,29 +367,21 @@ async def _issue(conn: AsyncConnection, limit: int) -> tuple[list[JsonValue], bo
     return facts, more
 
 
-async def _read(engine: AsyncEngine, limit: int, wait: int) -> dict[str, JsonValue]:
-    async with engine.connect() as conn:
-        woken = asyncio.Event()
-
-        def wake(*_: object) -> None:
-            woken.set()
-
-        listening: _Listening | None = None
-        if wait > 0:
-            raw = await conn.get_raw_connection()
-            listening = cast(_Listening, raw.driver_connection)
-            await listening.add_listener(CHANNEL, wake)
-        try:
-            async with conn.begin():
+async def _read(state: FeedState, limit: int, wait: int) -> dict[str, JsonValue]:
+    now = asyncio.get_running_loop().time
+    until = now() + wait
+    reader = state.readers.enter()
+    try:
+        while True:
+            reader.woken.clear()  # before the read: a fact after it wakes
+            last = reader.let_go or now() >= until
+            async with state.engine.begin() as conn:
                 facts, more = await _issue(conn, limit)
-            if not facts and wait > 0:
-                await woken_within(woken, wait)
-                async with conn.begin():
-                    facts, more = await _issue(conn, limit)
-        finally:
-            if listening is not None:
-                await listening.remove_listener(CHANNEL, wake)
-    return {"facts": facts, "more": more}
+            if facts or last:
+                return {"facts": facts, "more": more}
+            await state.readers.wait(reader, until - now())
+    finally:
+        state.readers.leave(reader)
 
 
 @router.get("/facts")
@@ -284,7 +390,7 @@ async def read_facts(request: Request, state: Guarded) -> JSONResponse:
         raise bad_request()
     limit = _param(request, "limit", LIMIT)
     wait = _param(request, "wait", WAIT)
-    found = await _db(lambda: _read(state.engine, limit, wait))
+    found = await _db(lambda: _read(state, limit, wait))
     return JSONResponse(found)
 
 

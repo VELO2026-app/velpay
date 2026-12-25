@@ -235,6 +235,7 @@ def test_its_entry_is_no_extra_key(client: TestClient) -> None:
     assert body["details"]["secrets"] == {
         "unreadable": False,
         "extra": [],
+        "unnamed": 0,
         "missing": [],
         "malformed": [],
     }
@@ -246,7 +247,8 @@ def test_off_a_test_server_nothing_of_it_is_there(
     tmp_path: Path, migrated_db: str, agent: Agent, role: str
 ) -> None:
     """The root is the payment page, no route of the measurement exists, and
-    its entry is an extra key, said as any other."""
+    its entry is an extra key, counted as any other (changed by DM-409: was
+    named)."""
     app = app_of(tmp_path / "set", migrated_db, agent, ON, role)
     for client in client_for(app):
         root = client.get("/")
@@ -255,7 +257,7 @@ def test_off_a_test_server_nothing_of_it_is_there(
         for method, path in PATHS:
             assert client.request(method, path).status_code == 404, path
         secrets = client.get("/health").json()["details"]["secrets"]
-        assert secrets["extra"] == ["stand-zzagent"]
+        assert (secrets["extra"], secrets["unnamed"]) == ([], 1)
     assert agent.asked == []
 
 

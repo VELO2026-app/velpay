@@ -465,7 +465,7 @@ def test_an_enabled_connection_without_its_secret_is_missing(tmp_path: Path) -> 
         ({"key": 5}, ["(the entry): not an object of strings"]),
         (
             {"key": f"{MARKER}-x", "other": f"{MARKER}-y"},
-            ["other: extra_forbidden"],
+            ["(a field not of the form): extra_forbidden"],
         ),
         (f"{MARKER}-z", ["(the entry): not an object of strings"]),
         ([f"{MARKER}-z"], ["(the entry): not an object of strings"]),
@@ -479,7 +479,8 @@ def test_secrets_of_another_form_are_malformed_without_their_value(
     """Changed by DM-327 (was: refused): an entry that is not an object of
     strings, or not of its agent's schema, gives the connection no adapter
     -- ``malformed`` with the path and the kind of each problem, never a
-    value; the other connection is offered."""
+    value; the other connection is offered. Changed by DM-409: the name of a
+    field the schema does not have is not said."""
     config = read_set(_two(tmp_path), AGENTS)
     given = {**SECRETS, "c2": entry}
     active = resolve(config, "p1", given, AGENTS, tariffs=tariffs_of(tmp_path))

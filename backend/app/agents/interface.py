@@ -366,6 +366,15 @@ class EmbeddedForm:
 
 
 @dataclass(frozen=True)
+class Lifetime:
+    """The least and the most seconds an attempt to pay may live at an agent
+    (DM-409); ``None`` -- the agent names no bound of that side."""
+
+    min_s: int | None = None
+    max_s: int | None = None
+
+
+@dataclass(frozen=True)
 class AgentType:
     """The type of an agent, as the registry makes it of the agent's file.
 
@@ -383,7 +392,8 @@ class AgentType:
     the fields never written at all, taken out of a raw body whole (TZ
     10.13, 13.11, DM-321): both at any depth, both declared, none by default
     (the form of the data checks it); ``timeouts`` may lower the core's
-    timeout of a call, never raise it; ``repeats_creation`` -- the agent
+    timeout of a call, never raise it; ``lifetime`` bounds the
+    ``attempt.lifetime_s`` of a connection (DM-409); ``repeats_creation`` -- the agent
     knows its orders by its own id alone, and a creation repeated with the
     same key gives the same order (DM-370): the adapter gives that id with
     every action and has ``Repeats.repeat``; ``embedded`` -- its form the page
@@ -399,6 +409,7 @@ class AgentType:
     person_fields: frozenset[str]
     dropped_fields: frozenset[str]
     timeouts: Mapping[Call, float] = field(default_factory=dict)
+    lifetime: Lifetime = Lifetime()
     repeats_creation: bool = False
     embedded: EmbeddedForm | None = None
 

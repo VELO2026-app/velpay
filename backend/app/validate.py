@@ -202,6 +202,78 @@ def _add_connection_attempt(attempt: dict[str, int]) -> Callable[[Path], None]:
     return plant
 
 
+ZZ_LIFETIME = (60, 3600)
+"""The least and the most seconds of the planted agent."""
+_SIGNED = {"kind": "signature", "of": ["ref"]}
+ZZ_AGENT: dict[str, object] = {
+    "words": ["zz-planted"],
+    "params": {},
+    "secrets": ["key"],
+    "external_hosts": ["pay.planted.example"],
+    "person_fields": [],
+    "dropped_fields": [],
+    "timeouts": {},
+    "lifetime": {"min_s": ZZ_LIFETIME[0], "max_s": ZZ_LIFETIME[1]},
+    "methods": {"planted": "planted"},
+    "languages": {"default": "en", "tags": {}},
+    "amount": {"kind": "minor", "currency": "upper"},
+    "signature": {"kind": "hmac", "hash": "sha256", "separator": ";", "key": "key"},
+    "create": {
+        "url": "https://api.planted.example/orders",
+        "kind": "json",
+        "fields": {"ref": {"kind": "reference"}, "sign": _SIGNED},
+        "page": "page",
+        "refused": [],
+    },
+    "readings": {
+        "order": {
+            "signature": {
+                "kind": "field",
+                "path": "sign",
+                "of": ["ref", "sum", "currency", "state"],
+            },
+            "expects": [],
+            "reference": "ref",
+            "amount": "sum",
+            "currency": "currency",
+            "columns": {"state": "state"},
+            "log": {"status": "state", "reason": "state"},
+        }
+    },
+    "callback": {"read": "order", "reply": {"kind": "empty"}},
+    "status": {
+        "url": "https://api.planted.example/order",
+        "kind": "json",
+        "fields": {"ref": {"kind": "reference"}, "sign": _SIGNED},
+        "read": "order",
+        "not_found": {"kind": "http", "status": 404},
+    },
+    "outcomes": {
+        "columns": ["state"],
+        "rows": [{"when": {"state": "paid"}, "then": "approved"}],
+    },
+}
+"""An agent that no agent is, of the form of ``agents/<type>.yaml``."""
+
+
+def _lifetime(seconds: int) -> Callable[[Path], None]:
+    """A connection of the planted agent whose attempt lives ``seconds``."""
+
+    def plant(root: Path) -> None:
+        _write_agent("zz-planted-type.yaml", yaml.safe_dump(ZZ_AGENT))(root)
+        _add_connection_attempt({"lifetime_s": seconds, "per_minute": 60})(root)
+
+    return plant
+
+
+def _aliases(levels: int) -> str:
+    """A few lines whose aliases are 2 ** ``levels`` nodes."""
+    lines = ["currency: EUR", "a0: &a0 [x, x]"]
+    for level in range(1, levels):
+        lines.append(f"a{level}: &a{level} [*a{level - 1}, *a{level - 1}]")
+    return "\n".join(lines) + "\n"
+
+
 def _contract(root: Path) -> None:
     (root / MANIFEST).write_text('schema: 1\ncontract: "2.0"\n', encoding="utf-8")
 
@@ -299,6 +371,30 @@ DEFECTS: dict[str, tuple[Callable[[Path], None], str]] = {
     "a file not of an agent": (
         _write_agent("zz-planted.json", "{}\n"),
         "agents/zz-planted.json: not a type of an agent",
+    ),
+    "an attempt longer than the agent lets": (
+        _lifetime(ZZ_LIFETIME[1] + 1),
+        "attempt.lifetime_s: 3601 is more than the most",
+    ),
+    "an attempt shorter than the agent lets": (
+        _lifetime(ZZ_LIFETIME[0] - 1),
+        "attempt.lifetime_s: 59 is less than the least",
+    ),
+    "an agent without its lifetime": (
+        _write_agent("zz-planted.yaml", "words: []\n"),
+        "agents/zz-planted.yaml: lifetime: Field required",
+    ),
+    "an alias inside itself": (
+        _write(PLANTED, "currency: EUR\nchannels: &a [*a]\n"),
+        f"{PLANTED}: an alias inside itself",
+    ),
+    "aliases of aliases without end": (
+        _write(PLANTED, _aliases(levels=14)),
+        f"{PLANTED}: its aliases repeat more than",
+    ),
+    "a file nested too deep": (
+        _write(PLANTED, "channels: " + "[" * 3000 + "]" * 3000 + "\n"),
+        f"{PLANTED}: nested too deep",
     ),
     "a contract this velpay does not read": (_contract, f"{MANIFEST}: contract"),
     "no manifest": (_remove(MANIFEST), f"{MANIFEST}: no such file"),

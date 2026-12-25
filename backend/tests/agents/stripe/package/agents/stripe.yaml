@@ -65,6 +65,11 @@ dropped_fields: [client_secret, url, receipt_url]
 
 timeouts: {}
 
+# [S] expires_at: from 30 minutes to 24 hours after the session is created. It
+# is counted from the moment before the call, in whole seconds, and the agent
+# creates the session after it: exactly 1800 is refused already, 86400 is not.
+lifetime: { min_s: 1860, max_s: 86400 }
+
 methods: { card: card }
 
 # [S] locale; a language not of its list is the browser's to choose.

@@ -23,12 +23,16 @@ explicitly and loudly -- a line ``error`` at every start and
 are not secret: the product reads them in ``GET /v1/profile``): ``missing``
 -- a channel on an enabled connection with no tariff, no default (TZ 3.6);
 ``malformed`` -- a tariff not of the form; ``extra`` -- a tariff of a
-channel the profile does not have, never read; ``unreadable`` -- the
-parameter is not JSON of an object, and no channel is priced (``no_method``,
-TZ 5.5). A fault of one channel never takes the instance down, nor the
-whole parameter (TZ 10.12); never a check of ``/health`` either: ``/ready``
-stays green. A channel on a switched-off connection with no tariff is not
-``missing``: it is offered to nobody anyway (TZ 10.10).
+channel the profile does not have, never read: named if its name has the form
+of a channel's, else counted (``unnamed``, DM-409: a name of any length or
+with a line end would drop every line of ``warnings``); ``unreadable`` -- the
+parameter is not JSON of an object, or holds a key twice at any depth
+(``app.strict_json``, DM-409: money that can be read two ways is not read),
+and no channel is priced (``no_method``, TZ 5.5). A fault of one channel
+never takes the instance down, nor the whole parameter (TZ 10.12); never a
+check of ``/health`` either: ``/ready`` stays green. A channel on a
+switched-off connection with no tariff is not ``missing``: it is offered to
+nobody anyway (TZ 10.10).
 
 A tariff changes by a restart of velpay (the machine's "Apply on the
 server"): an attempt keeps the amount charged and the fee it was created
@@ -36,7 +40,6 @@ with, and the callback and the reconciliation are compared with the
 attempt's, never with a price of now (``app.settle``, TZ 10.9).
 """
 
-import json
 import logging
 import re
 from collections.abc import Mapping
@@ -46,7 +49,8 @@ from typing import Final
 
 from pydantic import JsonValue
 
-from app.configuration.models import PERCENT_PATTERN, Fee, Limits
+from app import strict_json
+from app.configuration.models import IDENT_PATTERN, PERCENT_PATTERN, Fee, Limits
 from app.iso4217 import minor_units
 from app.models import BIGINT_MAX
 
@@ -59,6 +63,7 @@ AMOUNT: Final = re.compile(r"(0|[1-9][0-9]*)(\.([0-9]+))?")
 """An amount in major units, written plainly: no sign, no exponent."""
 
 PERCENT: Final = re.compile(PERCENT_PATTERN)
+CHANNEL: Final = re.compile(IDENT_PATTERN)
 
 
 @dataclass(frozen=True)
@@ -72,10 +77,11 @@ class Read:
 def read(text: str) -> Read:
     """The tariffs of ``text``; none and ``unreadable`` for a text that is
     not JSON of an object -- empty (no parameter at all, ``app.config``), a
-    list, a string, not JSON. A tariff of any form is kept for ``priced``."""
+    list, a string, a key twice, not JSON. A tariff of any form is kept for
+    ``priced``."""
     try:
-        found: object = json.loads(text)
-    except (ValueError, RecursionError):  # not JSON, or nested too deep
+        found = strict_json.loads(text)
+    except ValueError:  # not JSON, a key twice, nested too deep
         return Read(entries={}, unreadable=True)
     if not isinstance(found, dict):
         return Read(entries={}, unreadable=True)
@@ -136,28 +142,39 @@ def priced(entry: object, currency: str) -> tuple[Fee, Limits] | list[str]:
 class TariffsState:
     """What was found in the tariffs of the channels, for ``/health`` and the
     log: ``unreadable`` -- the parameter is not JSON of an object; ``extra``
-    -- tariffs of channels the profile does not have; ``missing`` -- channels
+    -- tariffs of channels the profile does not have, by name; ``unnamed`` --
+    how many more have no name of a channel's form; ``missing`` -- channels
     on enabled connections with no tariff; ``malformed`` -- channels whose
     tariff is not of the form, each with its problems (the field and the
     kind, never a value)."""
 
     unreadable: bool = False
     extra: set[str] = field(default_factory=set)
+    unnamed: int = 0
     missing: set[str] = field(default_factory=set)
     malformed: dict[str, list[str]] = field(default_factory=dict)
+
+    def surplus(self, name: str) -> None:
+        """A tariff of a channel the profile does not have."""
+        if CHANNEL.fullmatch(name) is None:
+            self.unnamed += 1
+        else:
+            self.extra.add(name)
 
     def details(self) -> dict[str, JsonValue]:
         """``details.tariffs`` of ``/health``: identifiers alone."""
         return {
             "unreadable": self.unreadable,
             "extra": [*sorted(self.extra)],
+            "unnamed": self.unnamed,
             "missing": [*sorted(self.missing)],
             "malformed": [*sorted(self.malformed)],
         }
 
     def log(self) -> None:
         """The lines of the start, each an ``error``: one for a parameter not
-        readable, one per channel extra, missing or of a wrong form."""
+        readable, one per channel extra, missing or of a wrong form, one for
+        all the tariffs whose name is no channel's."""
         if self.unreadable:
             logger.error(
                 "the tariffs of the channels are not readable",
@@ -168,6 +185,15 @@ class TariffsState:
                 "%s: a tariff of a channel the profile does not have",
                 ident,
                 extra={"event": "tariffs.extra", "ctx": {"channel": ident}},
+            )
+        if self.unnamed:
+            logger.error(
+                "%d tariffs are not named as a channel",
+                self.unnamed,
+                extra={
+                    "event": "tariffs.extra_unnamed",
+                    "ctx": {"count": self.unnamed},
+                },
             )
         for ident in sorted(self.missing):
             logger.error(

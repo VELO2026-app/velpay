@@ -100,8 +100,8 @@ def test_health_has_the_eleven_fields_of_protocol_9_1(
     body = response.json()
     assert set(body) - {DETAILS, WARNINGS} == FIELDS_11
     assert body[WARNINGS] == [
-        'Connection key "conn-1" is not in this instance\'s profile and is'
-        " ignored. Remove it from the secrets."
+        "Entries of no connection in the connection secrets: 1. They are ignored."
+        " Remove them from VELPAY_CONNECTION_SECRETS in the passport."
     ]
     assert isinstance(body[DETAILS], dict)
     assert body[DETAILS] == {
@@ -111,13 +111,15 @@ def test_health_has_the_eleven_fields_of_protocol_9_1(
         "connections": {},
         "secrets": {
             "unreadable": False,
-            "extra": ["conn-1"],
+            "extra": [],
+            "unnamed": 1,  # DM-409: a key of no connection is counted
             "missing": [],
             "malformed": [],
         },
         "tariffs": {
             "unreadable": False,
             "extra": [],
+            "unnamed": 0,
             "missing": [],
             "malformed": [],
         },

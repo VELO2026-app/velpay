@@ -287,7 +287,9 @@ def test_a_500_carries_the_request_id_and_its_failure_line(
         assert FAILING_PATH in record["msg"]
         assert f"RuntimeError: {FAILING_MESSAGE}" in record["msg"]
     errors = [r for r in records if r["level"] in ("error", "critical")]
-    assert errors == failed
+    # DM-410: the database is not there, and the feed's connection says it once
+    assert [r["event"] for r in errors if r not in failed] == ["feed.listener_down"]
+    assert [r for r in errors if r in failed] == failed
     access = [r for r in records if r["event"] == "uvicorn.access"]
     assert [r["request_id"] for r in access if FAILING_PATH in r["msg"]] == ids
     assert all(" 500" in r["msg"] for r in access if FAILING_PATH in r["msg"])

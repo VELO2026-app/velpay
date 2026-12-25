@@ -35,17 +35,19 @@ def make_engine(url: str) -> AsyncEngine:
     )
 
 
-# The pool of the app (DM-278). What holds a connection, and for how long:
-# the feed's long poll -- one, up to ``wait`` (30 s), its LISTEN on that same
-# connection (app/feed.py), and one more for the check of readiness; the
-# reconciliation -- one, a step at a time; the publisher of the profile --
-# one; /health -- one; the page and the agent's callback -- one each, for a
-# transaction of milliseconds (the agent is called outside any). At rest up
-# to 5; a burst gets 20 at most; two containers of velpay at once (an update)
-# 40 -- of Postgres's 100 (``max_connections`` of initdb, not set by the
-# stack). Waiting for a connection gives up as a connect does: past it the
-# pool raises ``sqlalchemy.exc.TimeoutError``, a failure of the database to
-# the feed and the callback -- 503 there, as when it is down.
+# The pool of the app (DM-278). What holds a connection, and for how long: a
+# request of the feed -- one, for the check of readiness and then for each
+# read, none while it waits (DM-410: at most 8 wait, so a fact takes at most 8
+# at once; app/feed.py); the reconciliation -- one, a step at a time; the
+# publisher of the profile -- one; /health -- one; the page and the agent's
+# callback -- one each, for a transaction of milliseconds (the agent is called
+# outside any). At rest up to 5; a burst gets 20 at most. Outside the pool the
+# feed's LISTEN holds one for the life of the process: 21, and two containers
+# of velpay at once (an update) 42 -- of Postgres's 100 (``max_connections``
+# of initdb, not set by the stack). Waiting for a connection gives up as a
+# connect does: past it the pool raises ``sqlalchemy.exc.TimeoutError``, a
+# failure of the database to the feed and the callback -- 503 there, as when
+# it is down.
 POOL_SIZE = 10
 POOL_OVERFLOW = 10
 POOL_TIMEOUT_S = CONNECT_TIMEOUT_S

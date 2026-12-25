@@ -55,6 +55,7 @@ from app.agents.interface import (
     CallbackRefused,
     Connection,
     EmbeddedForm,
+    Lifetime,
     NotOurs,
     OrderOdd,
     OrderRefusedError,
@@ -225,6 +226,7 @@ def known_of(name: str, given: BaseModel) -> Known:
             person_fields=frozenset(given.person_fields),
             dropped_fields=frozenset(given.dropped_fields),
             timeouts={call: limit for call, limit in given.timeouts.items()},
+            lifetime=Lifetime(min_s=given.lifetime.min_s, max_s=given.lifetime.max_s),
             repeats_creation=given.create.repeat is not None,
             embedded=None
             if form is None

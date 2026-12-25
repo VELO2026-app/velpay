@@ -25,12 +25,14 @@ from app.admin_warnings import (
     KEY_MALFORMED,
     KEY_MISSING,
     KEY_REFUSED,
+    KEYS_UNNAMED,
     KEYS_UNREADABLE,
     MORE,
     OUTCOME_FORM,
     TARIFF_EXTRA,
     TARIFF_MALFORMED,
     TARIFF_MISSING,
+    TARIFFS_UNNAMED,
     TARIFFS_UNREADABLE,
     secrets_warnings,
     tariffs_warnings,
@@ -222,7 +224,8 @@ def test_the_agents_share_the_bound_of_ten() -> None:
 def test_every_line_fits_with_the_longest_name() -> None:
     """Each kind of each source with a name of 63: within ``WARNING_LONGEST``
     and of the blank's form of a line -- no cutting anywhere. Changed by
-    DM-399: three lines of an agent for one."""
+    DM-399: three lines of an agent for one. Changed by DM-409: the count of
+    the entries with no name to say, two lines more."""
     found = [
         *secrets_warnings(
             secrets(missing={LONGEST}, malformed={LONGEST: ["x"]}, extra={LONGEST})
@@ -232,13 +235,15 @@ def test_every_line_fits_with_the_longest_name() -> None:
         ),
         KEYS_UNREADABLE,
         TARIFFS_UNREADABLE,
+        KEYS_UNNAMED.format(9999),
+        TARIFFS_UNNAMED.format(9999),
         ANCESTORS_MALFORMED,
         OUTCOME_FORM.format(LONGEST),
         KEY_REFUSED.format(LONGEST),
         CREATION_FORM.format(LONGEST),
         MORE.format(9999),
     ]
-    assert len(found) == 13
+    assert len(found) == 15
     assert len(ANCESTORS_MALFORMED) == 183
     assert len(KEY_REFUSED.format(LONGEST)) == 211
     assert max(len(line) for line in found) <= WARNING_LONGEST == 300
@@ -296,13 +301,14 @@ def test_an_extra_key_is_a_warning_until_it_is_taken_away(
 ) -> None:
     """The dispatcher's test: a key too many -- its line, ``status`` ok,
     ``/ready`` 200; the passport put right and velpay started again -- no
-    ``warnings`` at all. The key's value nowhere."""
+    ``warnings`` at all. The key's value nowhere. Changed by DM-409: a key of
+    no connection of the package is counted, not named."""
     rows = {"card": ROW, "qr": ROW}
     body, ready = answer(
         tmp_path / "one", migrated_db, {"c1": key("c1"), "zz": key("zz")}, rows
     )
     assert MARKER not in json.dumps(body)
-    assert body["warnings"] == [KEY_EXTRA.format("zz")]
+    assert body["warnings"] == [KEYS_UNNAMED.format(1)]
     assert (body["status"], ready) == ("ok", 200)
     body, ready = answer(tmp_path / "two", migrated_db, {"c1": key("c1")}, rows)
     assert "warnings" not in body

@@ -151,7 +151,8 @@ def test_secrets_of_a_wrong_form_are_malformed_for_any_connection(
 ) -> None:
     """Off or not named by the profile, an entry given is checked as an
     enabled one's: never an adapter with half a secret. Changed by DM-327
-    (was: a refused start): ``malformed``, the start goes on."""
+    (was: a refused start): ``malformed``, the start goes on. Changed by
+    DM-409: a field not of the form is not named."""
     given = {**secrets("c1", "c2", "c3"), ident: {"nokey": MARKER}}
     active = resolve(
         read_set(_package(tmp_path), AGENTS),
@@ -162,7 +163,7 @@ def test_secrets_of_a_wrong_form_are_malformed_for_any_connection(
     )
     assert ident not in active.adapters
     assert active.secrets.malformed == {
-        ident: ["key: missing", "nokey: extra_forbidden"]
+        ident: ["key: missing", "(a field not of the form): extra_forbidden"]
     }
     assert MARKER not in str(active.secrets)
 

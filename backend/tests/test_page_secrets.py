@@ -20,6 +20,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from app.agents.boundary import ConnectionFailedError
 from app.agents.interface import (
@@ -33,7 +34,7 @@ from app.agents.interface import (
 from app.database import make_pool
 from app.payments import AttemptNotKeptError
 from primer_report import JsonFormatter
-from tests.conftest import TEST_ENV, client_for, execute
+from tests.conftest import TEST_ENV, client_for, execute, query_scalar
 from tests.fakes import REPEATING_AGENTS, script
 from tests.test_agent_log import PAYMENT, REQUEST, Log, lines
 from tests.test_invoice_page import CHANNELS, make_app, token
@@ -394,6 +395,47 @@ def test_a_write_the_database_refuses_leaves_nothing_in_the_log(
         "payment": call["order"],
         "error_class": "IntegrityError",
     }
+
+
+@pytest.mark.parametrize(
+    "error",
+    [PoolTimeoutError("no connection"), OSError("the network"), ConnectionResetError()],
+    ids=lambda error: type(error).__name__,
+)
+def test_a_write_the_database_did_not_get_says_so(
+    tmp_path: Path,
+    migrated_db: str,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+) -> None:
+    """DM-410: the third step finds no connection, or loses it -- the order is
+    at the agent, and the one line that says whose it is was missing. The page
+    gets a 500 as before; the payment stays ``created`` for the
+    reconciliation."""
+    caplog.set_level(logging.INFO)
+    app = make_app(tmp_path / "set", migrated_db, CHANNELS, agents=REPEATING_AGENTS)
+
+    async def broken(*_: object, **__: object) -> None:
+        raise error
+
+    for client in client_for(app):
+        script("c1").expect("create_payment", returns=FRAME)
+        with monkeypatch.context() as patched:
+            patched.setattr("app.payments.write_agent_order", broken)
+            response = client.post(
+                "/v1/page/payment", json={"token": token(), "channel": "card"}
+            )
+        assert response.status_code == 500
+    [line] = lines(caplog, "payment.attempt_not_kept")
+    [call] = lines(caplog, "agent.call")
+    assert line == {
+        "connection": "c1",
+        "payment": call["order"],
+        "error_class": type(error).__name__,
+    }
+    assert query_scalar(migrated_db, "SELECT status FROM payments") == "created"
+    clean(written(caplog))
 
 
 def test_a_page_that_goes_well_leaves_nothing_in_the_log(

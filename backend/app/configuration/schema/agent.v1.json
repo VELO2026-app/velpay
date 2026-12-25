@@ -478,6 +478,44 @@
       "title": "Languages",
       "type": "object"
     },
+    "Lifetime": {
+      "additionalProperties": false,
+      "description": "How long the agent lets an attempt to pay live, from its creation\n(DM-409): a connection's ``attempt.lifetime_s`` is within it. ``null`` --\nthe agent names no bound of that side: said, never left out.",
+      "properties": {
+        "max_s": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "null: the agent names no most",
+          "title": "Max S"
+        },
+        "min_s": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "null: the agent names no least",
+          "title": "Min S"
+        }
+      },
+      "required": [
+        "min_s",
+        "max_s"
+      ],
+      "title": "Lifetime",
+      "type": "object"
+    },
     "Logged": {
       "additionalProperties": false,
       "description": "The columns the log writes as the agent's status and code of reason.",
@@ -1234,6 +1272,9 @@
     "languages": {
       "$ref": "#/$defs/Languages"
     },
+    "lifetime": {
+      "$ref": "#/$defs/Lifetime"
+    },
     "methods": {
       "minProperties": 1,
       "patternProperties": {
@@ -1335,6 +1376,7 @@
     "person_fields",
     "dropped_fields",
     "timeouts",
+    "lifetime",
     "methods",
     "languages",
     "amount",

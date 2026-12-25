@@ -98,7 +98,9 @@ def test_a_missing_secret_takes_down_its_connection_alone(
     Changed by DM-403: the database is its own, clean, and ``/health`` is read
     after the first step of the reconciliation. On a database left by other
     tests that step asked the agent of their payments, and whether it came
-    before the end of the test was a race."""
+    before the end of the test was a race.
+
+    Changed by DM-409: ``zz``, no connection of the package, is counted."""
     stepped = threading.Event()
     step = Reconciler.step
 
@@ -131,7 +133,8 @@ def test_a_missing_secret_takes_down_its_connection_alone(
             details = client.get("/health").json()["details"]
     assert details["secrets"] == {
         "unreadable": False,
-        "extra": ["zz"],
+        "extra": [],
+        "unnamed": 1,
         "missing": ["c2"],
         "malformed": [],
     }
@@ -145,7 +148,7 @@ def test_a_missing_secret_takes_down_its_connection_alone(
         if getattr(r, "event", "").startswith("secrets.")
     ]
     assert events == [
-        ("ERROR", "secrets.extra", {"connection": "zz"}),
+        ("ERROR", "secrets.extra_unnamed", {"count": 1}),
         ("ERROR", "secrets.missing", {"connection": "c2"}),
     ]
     assert not [

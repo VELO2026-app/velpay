@@ -55,13 +55,14 @@ from app.connection_secrets import SecretsState
 from primer_report import WARNINGS_MOST
 
 KEYS_UNREADABLE: Final = (
-    "The connection keys in the secrets are not a readable JSON object, so no"
-    " payment connection has its key. Fix the value of VELPAY_CONNECTION_SECRETS"
-    " in the passport."
+    "The connection keys in the secrets are not a readable JSON object with each"
+    " key written once, so no payment connection has its key. Fix the value of"
+    " VELPAY_CONNECTION_SECRETS in the passport."
 )
 TARIFFS_UNREADABLE: Final = (
-    "The channel tariffs are not a readable JSON object, so no payment channel"
-    " is offered. Fix the value of VELPAY_CHANNEL_TARIFFS in the passport."
+    "The channel tariffs are not a readable JSON object with each key written"
+    " once, so no payment channel is offered. Fix the value of"
+    " VELPAY_CHANNEL_TARIFFS in the passport."
 )
 KEY_MISSING: Final = (
     'Connection "{}" is enabled in this instance\'s profile but has no key in'
@@ -75,6 +76,10 @@ KEY_EXTRA: Final = (
     'Connection key "{}" is not in this instance\'s profile and is ignored.'
     " Remove it from the secrets."
 )
+KEYS_UNNAMED: Final = (
+    "Entries of no connection in the connection secrets: {}. They are ignored."
+    " Remove them from VELPAY_CONNECTION_SECRETS in the passport."
+)
 TARIFF_MISSING: Final = (
     'Channel "{}" of this instance\'s profile has no tariff, so it is not'
     " offered to payers. Add its tariff to the channel tariffs."
@@ -86,6 +91,10 @@ TARIFF_MALFORMED: Final = (
 TARIFF_EXTRA: Final = (
     'Channel tariff "{}" is not of a channel in this instance\'s profile and is'
     " ignored. Remove it from the channel tariffs."
+)
+TARIFFS_UNNAMED: Final = (
+    "Entries not named as a channel in the channel tariffs: {}. They are ignored."
+    " Remove them from VELPAY_CHANNEL_TARIFFS in the passport."
 )
 ANCESTORS_MALFORMED: Final = (
     "The extra origins the payment page may be framed in are not of their form,"
@@ -116,16 +125,20 @@ def _of(
     missing: set[str],
     malformed: dict[str, list[str]],
     extra: set[str],
-    texts: tuple[str, str, str, str],
+    unnamed: int,
+    texts: tuple[str, str, str, str, str],
 ) -> dict[str, list[str]]:
     """The lines of one source by kind; ``texts`` -- not readable, missing,
-    of a wrong form, extra."""
-    whole, absent, wrong, more = texts
+    of a wrong form, extra, and how many extra have no name to say."""
+    whole, absent, wrong, more, counted = texts
     return {
         "unreadable": [whole] if unreadable else [],
         "missing": [] if unreadable else [absent.format(i) for i in sorted(missing)],
         "malformed": [wrong.format(i) for i in sorted(malformed)],
-        "extra": [more.format(i) for i in sorted(extra)],
+        "extra": [
+            *(more.format(i) for i in sorted(extra)),
+            *([counted.format(unnamed)] if unnamed else []),
+        ],
     }
 
 
@@ -135,7 +148,8 @@ def _secrets(state: SecretsState) -> dict[str, list[str]]:
         state.missing,
         state.malformed,
         state.extra,
-        (KEYS_UNREADABLE, KEY_MISSING, KEY_MALFORMED, KEY_EXTRA),
+        state.unnamed,
+        (KEYS_UNREADABLE, KEY_MISSING, KEY_MALFORMED, KEY_EXTRA, KEYS_UNNAMED),
     )
 
 
@@ -145,7 +159,14 @@ def _tariffs(state: TariffsState) -> dict[str, list[str]]:
         state.missing,
         state.malformed,
         state.extra,
-        (TARIFFS_UNREADABLE, TARIFF_MISSING, TARIFF_MALFORMED, TARIFF_EXTRA),
+        state.unnamed,
+        (
+            TARIFFS_UNREADABLE,
+            TARIFF_MISSING,
+            TARIFF_MALFORMED,
+            TARIFF_EXTRA,
+            TARIFFS_UNNAMED,
+        ),
     )
 
 

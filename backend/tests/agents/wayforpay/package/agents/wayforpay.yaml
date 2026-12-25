@@ -60,6 +60,10 @@ dropped_fields: [recToken, merchantSignature]
 # None lower than the core's.
 timeouts: {}
 
+# [P], orderLifetime: "Sets the interval during which an order can be paid. In
+# seconds." -- neither a least nor a most is named (read 2026-12-25).
+lifetime: { min_s: null, max_s: null }
+
 # The agent's code of each method ([P], paymentSystems).
 methods: { card: card, apple_pay: applePay, google_pay: googlePay, qr: qrCode }
 

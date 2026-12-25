@@ -43,7 +43,13 @@ from tests.fakes import AGENTS, channel, connection, profile, tariffs_of, write_
 from tests.test_reconcile import due
 from tests.test_settle import make
 
-NO_ALARM = {"unreadable": False, "extra": [], "missing": [], "malformed": []}
+NO_ALARM = {
+    "unreadable": False,
+    "extra": [],
+    "unnamed": 0,
+    "missing": [],
+    "malformed": [],
+}
 
 
 def key(ident: str) -> dict[str, str]:
@@ -164,6 +170,7 @@ def test_secrets_not_readable_start_and_say_so(
     assert body["details"]["secrets"] == {
         "unreadable": True,
         "extra": [],
+        "unnamed": 0,
         "missing": ["c1"],
         "malformed": [],
     }
@@ -184,18 +191,22 @@ def test_an_extra_key_is_said_loudly_and_never_shown(
     tmp_path: Path, migrated_db: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A key of a connection not in the package: never read -- a line
-    ``error`` naming it and ``details.secrets.extra``, its value nowhere;
-    ``c1`` works, ``/ready`` green: a fault of security, not of payment."""
+    ``error`` and ``details.secrets.unnamed`` with the number of such, its
+    value nowhere; ``c1`` works, ``/ready`` green: a fault of security, not of
+    payment. Changed by DM-409 (was: named by its name): what stands there for
+    a name may itself be a secret."""
     given = {"c1": key("c1"), "zz": key("zz")}
     values = {**TEST_ENV, "VELPAY_CONNECTION_SECRETS": json.dumps(given)}
     with caplog.at_level(logging.INFO):
         for client in app_of(tmp_path, migrated_db, values):
             body = client.get("/health").json()
             ready = client.get("/ready").status_code
-    assert body["details"]["secrets"] == {**NO_ALARM, "extra": ["zz"]}
+    assert body["details"]["secrets"] == {**NO_ALARM, "unnamed": 1}
     assert body["details"]["connections"] == {"c1": {"state": "healthy", "failures": 0}}
     assert ready == 200
-    assert secrets_lines(caplog) == [("ERROR", "secrets.extra", {"connection": "zz"})]
+    assert secrets_lines(caplog) == [("ERROR", "secrets.extra_unnamed", {"count": 1})]
+    assert "zz" not in json.dumps(body)
+    assert "zz" not in everything_written(caplog)
     assert MARKER not in json.dumps(body)
     assert MARKER not in everything_written(caplog)
 
@@ -207,7 +218,10 @@ def test_an_extra_key_is_said_loudly_and_never_shown(
         (5, ["(the entry): not an object of strings"]),
         ({"key": {"in": f"{MARKER}-o"}}, ["(the entry): not an object of strings"]),
         ([f"{MARKER}-l"], ["(the entry): not an object of strings"]),
-        ({"nokey": f"{MARKER}-n"}, ["key: missing", "nokey: extra_forbidden"]),
+        (
+            {"nokey": f"{MARKER}-n"},
+            ["key: missing", "(a field not of the form): extra_forbidden"],
+        ),
     ],
     ids=["a string", "a number", "an object not of strings", "a list", "schema"],
 )

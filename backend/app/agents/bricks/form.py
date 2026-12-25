@@ -592,6 +592,23 @@ PAGES: Final = "pages"
 agent's page for each method."""
 
 
+class Lifetime(_Closed):
+    """How long the agent lets an attempt to pay live, from its creation
+    (DM-409): a connection's ``attempt.lifetime_s`` is within it. ``null`` --
+    the agent names no bound of that side: said, never left out."""
+
+    min_s: int | None = Field(ge=1, description="null: the agent names no least")
+    max_s: int | None = Field(ge=1, description="null: the agent names no most")
+
+    @model_validator(mode="after")
+    def _ordered(self) -> Self:
+        if self.min_s is None or self.max_s is None:
+            return self
+        if self.max_s < self.min_s:
+            raise ValueError("max_s is less than min_s")
+        return self
+
+
 class AgentFile(_Closed):
     """``agents/<type>.yaml``: a type of an agent, its name the file's."""
 
@@ -615,6 +632,7 @@ class AgentFile(_Closed):
     timeouts: dict[AgentCall, Annotated[float, Field(gt=0)]] = Field(
         description="seconds of a call, lower than the core's"
     )
+    lifetime: Lifetime
     methods: dict[Method, Name] = Field(min_length=1)
     languages: Languages
     amount: Amount

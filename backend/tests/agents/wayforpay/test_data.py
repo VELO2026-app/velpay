@@ -167,6 +167,19 @@ def test_the_payment_of_the_stand_of_2026_12_22(
 # -- the package -------------------------------------------------------------------
 
 
+def test_the_agent_names_no_bound_of_an_order(tmp_path: Path) -> None:
+    """[P] ``orderLifetime``: neither a least nor a most (DM-409): said in
+    the file, so any the core takes is taken."""
+    root = _set(tmp_path)
+    path = root / "connections.yaml"
+    document = yaml.safe_load(path.read_text())
+    for seconds in (20, 31_536_000):
+        for each in document["connections"].values():
+            each["attempt"]["lifetime_s"] = seconds
+        path.write_text(yaml.safe_dump(document))
+        assert check_package(root) == 0
+
+
 def _set(root: Path) -> Path:
     return agent_set(
         root,

@@ -24,8 +24,10 @@ the agent sent them -- the form of an amount is the stand's evidence (TZ
 One place for the core: the invoice's payload (``app.invoices``), the bodies
 of the page's endpoints (``app.page``, ``app.payments``; DM-278), the body of
 an acknowledgement of the feed (``app.feed``), the files of the Brand
-(``app.brand``). An adapter of an agent keeps its own reading: the fence of
-imports lets it import the interface of adapters alone.
+(``app.brand``), the two parameters of the passport that are JSON of an object
+(``app.connection_secrets``, ``app.channel_tariffs``; DM-409: neither says the
+text of the error, it names the key). An adapter of an agent keeps its own
+reading: the fence of imports lets it import the interface of adapters alone.
 """
 
 import json

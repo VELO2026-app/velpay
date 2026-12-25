@@ -31,9 +31,10 @@ invoice's (the grid of the gate of DM-260):
 * the asks (DM-319, migration 0006): an answer of the agent asked after an
   ask was opened ends it -- an unpaid end of a payment already at an unpaid
   end ends every one (``unpaid``); ``Unknown`` of such a payment ends the
-  ``control`` ones (``unknown``) and leaves a ``callback`` one open, logged
-  as an error (``payment.ask_contradicted``): a signed success and "no such
-  order" contradict. ``pending``, ``OrderOdd``, a mismatch end none.
+  ``control`` ones (``unknown``) and leaves a ``callback`` one open: a signed
+  success and "no such order" contradict -- ``contradicted``, logged by who
+  asked as an error (``payment.ask_contradicted``, DM-413). ``pending``,
+  ``OrderOdd``, a mismatch end none.
 * ``pending`` -- a payment still ``created`` to ``pending``; else nothing.
 * ``Unknown`` (the agent has no such order) -- nothing before the order's
   term at the agent has passed; after it a ``pending`` payment is
@@ -90,12 +91,20 @@ from app.models import ASK_KINDS, UNPAID, allowed
 logger = logging.getLogger(__name__)
 
 Settled = Literal[
-    "applied", "kept", "unknown_payment", "mismatch", "confirm", "overdue"
+    "applied",
+    "kept",
+    "unknown_payment",
+    "mismatch",
+    "confirm",
+    "overdue",
+    "contradicted",
 ]
 """``applied`` -- something was written; ``kept`` -- nothing to write (a
 repeat, an outcome the table does not allow, too early to expire);
 ``overdue`` -- an ``OrderOdd`` or a ``NotAsked`` past the order's term, the
 payment still started: nothing written (DM-314, DM-369);
+``contradicted`` -- the agent has no order whose signed success came by a
+callback, its ask left open: of the payment nothing written (DM-413);
 ``unknown_payment`` -- no such payment; ``mismatch`` -- the verdict is not
 the payment's; ``confirm`` -- an ``approved`` over an unpaid end not asked of
 the agent after that end: nothing written (DM-288)."""
@@ -158,6 +167,19 @@ async def open_control(
 def opened_callback(payment_id: uuid.UUID) -> None:
     """The line of a ``callback`` ask opened (``app.payments``)."""
     _opened(payment_id, "callback")
+
+
+def log_contradicted(payment_id: uuid.UUID, connection: str) -> None:
+    """The line of ``contradicted``: the callback writes it each time, the
+    reconciliation, which finds it on every round, not (``app.reconcile``)."""
+    logger.error(
+        "payment %s: a signed success, and the agent has no such order",
+        payment_id,
+        extra={
+            "event": "payment.ask_contradicted",
+            "ctx": {"payment": str(payment_id), "connection": connection},
+        },
+    )
 
 
 def _opened(payment_id: uuid.UUID, kind: str) -> None:
@@ -256,16 +278,7 @@ async def settle(
         found = await conn.execute(
             _CALLBACK_OPEN, {"id": payment_id, "asked_at": asked_at}
         )
-        if found.scalar_one():
-            logger.error(
-                "payment %s: a signed success, and the agent has no such order",
-                payment_id,
-                extra={
-                    "event": "payment.ask_contradicted",
-                    "ctx": {"payment": str(payment_id), "connection": connection},
-                },
-            )
-        return "kept"
+        return "contradicted" if found.scalar_one() else "kept"
     if isinstance(outcome, (Unknown, OrderOdd, NotAsked)):
         expires = await _term(conn, payment_id, payment.created_at, lifetime_s)
         if expires > at:

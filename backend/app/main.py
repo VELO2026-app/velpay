@@ -84,7 +84,7 @@ from app.config import MAX_BODY_BYTES, Settings
 from app.configuration.loader import ActiveProfile, ConfigError, load
 from app.connection_secrets import read as read_secrets
 from app.database import at_head, database_url, make_pool, read_revision, script_head
-from app.feed import FeedState
+from app.feed import FeedState, Readers
 from app.feed import install as install_feed
 from app.frame_ancestors import read as read_ancestors
 from app.page import router as page_router
@@ -217,7 +217,9 @@ def create_app(
         "profile": active.label,
         "fingerprint": active.fingerprint,
     }
-    engine = make_pool(url or database_url())
+    url = url or database_url()
+    engine = make_pool(url)
+    readers = Readers(url)
     head = script_head()
     client = HttpClient(
         trust_env=False, follow_redirects=False, timeout=max(TIMEOUTS.values())
@@ -254,6 +256,7 @@ def create_app(
             asyncio.create_task(connections.monitor()),
             asyncio.create_task(publisher.run()),
             asyncio.create_task(reconciler.run()),
+            asyncio.create_task(readers.run()),
         ]
         yield
         for task in tasks:
@@ -316,6 +319,7 @@ def create_app(
             key=settings.api_key.get_secret_value().encode("utf-8"),
             head=head,
             profile=lambda: body(active, connections.available(), active.agents),
+            readers=readers,
         ),
     )
     # Outermost of the app's own: every answer to a request from outside --

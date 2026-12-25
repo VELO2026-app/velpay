@@ -20,7 +20,8 @@ directory:
   in letters a check of the text does not see;
 * ``texts/<tag>.json`` -- ``tag`` of ``TAG``; exactly the keys of
   ``NEUTRAL``, each a string of 1 to ``TEXT_MAX`` characters with no control
-  character. No template: a label and its value are shown apart.
+  character and no lone surrogate -- JSON may write one, no answer in UTF-8
+  can (DM-412). No template: a label and its value are shown apart.
 
 The form is the rule of the check of the package, not a condition of the
 start (contract for products 8.1, 8.3, v0.16; DM-291, DM-292): a Brand is
@@ -42,7 +43,13 @@ problem (``app.main``); it never refuses for the Brand:
   not there: the choice of the language below;
 * a ``skin.json`` not of the form -- the neutral skin whole: the colours
   are not mixed, a contrast is of a pair;
-* a ``logo.svg`` not of the form -- no logo.
+* a ``logo.svg`` not of the form -- no logo;
+* a file or a directory that cannot be read (``OSError``, DM-412) -- as one
+  not of the form: that part is not there; ``payments/`` itself -- the neutral
+  Brand.
+
+A name of a file is written in a problem with what is not UTF-8 escaped
+(``_name``): the line of the log is in UTF-8, and would not be written.
 
 With no variable there is no Brand (``NEUTRAL_BRAND``): the page shows the
 neutral texts and skin below -- the owner's decision "no package, the
@@ -243,6 +250,15 @@ PAIRS: Final = (
 # -- the parts ---------------------------------------------------------------
 
 
+def _name(path: Path) -> str:
+    """The name of a file as a line of the log can hold it."""
+    return path.name.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+def _unread(where: str, error: OSError) -> str:
+    return f"{where}: cannot be read ({type(error).__name__})"
+
+
 def _json(path: Path, where: str, problems: list[str]) -> object:
     try:
         raw = path.read_bytes().decode("utf-8")
@@ -374,8 +390,8 @@ def read_logo(path: Path, problems: list[str]) -> bytes | None:
     return data
 
 
-def _control(value: str) -> bool:
-    return any(unicodedata.category(char) == "Cc" for char in value)
+def _holds(value: str, category: str) -> bool:
+    return any(unicodedata.category(char) == category for char in value)
 
 
 def read_texts(
@@ -389,15 +405,24 @@ def read_texts(
     languages: dict[str, Mapping[str, str]] = {}
     gaps: dict[str, frozenset[str]] = {}
     for path in sorted(directory.iterdir()):
-        where = f"{TEXTS}/{path.name}"
-        if path.is_symlink() or not path.is_file():
+        where = f"{TEXTS}/{_name(path)}"
+        try:
+            is_file = not path.is_symlink() and path.is_file()
+        except OSError as error:
+            problems.append(_unread(where, error))
+            continue
+        if not is_file:
             problems.append(f"{where}: not a file")
             continue
         tag = path.name.removesuffix(".json")
         if not path.name.endswith(".json") or not TAG.fullmatch(tag):
             problems.append(f"{where}: not <tag>.json, tag ^{TAG.pattern}$")
             continue
-        found = _json(path, where, problems)
+        try:
+            found = _json(path, where, problems)
+        except OSError as error:
+            problems.append(_unread(where, error))
+            continue
         if found is None:
             continue
         if not isinstance(found, dict):
@@ -419,8 +444,11 @@ def read_texts(
             elif not 1 <= len(value) <= TEXT_MAX:
                 problems.append(f"{where}: {key} is not 1-{TEXT_MAX} characters")
                 gap.add(key)
-            elif _control(value):
+            elif _holds(value, "Cc"):
                 problems.append(f"{where}: {key} holds a control character")
+                gap.add(key)
+            elif _holds(value, "Cs"):
+                problems.append(f"{where}: {key} holds a lone surrogate")
                 gap.add(key)
         languages[tag] = {
             key: placeholder(key) if key in gap else str(found[key])
@@ -435,24 +463,31 @@ def read(directory: Path) -> tuple[Brand, list[str]]:
     problem of its form; the one reading of the rules (the module's
     docstring)."""
     problems: list[str] = []
-    if directory.is_symlink() or not directory.is_dir():
-        return NEUTRAL_BRAND, [f"{directory}: not a directory"]
+    try:
+        if directory.is_symlink() or not directory.is_dir():
+            return NEUTRAL_BRAND, [f"{directory}: not a directory"]
+        parts = sorted(directory.iterdir())
+    except OSError as error:
+        return NEUTRAL_BRAND, [_unread(str(directory), error)]
     skin: Skin | None = None
     logo: bytes | None = None
     texts: dict[str, Mapping[str, str]] = {}
     gaps: dict[str, frozenset[str]] = {}
-    for path in sorted(directory.iterdir()):
-        name = path.name
-        if path.is_symlink():
-            problems.append(f"{name}: a symlink")
-        elif name == SKIN and path.is_file():
-            skin = read_skin(path, problems)
-        elif name == LOGO and path.is_file():
-            logo = read_logo(path, problems)
-        elif name == TEXTS and path.is_dir():
-            texts, gaps = read_texts(path, problems)
-        else:
-            problems.append(f"{name}: not a part of payments/")
+    for path in parts:
+        name = _name(path)
+        try:
+            if path.is_symlink():
+                problems.append(f"{name}: a symlink")
+            elif name == SKIN and path.is_file():
+                skin = read_skin(path, problems)
+            elif name == LOGO and path.is_file():
+                logo = read_logo(path, problems)
+            elif name == TEXTS and path.is_dir():
+                texts, gaps = read_texts(path, problems)
+            else:
+                problems.append(f"{name}: not a part of payments/")
+        except OSError as error:
+            problems.append(_unread(name, error))
     brand = Brand(skin=skin or NEUTRAL_SKIN, logo=logo, texts=texts, gaps=gaps)
     return brand, problems
 

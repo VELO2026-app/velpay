@@ -36,6 +36,7 @@ _AGENT: Final[dict[str, object]] = {
     "person_fields": ["zzmail"],
     "dropped_fields": ["zztoken"],
     "timeouts": {},
+    "lifetime": {"min_s": None, "max_s": None},
     "methods": {"m-card": "zzcard"},
     "languages": {"default": "en", "tags": {"uk": "ua"}},
     "amount": {"kind": "minor", "currency": "lower"},

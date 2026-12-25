@@ -15,6 +15,7 @@ the page and the agent get them.
 
 import json
 import logging
+import os
 import shutil
 from collections.abc import Iterator
 from pathlib import Path
@@ -22,9 +23,10 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from app.brand import KEYS, NEUTRAL, NEUTRAL_SKIN, read
+from app.brand import KEYS, NEUTRAL, NEUTRAL_BRAND, NEUTRAL_SKIN, read
 from app.validate import main
-from tests.conftest import BRAND_SET, client_for
+from primer_report import JsonFormatter
+from tests.conftest import BRAND_SET, TEST_ENV, client_for
 from tests.fakes import script
 from tests.test_invoice_page import token
 from tests.test_page_view import brand_app, texts
@@ -41,9 +43,7 @@ def brand_copy(tmp_path: Path, name: str = "payments") -> Path:
 
 
 def write_uk(payments: Path, texts_of_uk: dict[str, object]) -> None:
-    (payments / "texts" / "uk.json").write_text(
-        json.dumps(texts_of_uk, ensure_ascii=False)
-    )
+    (payments / "texts" / "uk.json").write_text(json.dumps(texts_of_uk))
 
 
 @pytest.fixture
@@ -91,6 +91,7 @@ def test_an_extra_key_is_skipped_and_logged(payments: Path) -> None:
         ("", "title is not 1-200 characters"),
         ("x" * 201, "title is not 1-200 characters"),
         ("a\u0007b", "title holds a control character"),
+        ("a\ud800b", "title holds a lone surrogate"),
     ],
 )
 def test_a_value_of_a_wrong_form_shows_its_name(
@@ -174,6 +175,90 @@ def test_a_payments_dir_not_there_is_neutral(tmp_path: Path) -> None:
     assert problems == [f"{tmp_path / 'none'}: not a directory"]
 
 
+# -- what cannot be read (DM-412) ----------------------------------------------------
+
+
+def broken(
+    monkeypatch: pytest.MonkeyPatch, method: str, name: str, after: int = 0
+) -> None:
+    """``Path.<method>`` of the path named ``name`` fails, once called
+    ``after`` times: the tests run as root, whom no permission stops."""
+    whole = getattr(Path, method)
+    calls = 0
+
+    def failing(self: Path, *args: object, **kwargs: object) -> object:
+        nonlocal calls
+        if self.name == name:
+            calls += 1
+            if calls > after:
+                raise PermissionError(13, "Permission denied", str(self))
+        return whole(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, method, failing)
+
+
+@pytest.mark.parametrize("method", ["read_bytes", "is_symlink", "is_file"])
+def test_a_language_that_cannot_be_read_is_not_there(
+    payments: Path, monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    """The other language, the skin and the logo are taken."""
+    broken(monkeypatch, method, "uk.json")
+    brand, problems = read(payments)
+    assert problems == ["texts/uk.json: cannot be read (PermissionError)"]
+    assert sorted(brand.texts) == ["pt-br"]
+    assert brand.choose("uk") == ("en", NEUTRAL)
+    assert brand.skin != NEUTRAL_SKIN
+    assert brand.logo is not None
+
+
+@pytest.mark.parametrize("method", ["read_bytes", "is_symlink", "is_file"])
+@pytest.mark.parametrize("name", ["skin.json", "logo.svg"])
+def test_a_skin_or_a_logo_that_cannot_be_read_is_none(
+    payments: Path, monkeypatch: pytest.MonkeyPatch, method: str, name: str
+) -> None:
+    broken(monkeypatch, method, name)
+    brand, problems = read(payments)
+    assert problems == [f"{name}: cannot be read (PermissionError)"]
+    assert (brand.skin == NEUTRAL_SKIN) is (name == "skin.json")
+    assert (brand.logo is None) is (name == "logo.svg")
+    assert sorted(brand.texts) == ["pt-br", "uk"]
+
+
+@pytest.mark.parametrize("method", ["iterdir", "is_dir"])
+def test_the_texts_that_cannot_be_read_are_none(
+    payments: Path, monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    broken(monkeypatch, method, "texts")
+    brand, problems = read(payments)
+    assert problems == ["texts: cannot be read (PermissionError)"]
+    assert brand.texts == {}
+    assert brand.skin != NEUTRAL_SKIN
+    assert brand.logo is not None
+
+
+@pytest.mark.parametrize("method", ["iterdir", "is_dir", "is_symlink"])
+def test_payments_that_cannot_be_read_are_the_neutral_brand(
+    payments: Path, monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    broken(monkeypatch, method, "payments")
+    brand, problems = read(payments)
+    assert brand == NEUTRAL_BRAND
+    assert problems == [f"{payments}: cannot be read (PermissionError)"]
+
+
+NOT_UTF8 = os.fsdecode(b"pl\xffnted.json")
+
+
+@pytest.mark.parametrize("where", ["", "texts"])
+def test_a_name_not_of_utf8_is_said_escaped(payments: Path, where: str) -> None:
+    """The line of the log is in UTF-8: with the name as the system gives it,
+    the line would not be written at all."""
+    (payments / where / NOT_UTF8).write_text("{}")
+    _, [problem] = read(payments)
+    problem.encode("utf-8")
+    assert "pl\\udcffnted.json: " in problem
+
+
 # -- the start, the page and the agent -----------------------------------------------
 
 
@@ -210,6 +295,43 @@ def test_the_start_logs_every_problem_and_starts(
     assert found == [
         ("WARNING", {"problem": "texts/uk.json: keys not of the set: ['x']"}),
         ("WARNING", {"problem": "texts/uk.json: keys missing: ['pay']"}),
+    ]
+
+
+def test_the_start_goes_on_whatever_cannot_be_read_or_said(
+    tmp_path: Path,
+    migrated_db: str,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The page, the log and the agent with a file nobody can read, a name not
+    of UTF-8 and a surrogate in two texts: the page's answer is written, the
+    agent gets the neutral name, each problem is a line that can be written."""
+    monkeypatch.setenv("PRIMER_RELEASE", TEST_ENV["PRIMER_RELEASE"])
+    payments = brand_copy(tmp_path)
+    (payments / NOT_UTF8).write_text("x")
+    write = {**UK, "title": "a\ud800", "item_name": "b\udfff"}
+    (payments / "texts" / "uk.json").write_text(json.dumps(write))
+    broken(monkeypatch, "read_bytes", "logo.svg")
+    caplog.set_level(logging.WARNING)
+    for each in client_for(brand_app(tmp_path / "set", migrated_db, str(payments))):
+        assert each.get("/health").json()["details"]["brand"]["problems"] == 4
+        shown = texts(each, "?lang=uk")["texts"]
+        script("c1").expect("create_payment", returns=ACTION)
+        assert pay(each, token(lang="uk"))[0] == 200
+    assert isinstance(shown, dict)
+    assert (shown["title"], shown["pay"]) == ("{title}", "[uk] Pay")
+    ((_, request),) = script("c1").taken
+    assert request.item_name == "Balance top-up"  # type: ignore[attr-defined]
+    formatter = JsonFormatter("velpay")
+    found = [r for r in caplog.records if getattr(r, "event", "") == "brand.problem"]
+    for record in found:
+        formatter.format(record).encode("utf-8")
+    assert [(r.levelname, r.ctx["problem"]) for r in found] == [  # type: ignore[attr-defined]
+        ("WARNING", "logo.svg: cannot be read (PermissionError)"),
+        ("WARNING", "pl\\udcffnted.json: not a part of payments/"),
+        ("WARNING", "texts/uk.json: item_name holds a lone surrogate"),
+        ("WARNING", "texts/uk.json: title holds a lone surrogate"),
     ]
 
 

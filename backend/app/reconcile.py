@@ -107,6 +107,15 @@ with an ask open is asked on, and its odd answer is logged at most once in
 ``ODD_LOG_S`` as any. Ended by a callback, out of the task, it is seen by
 the next step (``overdue``); nothing of a payment no longer started stays.
 
+An answer understood may be wrong in the same way on every round: not the
+payment's (``reconcile.mismatch``), or "no such order" after a signed success
+(``payment.ask_contradicted``, ``app.settle``). Each is an error, written the
+first time and then at most once in ``ODD_LOG_S`` for a payment (DM-413); each
+has its own moment -- one does not silence the other, nor an odd answer
+either. It is forgotten with an answer understood that is not wrong in that
+way, so the next time is the first again, and once the payment is no longer
+started; an answer that says nothing of the order leaves it.
+
 A payment whose agent knows its orders by its own id alone
 (``repeats_creation``), with none kept -- the answer to its creation never
 came, or the database failed before it was written -- is asked in two steps
@@ -186,7 +195,7 @@ import asyncio
 import logging
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Final
 
@@ -203,7 +212,7 @@ from app.ledger import (
     request_of,
     transition,
 )
-from app.settle import settle
+from app.settle import Settled, log_contradicted, settle
 
 logger = logging.getLogger(__name__)
 
@@ -314,6 +323,24 @@ def _failed(error: Exception, item: str | None = None, ident: object = None) -> 
     )
 
 
+def _log_mismatch(payment_id: uuid.UUID, connection: str) -> None:
+    logger.error(
+        "the agent's status of payment %s does not match it",
+        payment_id,
+        extra={
+            "event": "reconcile.mismatch",
+            "ctx": {"connection": connection, "payment": str(payment_id)},
+        },
+    )
+
+
+_WRONG: Final[Mapping[Settled, Callable[[uuid.UUID, str], None]]] = {
+    "mismatch": _log_mismatch,
+    "contradicted": log_contradicted,
+}
+"""The outcomes a round may find again and again, and the line of each."""
+
+
 class Reconciler:
     """The task of the reconciliation and the terms."""
 
@@ -333,6 +360,9 @@ class Reconciler:
         reconciliation (DM-371)."""
         self._cursors: dict[str, tuple[datetime, uuid.UUID]] = {}
         self._odd_logged: dict[uuid.UUID, float] = {}
+        self._wrong_logged: dict[tuple[uuid.UUID, Settled], float] = {}
+        """A payment and the outcome of ``_WRONG`` -> when its line was last
+        written (DM-413)."""
         self._overdue: dict[uuid.UUID, str] = {}
         """A payment whose last answer, past its term, was odd -> its
         connection (DM-314)."""
@@ -646,15 +676,12 @@ class Reconciler:
                     "ctx": {"connection": connection, "payment": str(payment_id)},
                 },
             )
-        if outcome == "mismatch":
-            logger.error(
-                "the agent's status of payment %s does not match it",
-                payment_id,
-                extra={
-                    "event": "reconcile.mismatch",
-                    "ctx": {"connection": connection, "payment": str(payment_id)},
-                },
-            )
+        for wrong in _WRONG:
+            if outcome != wrong:
+                self._wrong_logged.pop((payment_id, wrong), None)
+            elif self._due(self._wrong_logged.get((payment_id, wrong))):
+                self._wrong_logged[payment_id, wrong] = time.monotonic()
+                _WRONG[wrong](payment_id, connection)
         return 1 if outcome == "applied" else 0
 
     async def _repeated(
@@ -702,7 +729,10 @@ class Reconciler:
     def _says(self, payment_id: uuid.UUID) -> bool:
         """Whether an order left may be logged now: at most once in
         ``ODD_LOG_S``."""
-        last = self._odd_logged.get(payment_id)
+        return self._due(self._odd_logged.get(payment_id))
+
+    @staticmethod
+    def _due(last: float | None) -> bool:
         return last is None or time.monotonic() - last >= ODD_LOG_S
 
     async def stranded(self) -> dict[str, Stranded]:
@@ -754,12 +784,20 @@ class Reconciler:
         odd orders logged leave the memory of their lines, and the orders put
         off theirs (DM-393), once no longer started -- neither ``created`` nor
         ``pending``, no ask open (DM-334: an ask is asked on, its odd answer
-        logged at most once in ``ODD_LOG_S`` as any). The orders our key was
+        logged at most once in ``ODD_LOG_S`` as any); the lines of an answer
+        wrong on every round go with them (DM-413). The orders our key was
         refused on are told to the boundary once there is nothing to ask of
         them now -- neither, and no ask due (DM-399): one due in a day would
         hold the alarm that day."""
         refused = self._connections.refused_orders()
-        kept = {*self._overdue, *self._odd_logged, *self._put_off, *refused}
+        wrong = {payment_id for payment_id, _ in self._wrong_logged}
+        kept = {
+            *self._overdue,
+            *self._odd_logged,
+            *self._put_off,
+            *refused,
+            *wrong,
+        }
         if kept:
             async with self._engine.connect() as conn:
                 given = {"ids": sorted(kept), "now": self._clock()}
@@ -773,6 +811,8 @@ class Reconciler:
             for payment_id in kept - started:
                 self._odd_logged.pop(payment_id, None)
                 self._put_off.pop(payment_id, None)
+                for outcome in _WRONG:
+                    self._wrong_logged.pop((payment_id, outcome), None)
         found: dict[str, int] = {}
         for connection in self._overdue.values():
             found[connection] = found.get(connection, 0) + 1
