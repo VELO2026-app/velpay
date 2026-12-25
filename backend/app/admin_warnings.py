@@ -27,14 +27,19 @@ The extra origins the page may be framed in (DM-404, ``app.frame_ancestors``)
 not of their form are one line for the whole parameter: nothing of it is taken,
 and where the product is framed itself nobody pays.
 
+More readers of the feed than it lets wait (DM-415, ``app.feed.Released``) are
+one line: they push each other out, each time a transaction, and nothing else
+in ``/health`` says why the database is busy.
+
 The order: by kind -- not readable, the extra origins of the page, the agents'
 form of the outcome and the keys refused (somebody's money waits already), the
 agents' form of the creation and missing (no payment without them), of a wrong
-form, extra; within a kind the secrets, then the tariffs; within a source by
-name. A source not readable gives no line ``missing`` of its own: those are its
-consequence, and its line says what to do. At most ``WARNINGS_MOST`` lines:
-over it, the first nine and a tenth that counts the rest. Every line fits
-``WARNING_LONGEST`` with the longest identifier (63).
+form, the readers of the feed, extra; within a kind the secrets, then the
+tariffs; within a source by name. A source not readable gives no line
+``missing`` of its own: those are its consequence, and its line says what to
+do. At most ``WARNINGS_MOST`` lines: over it, the first nine and a tenth that
+counts the rest. Every line fits ``WARNING_LONGEST`` with the longest
+identifier (63).
 
 KNOWN CEILING -- a machine older than pridem v0.1.30.
 1. Mechanics: a machine before protocol 1.19 checks ``/health`` field by
@@ -115,6 +120,11 @@ CREATION_FORM: Final = (
     'The agent of connection "{}" answers new payments in a form velpay does'
     " not know, so payments on it may not open. Report it to the velpay team."
 )
+READERS_OVER: Final = (
+    "More than 8 readers wait for the payment facts at the same time, so they push"
+    " each other out and keep the database busy. Let the product read the feed from"
+    " one place."
+)
 MORE: Final = "And {} more problems. See the service log."
 
 _KINDS: Final = ("unreadable", "missing", "malformed", "extra")
@@ -190,13 +200,18 @@ def warnings_of(
     creations: Sequence[str] = (),
     *,
     ancestors_malformed: bool = False,
+    readers_over: bool = False,
 ) -> Sequence[str]:
     """``warnings`` of ``/health``: every source, by kind, at most
     ``WARNINGS_MOST`` lines -- over it nine and the count of the rest.
     ``outcomes``, ``creations`` -- the connections whose agent answers so out
-    of form; ``keys`` -- those whose key it refuses."""
+    of form; ``keys`` -- those whose key it refuses; ``readers_over`` -- the
+    readers of the feed push each other out."""
     of_secrets, of_tariffs = _secrets(secrets), _tariffs(tariffs)
     lines = [line for kind in _KINDS for line in (*of_secrets[kind], *of_tariffs[kind])]
+    if readers_over:
+        extra = len(of_secrets["extra"]) + len(of_tariffs["extra"])
+        lines.insert(len(lines) - extra, READERS_OVER)
     whole = len(of_secrets["unreadable"]) + len(of_tariffs["unreadable"])
     lines[whole:whole] = [
         *([ANCESTORS_MALFORMED] if ancestors_malformed else []),

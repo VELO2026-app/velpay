@@ -38,12 +38,13 @@ check: a key in the wrong passport is a fault of security, not of payment,
 and must not make ``/ready`` red nor fail a deploy. The tariffs of the
 channels (DM-330, ``app.channel_tariffs``) the same way: a channel with no
 tariff, or one of a wrong form, is not offered; each is a line ``error`` at
-every start and ``/health.details.tariffs``, identifiers alone. Both are
-also ``/health.warnings`` (DM-339, protocol 1.19; ``app.admin_warnings``),
-with the connections whose agent answers in a form unknown (DM-384):
-lines for the server's administrator, shown by the Panel, which change
-neither ``status``, ``checks`` nor ``/ready`` -- a machine before pridem
-v0.1.30 calls the field one too many (the KNOWN CEILING there).
+every start and ``/health.details.tariffs``, identifiers alone. Both are also
+``/health.warnings`` (DM-339, protocol 1.19; ``app.admin_warnings``), with the
+connections whose agent answers in a form unknown (DM-384) and the readers of
+the feed that push each other out (DM-415): lines for the server's
+administrator, shown by the Panel, which change neither ``status``, ``checks``
+nor ``/ready`` -- a machine before pridem v0.1.30 calls the field one too many
+(the KNOWN CEILING there).
 
 The page itself (``app.page_view``, DM-261) is served from the root, its
 Brand read before the factory returns by the same reading as ``python -m
@@ -356,6 +357,7 @@ def create_app(
             keys=connections.key_refused(),
             creations=connections.out_of_form("create_payment"),
             ancestors_malformed=framed.malformed,
+            readers_over=readers.released.over(),
         ),
     )
     return report.install(app)

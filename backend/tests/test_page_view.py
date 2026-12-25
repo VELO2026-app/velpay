@@ -107,6 +107,31 @@ def test_every_route_of_the_page_has_its_type_and_the_three_headers(
         assert response.headers[name] == value
 
 
+def test_the_page_with_the_token_alone_is_isolated(client: TestClient) -> None:
+    """DM-417: the document whose address holds the token is out of the reach
+    of the agent's script of a neighbour window; the document that script is in
+    has no such header -- of one kind, the two would see each other again."""
+    name = "document-isolation-policy"
+    assert client.get("/").headers.get_list(name) == ["isolate-and-credentialless"]
+    for path in (
+        "/v1/page/embedded/card",
+        "/v1/page/embedded/other",
+        "/v1/page/embedded.js",
+        "/page.js",
+        "/logic.js",
+        "/page.css",
+        "/brand/skin.css",
+        "/brand/logo.svg",
+        "/v1/page/texts",
+        "/health",
+    ):
+        response = client.get(path)
+        assert response.status_code == 200
+        assert name not in response.headers, path
+    for path in ("/v1/page/invoice", "/v1/page/payment", "/v1/page/attempt"):
+        assert name not in client.post(path, json={}).headers, path
+
+
 @pytest.mark.parametrize(
     ("path", "body"),
     [

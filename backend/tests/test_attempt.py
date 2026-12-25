@@ -26,7 +26,13 @@ from app.attempt import attempt_key, payment_of
 from app.database import make_engine
 from app.main import create_app
 from app.settle import settle
-from tests.conftest import TEST_ENV, client_for, make_settings, package_tariffs
+from tests.conftest import (
+    TEST_ENV,
+    client_for,
+    make_settings,
+    package_tariffs,
+    query_scalar,
+)
 from tests.fakes import AGENTS, connection, profile, script, write_set
 from tests.test_attempt_reuse import Clock
 from tests.test_callback import REPLY, call, facts, verified
@@ -341,20 +347,54 @@ def end(client: TestClient, ident: uuid.UUID, result: str) -> None:
         ("declined", "declined"),
         ("cancelled", "cancelled"),
         ("expired", "attempt_expired"),
-        ("failed", "agent_unavailable"),
+        ("failed", "declined"),
     ],
 )
 def test_an_attempt_at_its_end_is_its_code(
     client: TestClient, migrated_db: str, clock: Clock, result: str, code: str
 ) -> None:
-    """Before its term and after it: what happened, not that time ran out."""
+    """Before its term and after it: what happened, not that time ran out.
+    Changed by DM-416: the agent's ``failed`` is ``declined`` (was
+    ``agent_unavailable``) -- the person is told what the product is, the code
+    of the fact of the same end."""
     ident, key = begin(client)
     end(client, ident, result)
+    told = query_scalar(
+        migrated_db,
+        "SELECT json_agg(json_build_array(type, data ->> 'code')) FROM facts"
+        " WHERE kind = 'invoice'",
+    )
+    if result == "approved":
+        assert told == [["invoice.paid", None]]
+    else:
+        assert told == [["invoice.attempt_failed", code]]
     before = everything(migrated_db)
     assert ask(client, key) == (422, {"code": code})
     clock.move(901)
     assert ask(client, key) == (422, {"code": code})
     assert everything(migrated_db) == before
+
+
+def test_a_repeat_of_the_agent_s_failure_is_one_fact(
+    client: TestClient, migrated_db: str
+) -> None:
+    ident, key = begin(client)
+    for _ in range(2):
+        end(client, ident, "failed")
+        assert ask(client, key) == (422, {"code": "declined"})
+    assert facts(migrated_db) == ["invoice.attempt_failed"]
+
+
+def test_an_agent_that_did_not_answer_is_unavailable_to_both(
+    client: TestClient, migrated_db: str
+) -> None:
+    """The other way to ``failed`` (DM-416): velpay's own call of the creation
+    -- no answer of the agent, so not ``declined``, and no key."""
+    script("c1").expect("create_payment", raises=RuntimeError("down"))
+    assert pay(client, token()) == (422, {"code": "agent_unavailable"})
+    told = "SELECT data ->> 'code' FROM facts WHERE kind = 'invoice'"
+    assert query_scalar(migrated_db, told) == "agent_unavailable"
+    assert query_scalar(migrated_db, "SELECT status FROM payments") == "failed"
 
 
 def test_an_invoice_paid_by_another_attempt_shows_no_form(client: TestClient) -> None:

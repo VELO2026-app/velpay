@@ -26,7 +26,9 @@ reads -- one SELECT, nothing written or held, the agent not called:
   9.6). Nor is the connection down or a tariff changed: what is begun ends on
   its own amount (TZ 10.4a, 10.10);
 * 422 -- ``{"code"}``: ``already_paid`` -- the invoice is, by this attempt or
-  another; the code of the payment's unpaid end (``ENDS``);
+  another; the code of the payment's unpaid end, the one its fact has
+  (``CODES`` of ``app.settle``: the person and the product are told one thing,
+  DM-416);
   ``attempt_expired`` past the term; ``bad_signature`` -- a body not of the
   form, a key not velpay's, checked before any connection to the database, or
   a channel not the attempt's.
@@ -46,18 +48,12 @@ from sqlalchemy import text
 
 from app import strict_json
 from app.invoices import signature
+from app.settle import CODES
 from app.state import PageState, refused
 
 router = APIRouter()
 
 LABEL: Final = b"velpay attempt key v1"
-ENDS: Final = {
-    "declined": "declined",
-    "cancelled": "cancelled",
-    "expired": "attempt_expired",
-    "failed": "agent_unavailable",
-}
-"""The code the page shows for a payment at an unpaid end."""
 _KEY: Final = re.compile(r"([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)")
 
 _ATTEMPT = text(
@@ -113,8 +109,8 @@ async def page_attempt(request: Request) -> JSONResponse:
         return refused("bad_signature")
     if row.invoice == "paid":
         return refused("already_paid")
-    if row.status in ENDS:
-        return refused(ENDS[row.status])
+    if row.status in CODES:
+        return refused(CODES[row.status])
     if state.clock() >= row.expires_at:
         return refused("attempt_expired")
     return JSONResponse({"params": row.params})

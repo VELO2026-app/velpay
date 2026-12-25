@@ -12,8 +12,12 @@
 // token never comes here -- not to be taken away, but not given: this
 // document gets no token, stores nothing, and the page takes the token off
 // its own address before it goes here, for a browser tells a document where
-// its window came from. The key gives the script the form it has already,
-// while the attempt lives, and the invoice's key, which proves nothing.
+// its window came from. A second window of payment in the same tab is a
+// neighbour of this origin: its token is kept from here by a header of the
+// page, where the browser knows it, and by contract 3.1, where it does not
+// (ISOLATION in app/page_view.py, the ceiling named there). The key gives the
+// script the form it has already, while the attempt lives, and the invoice's
+// key, which proves nothing.
 //
 // With no form to show there is a text and, in the product's window, a button
 // that signals ``velpay.close`` (contract 3.5) to the product's origin alone:

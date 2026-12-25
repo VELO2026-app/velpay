@@ -15,7 +15,7 @@ as a whole.
   the texts never came or ``page.js`` never ran -- by ``page.css`` after a
   delay, by ``page.js`` at once on a failure; ``page.js`` hides it as it
   starts (DM-277: the page is never blank; DM-281: never a failure on a page
-  that loads slowly);
+  that loads slowly); isolated from its neighbours (``ISOLATION``, DM-417);
 * ``GET /page.css``, ``/logic.js``, ``/page.js``, ``/v1/page/embedded.js`` --
   the files;
 * ``GET /v1/page/embedded/<channel>`` -- ``embedded.html``, the document of
@@ -88,6 +88,34 @@ HEADERS: Final = (
     (b"x-content-type-options", b"nosniff"),
     (b"cache-control", b"no-store"),
 )
+
+ISOLATION: Final = "isolate-and-credentialless"
+"""``Document-Isolation-Policy`` of ``GET /`` alone (DM-417): the document with
+the invoice's token in its address is reached by no document of velpay's
+origin without the header -- by no ``embedded.html``, where the agent's script
+runs. Nothing else of it changes: its origin, its signals, the agent's page in
+its frame.
+
+KNOWN CEILING -- the header is not in every browser.
+1. Mechanics: two windows of payment in one tab of the product are frames of
+   one origin, and where the browser does not know the header -- Safari, on iOS
+   too, Firefox, the WebView of Android -- the agent's script in
+   ``embedded.html`` of one reads the token of the other: its address, the
+   browser's timings and history, a ``fetch`` of its own put in. A token only
+   begins an attempt; it takes no money. With the header too, two
+   ``embedded.html`` see each other: the key of the attempt and the text of the
+   form, never a token (``app.attempt``).
+2. Status: acknowledged by design (owner, 2026-12-25).
+3. Task: none -- contract 3.1 (v0.23) has the product keep at most one window
+   of payment in a tab; a window in another tab is out of the script's reach.
+4. Trigger: a product that has to show two windows of payment in one tab.
+5. Agreed fix: ``embedded.html`` on an origin of its own -- a domain and a
+   route of the machine, contract 1.2 and 1.6.
+6. Rejected: ``sandbox`` with no origin for ``embedded.html`` -- velpay's own
+   script is not loaded there, and the frames of the agent inside lose their
+   origin and storage; the token taken off the address of ``GET /`` -- the
+   timings keep it, and ``fetch`` is still replaced.
+"""
 
 LOGO_POLICY: Final = "default-src 'none'; style-src 'unsafe-inline'"
 
@@ -215,7 +243,10 @@ async def page(request: Request) -> Response:
     return Response(
         body,
         media_type="text/html; charset=utf-8",
-        headers={"Content-Security-Policy": held},
+        headers={
+            "Content-Security-Policy": held,
+            "Document-Isolation-Policy": ISOLATION,
+        },
     )
 
 

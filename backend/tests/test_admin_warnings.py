@@ -29,6 +29,7 @@ from app.admin_warnings import (
     KEYS_UNREADABLE,
     MORE,
     OUTCOME_FORM,
+    READERS_OVER,
     TARIFF_EXTRA,
     TARIFF_MALFORMED,
     TARIFF_MISSING,
@@ -208,6 +209,33 @@ def test_an_agent_s_form_is_after_the_unreadable_and_before_the_rest() -> None:
     ]
 
 
+def test_the_readers_of_the_feed_are_right_before_the_extra() -> None:
+    """DM-415: after all that holds a payment, before what holds nothing."""
+    line = (
+        "More than 8 readers wait for the payment facts at the same time, so they"
+        " push each other out and keep the database busy. Let the product read the"
+        " feed from one place."
+    )
+    found = warnings_of(
+        secrets(malformed={"c3": ["x"]}, extra={"zz"}, unnamed=2),
+        tariffs(malformed={"qr": ["x"]}, extra={"yy"}),
+        outcomes=["c1"],
+        readers_over=True,
+    )
+    assert found == [
+        OUTCOME_FORM.format("c1"),
+        KEY_MALFORMED.format("c3"),
+        TARIFF_MALFORMED.format("qr"),
+        line,
+        KEY_EXTRA.format("zz"),
+        KEYS_UNNAMED.format(2),
+        TARIFF_EXTRA.format("yy"),
+    ]
+    alone = warnings_of(SecretsState(), TariffsState(), readers_over=True)
+    assert alone == [line]
+    assert warnings_of(SecretsState(), TariffsState(), readers_over=False) == []
+
+
 def test_the_agents_share_the_bound_of_ten() -> None:
     """Changed by DM-399: the three kinds of an agent's line share it."""
     names = {f"k{n}" for n in range(9)}
@@ -225,7 +253,8 @@ def test_every_line_fits_with_the_longest_name() -> None:
     """Each kind of each source with a name of 63: within ``WARNING_LONGEST``
     and of the blank's form of a line -- no cutting anywhere. Changed by
     DM-399: three lines of an agent for one. Changed by DM-409: the count of
-    the entries with no name to say, two lines more."""
+    the entries with no name to say, two lines more. Changed by DM-415: the
+    readers of the feed."""
     found = [
         *secrets_warnings(
             secrets(missing={LONGEST}, malformed={LONGEST: ["x"]}, extra={LONGEST})
@@ -241,9 +270,10 @@ def test_every_line_fits_with_the_longest_name() -> None:
         OUTCOME_FORM.format(LONGEST),
         KEY_REFUSED.format(LONGEST),
         CREATION_FORM.format(LONGEST),
+        READERS_OVER,
         MORE.format(9999),
     ]
-    assert len(found) == 15
+    assert len(found) == 16
     assert len(ANCESTORS_MALFORMED) == 183
     assert len(KEY_REFUSED.format(LONGEST)) == 211
     assert max(len(line) for line in found) <= WARNING_LONGEST == 300

@@ -115,7 +115,8 @@ CODES: Final = {
     "expired": "attempt_expired",
     "failed": "declined",
 }
-"""The code of ``invoice.attempt_failed`` for an unpaid end (contract 6): the
+"""The code of an unpaid end, of its fact ``invoice.attempt_failed`` (contract
+6) and of the page of that attempt (``app.attempt``), one table: the
 agent's ``failed`` is its own answer, so ``declined``; ``agent_unavailable``
 is velpay's own call failing."""
 

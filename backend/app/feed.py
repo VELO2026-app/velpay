@@ -11,7 +11,9 @@
   It is among the ``Readers`` before its first read, so a fact committed
   between the two is not missed; while it waits it holds no connection
   (DM-410). At most ``WAITING_MOST`` wait: one more lets go of the one that
-  waited longest, which reads and answers as if its time were out.
+  waited longest, which reads and answers as if its time were out. Readers
+  that are always more push each other out without a pause, each time a
+  transaction: ``Released`` says so in the log and in ``/health`` (DM-415).
 * ``POST /v1/facts/ack`` ``{"up_to": n}`` -- ``n`` above ``issued_up_to`` is
   ``409`` and changes nothing; at or below ``acked_up_to`` changes nothing;
   else ``acked_up_to = n``. ``200 {"acked_up_to": <the bound now>}``. The
@@ -59,6 +61,8 @@ import asyncio
 import hmac
 import logging
 import re
+import time
+from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -87,6 +91,10 @@ WAITING_MOST: Final = 8
 """The readers that wait at once (DM-410). A fact wakes them all, and each
 takes a connection of the pool to read: 8 of its 20 leave 12 to the payments.
 A product has one reader; an update or a restart leaves a few behind."""
+RELEASED_LOG_S: Final = 60.0
+"""The lines of the readers let go: at most one in this long (DM-415)."""
+RELEASED_WARN_S: Final = 3600.0
+"""How long the Panel says that the readers push each other out."""
 LISTENER_RETRY_S: Final = 1.0
 """Between two tries to listen again."""
 LISTENER_CHECK_S: Final = 30.0
@@ -204,6 +212,48 @@ class _Reader:
     let_go: bool = False
 
 
+class Released:
+    """The readers let go for a newer one (DM-415): a count, nothing of them.
+
+    ``feed.readers_over`` -- a warning, at the first at once and then at most
+    once in ``RELEASED_LOG_S``, with the number since the last line. The Panel
+    (``over``) hears of more than ``WAITING_MOST`` let go within
+    ``RELEASED_LOG_S``: a request a product left behind is let go once and never
+    comes back, so a restart alone gives no more -- those that come back do.
+    The memory of the process."""
+
+    def __init__(self) -> None:
+        self._logged: float | None = None
+        self._count = 0
+        self._latest: deque[float] = deque(maxlen=WAITING_MOST + 1)
+        self._over: float | None = None
+
+    def add(self) -> None:
+        now = time.monotonic()
+        self._latest.append(now)
+        if len(self._latest) > WAITING_MOST and now - self._latest[0] < RELEASED_LOG_S:
+            self._over = now
+        self._count += 1
+        if self._logged is not None and now - self._logged < RELEASED_LOG_S:
+            return
+        logger.warning(
+            "more than %d readers wait for facts: %d let go",
+            WAITING_MOST,
+            self._count,
+            extra={
+                "event": "feed.readers_over",
+                "ctx": {"limit": WAITING_MOST, "released": self._count},
+            },
+        )
+        self._logged, self._count = now, 0
+
+    def over(self) -> bool:
+        """Whether they pushed each other out in the last ``RELEASED_WARN_S``."""
+        return (
+            self._over is not None and time.monotonic() - self._over < RELEASED_WARN_S
+        )
+
+
 class Readers:
     """The requests of the feed with ``wait``, and the one connection that
     wakes them (DM-410; the module's docstring)."""
@@ -214,6 +264,7 @@ class Readers:
         self._waiting: dict[_Reader, None] = {}
         """Those that found no fact, the longest waiting first."""
         self._down = False
+        self.released = Released()
 
     def enter(self) -> _Reader:
         reader = _Reader()
@@ -235,6 +286,7 @@ class Readers:
             del self._waiting[oldest]
             oldest.let_go = True
             oldest.woken.set()
+            self.released.add()
         await woken_within(reader.woken, seconds)
 
     def wake(self) -> None:
