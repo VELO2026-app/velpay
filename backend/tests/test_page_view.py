@@ -159,7 +159,7 @@ def test_the_page_has_its_policy_written_out(client: TestClient) -> None:
 
 
 def test_no_host_of_an_agent_frames_nothing() -> None:
-    assert policy("https://instance.test/", set()) == POLICY.replace(
+    assert policy("https://instance.test/", (), set()) == POLICY.replace(
         "frame-src https://pay.fake-agent.example https://qr.fake-agent.example",
         "frame-src 'none'",
     )

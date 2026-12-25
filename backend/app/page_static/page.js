@@ -2,11 +2,13 @@
 // textContent, never HTML; no listener of messages: the page reads nothing
 // a frame or a window sends.
 //
-// In the product's window (its parent is not itself: embedding is allowed
-// only in the product's origin, contract 3.4) the page shows no title of its
-// own, in no state -- the window has the product's. While the agent's page
-// is open in the page's frame, nothing of the page's is shown anywhere: the
-// frame takes the whole window, and the agent's page scrolls in it (DM-333).
+// In the product's window (its parent is not itself: embedding is allowed in
+// the product's origin and in the instance's extra ones the product is framed
+// in, contract 3.4) the page shows no title of its own, in no state -- the
+// window has the product's. A signal goes to the product's origin alone. While
+// the agent's page is open in the page's frame, nothing of the page's is shown
+// anywhere: the frame takes the whole window, and the agent's page scrolls in
+// it (DM-333).
 
 import {
   afterPayment,

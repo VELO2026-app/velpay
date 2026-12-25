@@ -8,7 +8,10 @@ given, it is refused by its form like any other.
 
 Changed by DM-263: ``VELPAY_SERVER_ROLE`` -- ``server.role`` of the passport,
 the role the stand's command runs on -- is one more required variable;
-``VARIABLES``, ``GARBAGE`` and the garbage test name it."""
+``VARIABLES``, ``GARBAGE`` and the garbage test name it.
+
+Changed by DM-404: ``VELPAY_FRAME_ANCESTORS`` -- the extra origins the page may
+be framed in -- is one more variable, no value of which stops the start."""
 
 import pytest
 from pydantic import ValidationError
@@ -28,6 +31,7 @@ VARIABLES = {
     "VELPAY_CONNECTION_SECRETS",
     "VELPAY_PROFILE",
     "VELPAY_CHANNEL_TARIFFS",
+    "VELPAY_FRAME_ANCESTORS",
     "VELPAY_SERVER_ROLE",
     "VELPAY_CONFIG_DIR",
     "VELPAY_PAYMENTS_DIR",
@@ -39,8 +43,13 @@ REQUIRED = VARIABLES - OPTIONAL
 # The variables no value of which stops the start: absent, empty or of a
 # wrong form, the secrets of the connections (DM-327) and the tariffs of the
 # channels (DM-330) are "not readable" -- judged by the start
-# (app.connection_secrets, app.channel_tariffs), never refused here.
-NEVER_REFUSED = {"VELPAY_CONNECTION_SECRETS", "VELPAY_CHANNEL_TARIFFS"}
+# (app.connection_secrets, app.channel_tariffs), never refused here; and the
+# extra origins the page may be framed in (DM-404, app.frame_ancestors).
+NEVER_REFUSED = {
+    "VELPAY_CONNECTION_SECRETS",
+    "VELPAY_CHANNEL_TARIFFS",
+    "VELPAY_FRAME_ANCESTORS",
+}
 
 # Garbage of a wrong form for every variable: read from the environment, each
 # one is refused.
@@ -54,6 +63,7 @@ GARBAGE = {
     "VELPAY_CONNECTION_SECRETS": "[not, json",
     "VELPAY_PROFILE": "GARBAGE!",
     "VELPAY_CHANNEL_TARIFFS": "[not, json",
+    "VELPAY_FRAME_ANCESTORS": "[not, json",
     "VELPAY_SERVER_ROLE": "",
     "VELPAY_CONFIG_DIR": "relative/garbage",
     "VELPAY_PAYMENTS_DIR": "relative/garbage",
@@ -158,6 +168,17 @@ def test_no_tariffs_variable_is_the_empty_text() -> None:
     given = {**TEST_ENV, "VELPAY_CHANNEL_TARIFFS": '{"card": "x"}'}
     assert make_settings(given).channel_tariffs == '{"card": "x"}'
     assert Settings.model_fields["channel_tariffs"].is_required()
+
+
+@pytest.mark.usefixtures("no_env")
+def test_no_frame_ancestors_variable_is_the_empty_text() -> None:
+    """DM-404: none at all is the empty text, "no extra origin"; the pair:
+    given, it is taken as it is, and the field has no default."""
+    values = {k: v for k, v in TEST_ENV.items() if k != "VELPAY_FRAME_ANCESTORS"}
+    assert make_settings(values).frame_ancestors == ""
+    given = {**TEST_ENV, "VELPAY_FRAME_ANCESTORS": '["x"]'}
+    assert make_settings(given).frame_ancestors == '["x"]'
+    assert Settings.model_fields["frame_ancestors"].is_required()
 
 
 @pytest.mark.usefixtures("no_env")

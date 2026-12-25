@@ -23,14 +23,18 @@ wait; on the creation -- they do not open. So is an agent that refuses the key
 of a connection its probe passes with (DM-399, ``Connections.key_refused``):
 the key has not every right. Nothing else in ``/health`` says why.
 
-The order: by kind -- not readable, the agents' form of the outcome and the
-keys refused (somebody's money waits already), the agents' form of the
-creation and missing (no payment without them), of a wrong form, extra; within a
-kind the secrets, then the tariffs; within a source by name. A source not
-readable gives no line ``missing`` of its own: those are its consequence, and
-its line says what to do. At most ``WARNINGS_MOST`` lines: over it, the first
-nine and a tenth that counts the rest. Every line fits ``WARNING_LONGEST`` with
-the longest identifier (63).
+The extra origins the page may be framed in (DM-404, ``app.frame_ancestors``)
+not of their form are one line for the whole parameter: nothing of it is taken,
+and where the product is framed itself nobody pays.
+
+The order: by kind -- not readable, the extra origins of the page, the agents'
+form of the outcome and the keys refused (somebody's money waits already), the
+agents' form of the creation and missing (no payment without them), of a wrong
+form, extra; within a kind the secrets, then the tariffs; within a source by
+name. A source not readable gives no line ``missing`` of its own: those are its
+consequence, and its line says what to do. At most ``WARNINGS_MOST`` lines:
+over it, the first nine and a tenth that counts the rest. Every line fits
+``WARNING_LONGEST`` with the longest identifier (63).
 
 KNOWN CEILING -- a machine older than pridem v0.1.30.
 1. Mechanics: a machine before protocol 1.19 checks ``/health`` field by
@@ -82,6 +86,11 @@ TARIFF_MALFORMED: Final = (
 TARIFF_EXTRA: Final = (
     'Channel tariff "{}" is not of a channel in this instance\'s profile and is'
     " ignored. Remove it from the channel tariffs."
+)
+ANCESTORS_MALFORMED: Final = (
+    "The extra origins the payment page may be framed in are not of their form,"
+    " so the page opens in the product's own frame alone. Fix the value of"
+    " VELPAY_FRAME_ANCESTORS in the passport."
 )
 OUTCOME_FORM: Final = (
     'The agent of connection "{}" answers about payments in a form velpay does'
@@ -158,6 +167,8 @@ def warnings_of(
     outcomes: Sequence[str] = (),
     keys: Sequence[str] = (),
     creations: Sequence[str] = (),
+    *,
+    ancestors_malformed: bool = False,
 ) -> Sequence[str]:
     """``warnings`` of ``/health``: every source, by kind, at most
     ``WARNINGS_MOST`` lines -- over it nine and the count of the rest.
@@ -167,6 +178,7 @@ def warnings_of(
     lines = [line for kind in _KINDS for line in (*of_secrets[kind], *of_tariffs[kind])]
     whole = len(of_secrets["unreadable"]) + len(of_tariffs["unreadable"])
     lines[whole:whole] = [
+        *([ANCESTORS_MALFORMED] if ancestors_malformed else []),
         *(OUTCOME_FORM.format(ident) for ident in outcomes),
         *(KEY_REFUSED.format(ident) for ident in keys),
         *(CREATION_FORM.format(ident) for ident in creations),

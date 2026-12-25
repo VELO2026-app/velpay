@@ -86,6 +86,7 @@ from app.connection_secrets import read as read_secrets
 from app.database import at_head, database_url, make_pool, read_revision, script_head
 from app.feed import FeedState
 from app.feed import install as install_feed
+from app.frame_ancestors import read as read_ancestors
 from app.page import router as page_router
 from app.page_view import PageHeaders, PageView, read_page
 from app.page_view import router as page_view_router
@@ -203,6 +204,8 @@ def create_app(
     os.environ.pop(SECRETS_VARIABLE, None)
     settings = settings.model_copy(update={"connection_secrets": SecretStr("")})
     brand, problems = take_brand(settings)
+    framed = read_ancestors(settings.frame_ancestors)
+    framed.log()
     index, document, files = read_page()
     taken: dict[str, JsonValue] = {
         "skin": brand.skin != NEUTRAL_BRAND.skin,
@@ -284,6 +287,7 @@ def create_app(
     app.state.page_view = PageView(
         brand=brand,
         product_origin=settings.product_origin,
+        extra_ancestors=framed.origins,
         connections=connections,
         index=index,
         files=files,
@@ -296,6 +300,7 @@ def create_app(
             measured,
             client,
             product_origin=settings.product_origin,
+            extra_ancestors=framed.origins,
             public_url=settings.public_url,
         )
         app.include_router(stand_router)  # before the page's: the root is its
@@ -335,6 +340,7 @@ def create_app(
             "connections": connections.details(),
             "secrets": active.secrets.details(),
             "tariffs": active.tariffs.details(),
+            "ancestors": framed.details(),
             "max_body_bytes": MAX_BODY_BYTES,
         },
         warnings=lambda: warnings_of(
@@ -343,6 +349,7 @@ def create_app(
             outcomes=connections.out_of_form("status"),
             keys=connections.key_refused(),
             creations=connections.out_of_form("create_payment"),
+            ancestors_malformed=framed.malformed,
         ),
     )
     return report.install(app)

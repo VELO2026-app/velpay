@@ -45,9 +45,11 @@ no-store`` (``PageHeaders``).
 
 The policy of the page: nothing but its own code, styles, images and calls
 (``'self'``); frames only of the hosts of the agents (``frame-src``; none --
-``'none'``); framed only by the product's origin (``frame-ancestors``,
-contract 3.4: framing elsewhere is the browser's refusal); no form, no
-``<base>``, Trusted Types required -- the page writes no HTML, only text.
+``'none'``); framed by the product's origin and the instance's extra ones
+(``frame-ancestors``, ``ancestors``, ``app.frame_ancestors``; contract 3.4:
+framing elsewhere is the browser's refusal) -- the extra ones are in no
+``meta``, for no signal goes to them; no form, no ``<base>``, Trusted
+Types required -- the page writes no HTML, only text.
 """
 
 import html
@@ -107,6 +109,9 @@ class PageView:
 
     brand: Brand
     product_origin: str
+    extra_ancestors: tuple[str, ...]
+    """The origins the page may be framed in beside the product's
+    (``app.frame_ancestors``): of the policies alone."""
     connections: Connections
     index: str
     files: Mapping[str, bytes]
@@ -140,7 +145,18 @@ def origin(product_origin: str) -> str:
     return product_origin.removesuffix("/")
 
 
-def _policy(product_origin: str, sources: Mapping[str, Collection[str]]) -> str:
+def ancestors(product_origin: str, extra: Collection[str]) -> str:
+    """``frame-ancestors`` of every document the product frames: its origin and
+    the ``extra`` ones, each once (DM-404)."""
+    allowed = dict.fromkeys((origin(product_origin), *extra))
+    return " ".join(("frame-ancestors", *allowed))
+
+
+def _policy(
+    product_origin: str,
+    extra: Collection[str],
+    sources: Mapping[str, Collection[str]],
+) -> str:
     """The policy of a document of the page: velpay's own and ``sources``."""
 
     def of(directive: str, *own: str) -> str:
@@ -154,7 +170,7 @@ def _policy(product_origin: str, sources: Mapping[str, Collection[str]]) -> str:
             of("img-src", "'self'"),
             of("connect-src", "'self'"),
             of("frame-src") if sources.get("frame-src") else "frame-src 'none'",
-            f"frame-ancestors {origin(product_origin)}",
+            ancestors(product_origin, extra),
             "form-action 'none'",
             "base-uri 'none'",
             "require-trusted-types-for 'script'",
@@ -162,17 +178,18 @@ def _policy(product_origin: str, sources: Mapping[str, Collection[str]]) -> str:
     )
 
 
-def policy(product_origin: str, hosts: Collection[str]) -> str:
+def policy(product_origin: str, extra: Collection[str], hosts: Collection[str]) -> str:
     """The policy of the page's content (``Content-Security-Policy``)."""
-    return _policy(
-        product_origin, {"frame-src": [f"https://{host}" for host in sorted(hosts)]}
-    )
+    frames = [f"https://{host}" for host in sorted(hosts)]
+    return _policy(product_origin, extra, {"frame-src": frames})
 
 
-def embedded_policy(product_origin: str, form: EmbeddedForm | None) -> str:
+def embedded_policy(
+    product_origin: str, extra: Collection[str], form: EmbeddedForm | None
+) -> str:
     """The policy of the document of an embedded form: the agent's sources in
     it, of this document alone."""
-    return _policy(product_origin, {} if form is None else form.sources)
+    return _policy(product_origin, extra, {} if form is None else form.sources)
 
 
 @router.get("/")
@@ -182,10 +199,11 @@ async def page(request: Request) -> Response:
     body = view.index.replace(
         ORIGIN_MARK, html.escape(origin(view.product_origin), quote=True)
     ).replace(HOSTS_MARK, html.escape(" ".join(sorted(hosts)), quote=True))
+    held = policy(view.product_origin, view.extra_ancestors, hosts)
     return Response(
         body,
         media_type="text/html; charset=utf-8",
-        headers={"Content-Security-Policy": policy(view.product_origin, hosts)},
+        headers={"Content-Security-Policy": held},
     )
 
 
@@ -206,10 +224,11 @@ async def embedded(request: Request, channel: str) -> Response:
     body = view.document
     for mark, value in given.items():
         body = body.replace(mark, html.escape(value, quote=True))
+    held = embedded_policy(view.product_origin, view.extra_ancestors, form)
     return Response(
         body,
         media_type="text/html; charset=utf-8",
-        headers={"Content-Security-Policy": embedded_policy(view.product_origin, form)},
+        headers={"Content-Security-Policy": held},
     )
 
 

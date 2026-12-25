@@ -20,6 +20,7 @@ env:                                  # where each variable comes from; no value
   VELPAY_CONNECTION_SECRETS: { source: asked }                # JSON by connection identifier (TZ 10.4)
   VELPAY_PROFILE:            { source: param }                # the label of the instance's profile (TZ 7.1)
   VELPAY_CHANNEL_TARIFFS:    { source: param }                # JSON: fee and limits by channel id (DM-330)
+  VELPAY_FRAME_ANCESTORS:    { source: param }                # JSON: extra origins the page may be framed in, [] for none (DM-404)
   VELPAY_SERVER_ROLE:        { source: passport, key: server.role }  # test, prod, preview: the stand's command runs on test alone (DM-263)
 
 # The product's data velpay takes (protocol 4.5, contract for products 1.3):

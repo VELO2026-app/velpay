@@ -15,6 +15,7 @@ STACK_ENV = {
     "VELPAY_CONNECTION_SECRETS": "{}",
     "VELPAY_PROFILE": "probe",
     "VELPAY_CHANNEL_TARIFFS": "{}",
+    "VELPAY_FRAME_ANCESTORS": "[]",
     "VELPAY_SERVER_ROLE": "test",
 }
 

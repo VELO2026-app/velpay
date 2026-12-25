@@ -121,6 +121,7 @@ def test_health_has_the_eleven_fields_of_protocol_9_1(
             "missing": [],
             "malformed": [],
         },
+        "ancestors": {"malformed": False, "origins": []},  # DM-404
         "max_body_bytes": 65536,  # DM-316: the bound velpay holds
     }
     Health.model_validate(body)

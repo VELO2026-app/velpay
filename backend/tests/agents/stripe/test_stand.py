@@ -179,7 +179,7 @@ def test_the_keys_are_taken_and_not_shown() -> None:
 def test_the_policy_in_force_is_the_documented_list_and_no_more() -> None:
     """docs.stripe.com/security/guide: Checkout, Stripe.js, Link; the hosts of
     the maps are of the Address Element and stay out."""
-    enforced, _ = policies(STAND, "https://instance.test/", "ABCDE")
+    enforced, _ = policies(STAND, "https://instance.test/", (), "ABCDE")
     assert enforced == (
         "default-src 'none';"
         " script-src 'self' https://checkout.stripe.com https://js.stripe.com"

@@ -67,7 +67,7 @@ from app import strict_json
 from app.agents.interface import HttpClient, Stand, StandFailedError, StandRequest
 from app.configuration.loader import of_form
 from app.invoices import RefusalError, check
-from app.page_view import origin
+from app.page_view import ancestors
 from app.page_view import page as payment_page
 from app.stand_invoice import TEST_ROLE
 from app.state import PageState, refused
@@ -157,6 +157,7 @@ class StandState:
     secrets: BaseModel
     client: HttpClient
     product_origin: str
+    extra_ancestors: tuple[str, ...]
     public_url: str
     index: str
     files: Mapping[str, tuple[bytes, str]]
@@ -207,6 +208,7 @@ def make(
     client: HttpClient,
     *,
     product_origin: str,
+    extra_ancestors: tuple[str, ...],
     public_url: str,
 ) -> StandState:
     """The state of the measurement; a file missing or a mark of the page out
@@ -227,6 +229,7 @@ def make(
         secrets=given,
         client=client,
         product_origin=product_origin,
+        extra_ancestors=extra_ancestors,
         public_url=public_url,
         index=index,
         files={
@@ -256,13 +259,15 @@ def _policy(sources: Mapping[str, Collection[str]], report: str) -> list[str]:
     ]
 
 
-def policies(stand: Stand, product_origin: str, run: str) -> tuple[str, str]:
+def policies(
+    stand: Stand, product_origin: str, extra: Collection[str], run: str
+) -> tuple[str, str]:
     """The policy in force -- the agent's sources, the rest as the payment
     page's -- and the one that only reports, of the page's own alone."""
     at = f"/v1/page/stand/report?run={run}&policy="
     enforced = [
         *_policy(stand.sources, f"{at}enforced"),
-        f"frame-ancestors {origin(product_origin)}",
+        ancestors(product_origin, extra),
         "form-action 'none'",
         "base-uri 'none'",
         "require-trusted-types-for 'script'",
@@ -276,7 +281,9 @@ async def root(request: Request) -> Response:
         return await payment_page(request)
     state: StandState = request.app.state.stand
     run = state.new_run()
-    enforced, own = policies(state.stand, state.product_origin, run)
+    enforced, own = policies(
+        state.stand, state.product_origin, state.extra_ancestors, run
+    )
     return Response(
         state.index.replace(RUN_MARK, run),
         media_type="text/html; charset=utf-8",

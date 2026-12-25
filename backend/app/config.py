@@ -1,6 +1,6 @@
 """Settings of the running backend, read from the environment at start.
 
-Every variable is required but three; a missing, empty or malformed one
+Every variable is required but four; a missing, empty or malformed one
 stops the start with its name (refusal by default, par0 3). The first is
 ``VELPAY_PAYMENTS_DIR``: the product connects its Brand to the page or does
 not (contract for products 1.5), and with no Brand the page shows its neutral
@@ -15,7 +15,10 @@ field stays declared, with no default, where ``ci/check_config.py`` checks
 that every place names the variable: that is its form, not its value on a
 server. The third is ``VELPAY_CHANNEL_TARIFFS`` (DM-330), the same way: a
 fault of one channel's tariff, or of the whole parameter, never stops the
-start (``app.channel_tariffs``). Through compose (``${VAR:?}``) neither a
+start (``app.channel_tariffs``). The fourth is ``VELPAY_FRAME_ANCESTORS``
+(DM-404): with none, or an empty one, the page is framed by the product's
+frontend alone, no alarm; of a wrong form -- the same, with one
+(``app.frame_ancestors``). Through compose (``${VAR:?}``) neither a
 variable absent nor an empty one reaches the app -- the machine's plan is
 refused first; the app's own reading of them is for a direct run. The text
 of the refusal never carries the value given (``hide_input_in_errors``,
@@ -29,7 +32,7 @@ Where each variable comes from is ``env`` of ``primer.yaml``:
 * ``VELPAY_PUBLIC_URL`` -- the seam from the product: the address of the
   payment page, the root of its own domain;
 * ``VELPAY_PRODUCT_ORIGIN`` -- the seam from the product: the origin of its
-  frontend, the only one the page may be framed in and signal to;
+  frontend: the page may be framed in it and signals to it alone;
 * ``VELPAY_CONNECTION_SECRETS`` -- asked in the instance's passport: a JSON
   object by connection identifier (TZ 10.4); read and judged at the start by
   ``app.connection_secrets`` and the loader, never here (DM-327);
@@ -40,6 +43,11 @@ Where each variable comes from is ``env`` of ``primer.yaml``:
   channel of the profile by its ``id``, a JSON object (DM-330); not a
   secret; read and judged at the start by ``app.channel_tariffs`` and the
   loader, never here;
+* ``VELPAY_FRAME_ANCESTORS`` -- a parameter of the passport
+  (``params.velpay.VELPAY_FRAME_ANCESTORS``): the origins the page may be
+  framed in beside the frontend's, a JSON list, ``[]`` for none (DM-404); not
+  a secret; read and judged at the start by ``app.frame_ancestors``, never
+  here;
 * ``VELPAY_SERVER_ROLE`` -- the role of the server in the instance's passport
   (``server.role``: ``test``, ``prod`` or ``preview`` at the machine v0.1.21);
   taken as any non-empty word, never narrowed here: a new role of the machine
@@ -122,6 +130,7 @@ class Settings(BaseSettings):
     connection_secrets: SecretStr = Field(validation_alias="VELPAY_CONNECTION_SECRETS")
     profile: str = Field(validation_alias="VELPAY_PROFILE")
     channel_tariffs: str = Field(validation_alias="VELPAY_CHANNEL_TARIFFS")
+    frame_ancestors: str = Field(validation_alias="VELPAY_FRAME_ANCESTORS")
     server_role: str = Field(validation_alias="VELPAY_SERVER_ROLE", min_length=1)
     config_dir: str = Field(validation_alias="VELPAY_CONFIG_DIR")
     payments_dir: str | None = Field(
@@ -146,7 +155,8 @@ class Settings(BaseSettings):
     def _given_or_empty(cls, values: object) -> object:
         """No ``VELPAY_CONNECTION_SECRETS`` (DM-327) or no
         ``VELPAY_CHANNEL_TARIFFS`` (DM-330) at all is read as the empty
-        text: "not readable", the start goes on (the module's docstring)."""
+        text: "not readable", the start goes on (the module's docstring); no
+        ``VELPAY_FRAME_ANCESTORS`` (DM-404) as the empty text too: none."""
         if not isinstance(values, dict):
             return values
         given = {str(name).lower() for name in values}
@@ -154,6 +164,7 @@ class Settings(BaseSettings):
         for variable, name in (
             ("VELPAY_CONNECTION_SECRETS", "connection_secrets"),
             ("VELPAY_CHANNEL_TARIFFS", "channel_tariffs"),
+            ("VELPAY_FRAME_ANCESTORS", "frame_ancestors"),
         ):
             if variable.lower() not in given and name not in given:
                 found[variable] = ""

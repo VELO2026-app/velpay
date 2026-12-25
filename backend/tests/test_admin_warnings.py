@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 from pydantic import TypeAdapter
 
 from app.admin_warnings import (
+    ANCESTORS_MALFORMED,
     CREATION_FORM,
     KEY_EXTRA,
     KEY_MALFORMED,
@@ -173,17 +174,23 @@ def test_an_agent_s_form_is_after_the_unreadable_and_before_the_rest() -> None:
     """DM-384: somebody's money waits already -- before a key missing.
 
     Changed by DM-399: a text for each window, the keys refused between them
-    -- what holds money before what opens no payment."""
+    -- what holds money before what opens no payment. Changed by DM-404: the
+    extra origins of the page, not taken as a whole, after the unreadable;
+    one creation less, for the bound of ten."""
     found = warnings_of(
         secrets(unreadable=True, malformed={"c3": ["x"]}),
         tariffs(unreadable=True, missing={"qr"}, extra={"yy"}),
         outcomes=["c1", "c2"],
         keys=["c1", "c4"],
-        creations=["c1", "c5"],
+        creations=["c1"],
+        ancestors_malformed=True,
     )
     assert found == [
         KEYS_UNREADABLE,
         TARIFFS_UNREADABLE,
+        "The extra origins the payment page may be framed in are not of their"
+        " form, so the page opens in the product's own frame alone. Fix the value"
+        " of VELPAY_FRAME_ANCESTORS in the passport.",
         'The agent of connection "c1" answers about payments in a form velpay does'
         " not know, so payments on it may wait without a result. Report it to the"
         " velpay team.",
@@ -194,7 +201,6 @@ def test_an_agent_s_form_is_after_the_unreadable_and_before_the_rest() -> None:
         KEY_REFUSED.format("c4"),
         'The agent of connection "c1" answers new payments in a form velpay does'
         " not know, so payments on it may not open. Report it to the velpay team.",
-        CREATION_FORM.format("c5"),
         KEY_MALFORMED.format("c3"),
         TARIFF_EXTRA.format("yy"),
     ]
@@ -226,12 +232,14 @@ def test_every_line_fits_with_the_longest_name() -> None:
         ),
         KEYS_UNREADABLE,
         TARIFFS_UNREADABLE,
+        ANCESTORS_MALFORMED,
         OUTCOME_FORM.format(LONGEST),
         KEY_REFUSED.format(LONGEST),
         CREATION_FORM.format(LONGEST),
         MORE.format(9999),
     ]
-    assert len(found) == 12
+    assert len(found) == 13
+    assert len(ANCESTORS_MALFORMED) == 183
     assert len(KEY_REFUSED.format(LONGEST)) == 211
     assert max(len(line) for line in found) <= WARNING_LONGEST == 300
     assert max(len(line) for line in found) == 219
