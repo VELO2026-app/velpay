@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from app.agents.boundary import Connections
 from app.brand import Brand
 from app.configuration.loader import ActiveProfile
+from app.page_limit import PageLimits
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +89,7 @@ class PageState:
     clock: Callable[[], datetime]
     brand: Brand
     throttle: ThrottleLog = field(default_factory=ThrottleLog)
+    limits: PageLimits = field(default_factory=PageLimits)
 
     def lifetime_s(self, connection: str) -> int:
         """The lifetime of an attempt of a connection of the profile or a

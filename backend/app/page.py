@@ -12,7 +12,9 @@ not the contract's for products (the answer to the gate of DM-257).
   (``app.iso4217``), so the page shows an amount exactly, never by the
   browser's own table (DM-261);
 * 422 -- ``{"code": "<code>"}`` for any refusal (contract 6): the page shows
-  the text of the instance's Brand for it.
+  the text of the instance's Brand for it;
+* 429 -- over the bound of the invoice's requests (``app.page_limit``,
+  DM-419).
 
 A body that is not ``{"token": <string>}`` is ``bad_signature``: nothing
 signed came. The body is read strictly (``app.strict_json``): a key twice or
@@ -75,6 +77,9 @@ async def page_invoice(request: Request) -> JSONResponse:
         invoice = check(body["token"], state.secret, at)
     except RefusalError as refusal:
         return refused(refusal.code)  # before any connection (DM-278)
+    over = state.limits.invoice(request, invoice.key)
+    if over is not None:
+        return over
     connections = state.connections.available()
     try:
         async with state.engine.begin() as conn:

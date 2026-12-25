@@ -138,7 +138,7 @@ def everything(url: str) -> list[object]:
 
 def test_the_key_of_an_attempt_is_written_out() -> None:
     assert attempt_key(ONE, "uk", "topup-1", SECRET) == KEY
-    assert payment_of(KEY, SECRET) == uuid.UUID(ONE)
+    assert payment_of(KEY, SECRET) == (uuid.UUID(ONE), "topup-1")
 
 
 def test_only_a_key_velpay_signed_names_a_payment() -> None:

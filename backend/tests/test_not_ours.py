@@ -41,7 +41,8 @@ def test_an_event_of_no_payment_is_taken_and_writes_nothing(
     client: TestClient, migrated_db: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Twice (twin REPEAT): the adapter's own reply each time, a line of the
-    record, not an alarm, and not a row more than the payment's own."""
+    record, not an alarm, and not a row more than the payment's own. Changed
+    by DM-419: the second within a minute is counted, not written."""
     attempt(client)
     before = query_scalar(migrated_db, ROWS)
     caplog.set_level(logging.INFO)
@@ -54,7 +55,6 @@ def test_an_event_of_no_payment_is_taken_and_writes_nothing(
     assert query_scalar(migrated_db, ROWS) == before == "1,1,3,1,0"
     found = lines(caplog, "callback.received")
     assert [(x["verdict"], x["outcome"]) for x in found] == [
-        ("not_ours", "ignored"),
         ("not_ours", "ignored"),
     ]
     assert [r for r in caplog.records if r.levelno > logging.INFO] == []

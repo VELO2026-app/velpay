@@ -15,7 +15,10 @@ as a whole.
   the texts never came or ``page.js`` never ran -- by ``page.css`` after a
   delay, by ``page.js`` at once on a failure; ``page.js`` hides it as it
   starts (DM-277: the page is never blank; DM-281: never a failure on a page
-  that loads slowly); isolated from its neighbours (``ISOLATION``, DM-417);
+  that loads slowly); a neutral name of its button, the way out of a failure
+  and of a refusal (DM-419); isolated from its neighbours (``ISOLATION``,
+  DM-417); over the bound of the address's requests -- ``refused.html``, as
+  for the document below (``read_refused``, ``app.page_limit``);
 * ``GET /page.css``, ``/logic.js``, ``/page.js``, ``/v1/page/embedded.js`` --
   the files;
 * ``GET /v1/page/embedded/<channel>`` -- ``embedded.html``, the document of
@@ -56,7 +59,10 @@ framing elsewhere is the browser's refusal) -- the extra ones are in no
 Types required -- the page writes no HTML, only text.
 """
 
+import base64
+import hashlib
 import html
+import json
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -70,6 +76,7 @@ from app.agents.boundary import Connections
 from app.agents.interface import EmbeddedForm
 from app.brand import NEUTRAL, Brand
 from app.invoices import LANG, LANG_MAX
+from app.page_limit import Refused
 
 STATIC: Final = Path(__file__).parent / "page_static"
 
@@ -132,6 +139,9 @@ FORM_MARKS: Final = {
 }
 """The marks of ``embedded.html`` and the names of ``EmbeddedForm``."""
 SCRIPTS_MARK: Final = "__VELPAY_SCRIPTS__"
+STYLE_MARK: Final = "__VELPAY_STYLE__"
+TEXTS_MARK: Final = "__VELPAY_TEXTS__"
+REFUSED_MARK: Final = "__VELPAY_REFUSED__"
 
 router = APIRouter()
 
@@ -169,15 +179,66 @@ def _document(name: str, marks: Collection[str], own: Mapping[str, str]) -> str:
 def read_page() -> tuple[str, str, dict[str, bytes]]:
     """``index.html``, ``embedded.html`` and the page's files, read once at
     the start: a file missing stops the start, not a request."""
-    failure = {FAILURE_MARK: NEUTRAL["failure"]}
-    index = _document("index.html", (ORIGIN_MARK, HOSTS_MARK), failure)
+    neutral = {FAILURE_MARK: NEUTRAL["failure"], CLOSE_MARK: NEUTRAL["close"]}
+    index = _document("index.html", (ORIGIN_MARK, HOSTS_MARK), neutral)
     document = _document(
         "embedded.html",
         (ORIGIN_MARK, CHANNEL_MARK, SCRIPTS_MARK, *FORM_MARKS),
-        {**failure, CLOSE_MARK: NEUTRAL["close"]},
+        neutral,
     )
     files = {path: (STATIC / name).read_bytes() for path, (name, _) in FILES.items()}
     return index, document, files
+
+
+def _hash(text: str) -> str:
+    """The source of a policy that lets in ``text``, inline, and no other."""
+    digest = hashlib.sha256(text.encode("utf-8")).digest()
+    return f"'sha256-{base64.b64encode(digest).decode('ascii')}'"
+
+
+def read_refused(brand: Brand, product_origin: str, extra: Collection[str]) -> Refused:
+    """The document of a refusal over the bound of an address (DM-419,
+    ``app.page_limit``), made once at the start: one answer with all it needs,
+    for any file it asked for would be refused too. Its script and its style
+    are let in by their hashes, and nothing else is. It holds the Brand's texts
+    of every language: the language is in the token, which the server never
+    sees. The address of ``GET /`` holds the token here too, so ``ISOLATION``
+    goes with it there."""
+    style = brand.skin.css() + (STATIC / "refused.css").read_text(encoding="utf-8")
+    script = (STATIC / "refused.js").read_text(encoding="utf-8")
+    texts = {
+        lang: {"failure": of["failure"], "close": of["close"]}
+        for lang, of in sorted(brand.texts.items())
+    }
+    body = _document(
+        "refused.html",
+        (STYLE_MARK, REFUSED_MARK),
+        {
+            ORIGIN_MARK: origin(product_origin),
+            TEXTS_MARK: json.dumps(texts),
+            FAILURE_MARK: NEUTRAL["failure"],
+            CLOSE_MARK: NEUTRAL["close"],
+        },
+    )
+    # after the marks escaped: neither is HTML, and neither is the Brand's text
+    body = body.replace(STYLE_MARK, style).replace(REFUSED_MARK, script)
+    held = "; ".join(
+        (
+            "default-src 'none'",
+            f"script-src {_hash(script)}",
+            f"style-src {_hash(style)}",
+            ancestors(product_origin, extra),
+            "form-action 'none'",
+            "base-uri 'none'",
+            "require-trusted-types-for 'script'",
+        )
+    )
+    policy = {"Content-Security-Policy": held}
+    return Refused(
+        body.encode("utf-8"),
+        root={**policy, "Document-Isolation-Policy": ISOLATION},
+        embedded=policy,
+    )
 
 
 def origin(product_origin: str) -> str:

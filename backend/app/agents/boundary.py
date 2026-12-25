@@ -164,7 +164,10 @@ orders and fills them again.
 
 The log sees each call and the counter (TZ 10.13, DM-313):
 
-* ``agent.call`` -- one line per call of an adapter, whatever came of it:
+* ``agent.call`` -- one line per call of an adapter, whatever came of it, but
+  for the refusals of callbacks anybody makes without a pause: one a minute
+  of a kind, with their number, as their ``connection.health``
+  (``app.callback_refusals``, DM-419):
   the connection, the call, the order (velpay's payment; ``null`` for a
   probe, whose order is the adapter's; for a callback, the payment of a
   ``Verified`` alone -- known once its signature holds -- and ``null`` for
@@ -290,6 +293,7 @@ from app.agents.interface import (
 )
 from app.agents.interface import Connection as AdapterConnection
 from app.agents.registry import Known
+from app.callback_refusals import Refusal, Refusals
 from app.configuration.models import Connection
 from app.iso4217 import is_money
 from app.strict_json import Number
@@ -698,6 +702,7 @@ class Connections:
         self._package = frozenset(
             package if package is not None else [*connections, *elsewhere]
         )
+        self._refusals = Refusals({*self._package, *connections, *elsewhere})
         self._health: dict[str, _Health] = {}
         self._finishing: dict[str, _Health] = {}
         self._stranded: dict[str, Stranded] = {}
@@ -877,6 +882,21 @@ class Connections:
         health = self._adapter(ident)
         return health is not None and health.repeats
 
+    def refusal(self, ident: str, verdict: object) -> Refusal | None:
+        """The kind of the refusal of a callback of ``ident``, whose lines are
+        written once in a while (DM-419); ``None`` -- each has its own.
+        ``verdict`` -- what ``parse_callback`` gave, ``None`` when it failed."""
+        if verdict is None and self._adapter(ident) is None:
+            return "unknown_connection"
+        if _unconfirmed(verdict):
+            return "unconfirmed"
+        return "not_ours" if isinstance(verdict, NotOurs) else None
+
+    def refused(self, line: str, ident: str, kind: Refusal) -> int | None:
+        """The number of the refusals of ``kind`` since the last ``line`` of
+        them, when it is due now (``app.callback_refusals``)."""
+        return self._refusals.due(line, ident, kind, self._clock())
+
     def _adapter(self, ident: str) -> _Health | None:
         """The entry of a connection with an adapter, offered or finishing."""
         health = self._health.get(ident)
@@ -936,20 +956,32 @@ class Connections:
             self._state(ident, "unhealthy", health.failures)
             self._on_change()
 
-    def _not_counted(self, ident: str, call: Call, verdict: str, reason: str) -> None:
+    def _not_counted(
+        self,
+        ident: str,
+        call: Call,
+        verdict: str,
+        reason: str,
+        refusal: Refusal | None = None,
+    ) -> None:
         """An answer that might look like an error and is not counted on
         purpose, and why (TZ 10.8, 10.13); one of ``LOUD`` is an error of
-        the log all the same."""
+        the log all the same. ``refusal`` -- of a callback, once in a while
+        (DM-419)."""
+        ctx: dict[str, JsonValue] = {
+            "connection": ident,
+            "call": call,
+            "verdict": verdict,
+            "counted": False,
+            "reason": reason,
+        }
+        if refusal is not None:
+            count = self.refused("connection.health", ident, refusal)
+            if count is None:
+                return
+            ctx["refused"] = count
         self._line(
-            logging.ERROR if reason in LOUD else logging.INFO,
-            "connection.health",
-            {
-                "connection": ident,
-                "call": call,
-                "verdict": verdict,
-                "counted": False,
-                "reason": reason,
-            },
+            logging.ERROR if reason in LOUD else logging.INFO, "connection.health", ctx
         )
 
     def _succeeded(self, ident: str, call: Call) -> None:
@@ -1104,13 +1136,20 @@ class Connections:
         verdict: str,
         error: str | None = None,
         result: object = None,
+        refusal: Refusal | None = None,
     ) -> None:
         """The line of one call: ``agent.call`` (DM-313); a callback's order
         is the payment of its ``Verified`` (DM-321); the agent's id of the
         order -- the one given to the call, or that of its result -- only
         where there is one (DM-369); the raw body on the test server by
         ``_written``, with nothing of ``result`` that opens the agent's form
-        (DM-373)."""
+        (DM-373); of the ``refusal`` of a callback -- once in a while
+        (DM-419)."""
+        count = None
+        if refusal is not None:
+            count = self.refused(f"agent.call {call}", ident, refusal)
+            if count is None:
+                return
         if order is None and isinstance(result, Verified):
             order = result.payment_id
         if agent_order is None and isinstance(result, (PageAction, Verified)):
@@ -1133,6 +1172,8 @@ class Connections:
             "verdict": verdict,
             "error_class": error,
         }
+        if count is not None:
+            ctx["refused"] = count
         if isinstance(result, Verified):
             ctx["amount"] = result.amount
             ctx["currency"] = result.currency
@@ -1161,11 +1202,13 @@ class Connections:
         order: uuid.UUID | None = None,
         agent_order: str | None = None,
         body: bytes | None = None,
+        refusal: Callable[[object], Refusal | None] = lambda _: None,
     ) -> T:
         """One call of an adapter behind the trap, and its line: a ``Trace``
         set for this call alone and reset after it, never inherited by the
         next one (DM-313); ``body`` -- what came to a callback, kept as raw
-        on the test server."""
+        on the test server; ``refusal`` -- whether its result, ``None`` of a
+        failure, is a refused callback (DM-419)."""
         trace = Trace(keep_raw=self._raw)
         if self._raw and body is not None:
             trace.raw = body
@@ -1184,13 +1227,22 @@ class Connections:
                     "error",
                     failed.kind,
                     failed.action,
+                    refusal(None),
                 )
                 if call in BY_KEY and order is not None:
                     self._key_answered(ident, call, order, trace, True)
                 raise
             kind = "blocked" if blocked else None
             self._outcome(
-                ident, call, order, agent_order, trace, _verdict(result), kind, result
+                ident,
+                call,
+                order,
+                agent_order,
+                trace,
+                _verdict(result),
+                kind,
+                result,
+                refusal(result),
             )
             if call in BY_KEY and order is not None:
                 self._key_answered(ident, call, order, trace, False)
@@ -1389,14 +1441,18 @@ class Connections:
             lambda a: a.parse_callback(request),
             _parsed,
             body=request.body,
+            refusal=lambda found: self.refusal(ident, found),
         )
+        refusal = self.refusal(ident, verdict)
         if isinstance(verdict, CallbackRefused):
             reason = "form" if verdict.reason == "form" else "unconfirmed"
-            self._not_counted(ident, "parse_callback", f"refused:{reason}", reason)
+            self._not_counted(
+                ident, "parse_callback", f"refused:{reason}", reason, refusal
+            )
             if verdict.payment_id is not None:
                 self._ended(ident, verdict.payment_id, verdict)
         elif isinstance(verdict, NotOurs):
-            self._not_counted(ident, "parse_callback", "not_ours", "not_ours")
+            self._not_counted(ident, "parse_callback", "not_ours", "not_ours", refusal)
         else:
             self._ended(ident, verdict.payment_id, verdict)
         return verdict
@@ -1412,6 +1468,7 @@ class Connections:
                 _reply,
                 order=None if ours is None else ours.payment_id,
                 agent_order=None if ours is None else ours.agent_order,
+                refusal=lambda _: self.refusal(ident, verdict),
             )
         except ConnectionFailedError:
             return NOT_TAKEN

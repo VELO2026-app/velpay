@@ -24,7 +24,7 @@ export const IDS = [
   "head", "logo", "title", "notice", "fallback", "choose", "choose-title",
   "channels", "wait", "wait-text", "frame", "close",
 ];
-export const HIDDEN = new Set(["logo", "choose", "wait", "frame"]);
+export const HIDDEN = new Set(["logo", "choose", "wait", "frame", "close"]);
 
 export const PRODUCT_ORIGIN = "https://app.instance.test";
 export const AGENT_HOSTS = "pay.fake-agent.example";
@@ -58,9 +58,10 @@ function node(id) {
 // The document, the window and their nodes by id. ``missing`` -- ids the
 // document does not hold (a step of the page then throws); ``parent`` -- the
 // window of the product the page is framed in (none: the page is a page of
-// its own, its parent itself). The root keeps its classes: page.js marks
-// the screen on it.
-export function stand({ missing = [], parent = null } = {}) {
+// its own, its parent itself); ``hash`` -- the fragment of its address, by
+// default a token of no invoice's key. The root keeps its classes: page.js
+// marks the screen on it.
+export function stand({ missing = [], parent = null, hash = "#e30.c2ln" } = {}) {
   const nodes = new Map();
   for (const id of IDS) {
     if (!missing.includes(id)) {
@@ -80,7 +81,7 @@ export function stand({ missing = [], parent = null } = {}) {
     querySelector: (selector) => ({ content: metas[/name="([^"]+)"/.exec(selector)[1]] }),
     createElement: () => node(""),
   };
-  const window = { location: { hash: "#e30.c2ln", assign() {} }, postMessage() {} };
+  const window = { location: { hash, assign() {} }, postMessage() {} };
   window.parent = parent ?? window;
   globalThis.window = window;
   return nodes;

@@ -31,15 +31,18 @@ More readers of the feed than it lets wait (DM-415, ``app.feed.Released``) are
 one line: they push each other out, each time a transaction, and nothing else
 in ``/health`` says why the database is busy.
 
+Many requests to the page refused over its bound (DM-419, ``app.page_limit``)
+are one line: a flood, or a crowd behind one address that cannot pay.
+
 The order: by kind -- not readable, the extra origins of the page, the agents'
 form of the outcome and the keys refused (somebody's money waits already), the
 agents' form of the creation and missing (no payment without them), of a wrong
-form, the readers of the feed, extra; within a kind the secrets, then the
-tariffs; within a source by name. A source not readable gives no line
-``missing`` of its own: those are its consequence, and its line says what to
-do. At most ``WARNINGS_MOST`` lines: over it, the first nine and a tenth that
-counts the rest. Every line fits ``WARNING_LONGEST`` with the longest
-identifier (63).
+form, the requests refused, the readers of the feed, extra; within a kind the
+secrets, then the tariffs; within a source by name. A source not readable gives
+no line ``missing`` of its own: those are its consequence, and its line says
+what to do. At most ``WARNINGS_MOST`` lines: over it, the first nine and a
+tenth that counts the rest. Every line fits ``WARNING_LONGEST`` with the
+longest identifier (63).
 
 KNOWN CEILING -- a machine older than pridem v0.1.30.
 1. Mechanics: a machine before protocol 1.19 checks ``/health`` field by
@@ -125,6 +128,11 @@ READERS_OVER: Final = (
     " each other out and keep the database busy. Let the product read the feed from"
     " one place."
 )
+THROTTLED: Final = (
+    "velpay refused more than 100 requests to the payment page within a minute:"
+    " one address or one payment sends too many. If people say that the page does"
+    " not open, report it to the velpay team."
+)
 MORE: Final = "And {} more problems. See the service log."
 
 _KINDS: Final = ("unreadable", "missing", "malformed", "extra")
@@ -201,17 +209,21 @@ def warnings_of(
     *,
     ancestors_malformed: bool = False,
     readers_over: bool = False,
+    throttled: bool = False,
 ) -> Sequence[str]:
     """``warnings`` of ``/health``: every source, by kind, at most
     ``WARNINGS_MOST`` lines -- over it nine and the count of the rest.
     ``outcomes``, ``creations`` -- the connections whose agent answers so out
     of form; ``keys`` -- those whose key it refuses; ``readers_over`` -- the
-    readers of the feed push each other out."""
+    readers of the feed push each other out; ``throttled`` -- many requests to
+    the page were refused."""
     of_secrets, of_tariffs = _secrets(secrets), _tariffs(tariffs)
     lines = [line for kind in _KINDS for line in (*of_secrets[kind], *of_tariffs[kind])]
-    if readers_over:
-        extra = len(of_secrets["extra"]) + len(of_tariffs["extra"])
-        lines.insert(len(lines) - extra, READERS_OVER)
+    extra = len(lines) - len(of_secrets["extra"]) - len(of_tariffs["extra"])
+    lines[extra:extra] = [
+        *([THROTTLED] if throttled else []),
+        *([READERS_OVER] if readers_over else []),
+    ]
     whole = len(of_secrets["unreadable"]) + len(of_tariffs["unreadable"])
     lines[whole:whole] = [
         *([ANCESTORS_MALFORMED] if ancestors_malformed else []),

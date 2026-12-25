@@ -1,0 +1,16 @@
+body {
+  margin: 0;
+  padding: 1.25rem 1rem;
+  background: var(--velpay-background);
+  color: var(--velpay-error);
+  font: 16px/1.4 var(--velpay-font);
+}
+button {
+  font: inherit;
+  padding: 0.75rem 1.25rem;
+  border: 2px solid var(--velpay-primary);
+  border-radius: 0.5rem;
+  background: var(--velpay-background);
+  color: var(--velpay-text);
+}
+[hidden] { display: none; }

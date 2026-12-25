@@ -269,7 +269,7 @@ def test_each_call_writes_one_line_with_its_status_and_code(
             amount=50_750,
             currency="EUR",
         ),
-        line(call="parse_callback", verdict="refused:unconfirmed"),
+        line(call="parse_callback", verdict="refused:unconfirmed", refused=1),
         line(call="callback_reply", order=ORDER, verdict="reply"),
     ]
 
@@ -358,7 +358,8 @@ def test_what_is_not_counted_says_why(
 ) -> None:
     """An unconfirmed callback (DM-287), an odd answer of one order (DM-281),
     a failure of a finishing connection (DM-285): each a line ``counted:
-    false`` with its reason -- the defence seen working."""
+    false`` with its reason -- the defence seen working. Changed by DM-419:
+    the callback's has the number of the refusals of its kind."""
     c = production.connections
     script("c1").expect("parse_callback", returns=CallbackRefused(reason="unconfirmed"))
     script("c1").expect("status", returns=OrderOdd(payment_id=PAYMENT))
@@ -375,6 +376,7 @@ def test_what_is_not_counted_says_why(
             "verdict": "refused:unconfirmed",
             "counted": False,
             "reason": "unconfirmed",
+            "refused": 1,
         },
         {
             "connection": "c1",

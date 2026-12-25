@@ -31,7 +31,8 @@ reads -- one SELECT, nothing written or held, the agent not called:
   DM-416);
   ``attempt_expired`` past the term; ``bad_signature`` -- a body not of the
   form, a key not velpay's, checked before any connection to the database, or
-  a channel not the attempt's.
+  a channel not the attempt's;
+* 429 -- over the bound of the invoice's requests (``app.page_limit``).
 """
 
 import base64
@@ -79,8 +80,9 @@ def attempt_key(payment: str, lang: str, key: str, secret: bytes) -> str:
     return f"{payload}.{_b64(signature(payload, _signing_key(secret)))}"
 
 
-def payment_of(key: object, secret: bytes) -> uuid.UUID | None:
-    """The payment of a key velpay signed; ``None`` for anything else."""
+def payment_of(key: object, secret: bytes) -> tuple[uuid.UUID, str] | None:
+    """The payment and the invoice's key of a key velpay signed; ``None`` for
+    anything else."""
     found = _KEY.fullmatch(key) if isinstance(key, str) else None
     if found is None:
         return None
@@ -88,7 +90,7 @@ def payment_of(key: object, secret: bytes) -> uuid.UUID | None:
     if not hmac.compare_digest(_b64(signature(payload, _signing_key(secret))), given):
         return None
     document = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
-    return uuid.UUID(document["payment"])
+    return uuid.UUID(document["payment"]), document["key"]
 
 
 @router.post("/v1/page/attempt")
@@ -100,9 +102,13 @@ async def page_attempt(request: Request) -> JSONResponse:
         return refused("bad_signature")
     if not isinstance(body, dict) or set(body) != {"attempt", "channel"}:
         return refused("bad_signature")
-    payment = payment_of(body["attempt"], state.secret)
-    if payment is None:
+    found = payment_of(body["attempt"], state.secret)
+    if found is None:
         return refused("bad_signature")  # before any connection (DM-278)
+    payment, key = found
+    over = state.limits.invoice(request, key)
+    if over is not None:
+        return over
     async with state.engine.connect() as conn:
         row = (await conn.execute(_ATTEMPT, {"id": payment})).one_or_none()
     if row is None or row.channel != body["channel"]:

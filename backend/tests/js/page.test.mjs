@@ -68,7 +68,7 @@ describe("the texts never came: the neutral text of index.html, at once", () => 
 
 describe("the texts came, a later step failed: the Brand's failure", () => {
   test("a step of main() throws", async () => {
-    const nodes = stand({ missing: ["close"] }); // element("close") is null: a TypeError
+    const nodes = stand({ missing: ["title"] }); // element("title") is null: a TypeError
     serve({ "/v1/page/texts": () => answer(200, TEXTS_BODY) });
     await page();
     assert.equal(nodes.get("notice").textContent, "Something went wrong.");

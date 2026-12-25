@@ -40,8 +40,9 @@ channels (DM-330, ``app.channel_tariffs``) the same way: a channel with no
 tariff, or one of a wrong form, is not offered; each is a line ``error`` at
 every start and ``/health.details.tariffs``, identifiers alone. Both are also
 ``/health.warnings`` (DM-339, protocol 1.19; ``app.admin_warnings``), with the
-connections whose agent answers in a form unknown (DM-384) and the readers of
-the feed that push each other out (DM-415): lines for the server's
+connections whose agent answers in a form unknown (DM-384), the readers of the
+feed that push each other out (DM-415) and the requests to the page refused
+over its bound (DM-419, ``app.page_limit``): lines for the server's
 administrator, shown by the Panel, which change neither ``status``, ``checks``
 nor ``/ready`` -- a machine before pridem v0.1.30 calls the field one too many
 (the KNOWN CEILING there).
@@ -90,7 +91,8 @@ from app.feed import FeedState, Readers
 from app.feed import install as install_feed
 from app.frame_ancestors import read as read_ancestors
 from app.page import router as page_router
-from app.page_view import PageHeaders, PageView, read_page
+from app.page_limit import PageLimit, PageLimits
+from app.page_view import PageHeaders, PageView, read_page, read_refused
 from app.page_view import router as page_view_router
 from app.payments import router as payments_router
 from app.profile import Publisher, body
@@ -278,6 +280,7 @@ def create_app(
         docs_url=None,
         redoc_url=None,
     )
+    limits = PageLimits()
     app.state.page = PageState(
         engine=engine,
         secret=settings.invoice_key.get_secret_value().encode("utf-8"),
@@ -286,6 +289,7 @@ def create_app(
         public_url=settings.public_url,
         clock=clock,
         brand=brand,
+        limits=limits,
     )
     app.include_router(page_router)
     app.include_router(payments_router)
@@ -314,6 +318,13 @@ def create_app(
     # Added first, so inside PageHeaders: a refusal by size has the page's
     # headers too (DM-316); both inside the middleware of the request id.
     app.add_middleware(BodyLimit, limit=MAX_BODY_BYTES)
+    # Outside BodyLimit: a request over the bound of its address is refused
+    # with nothing of its body read (DM-419).
+    app.add_middleware(
+        PageLimit,
+        limits=limits,
+        refused=read_refused(brand, settings.product_origin, framed.origins),
+    )
     app.add_middleware(PageHeaders)
     install_feed(
         app,
@@ -358,6 +369,7 @@ def create_app(
             creations=connections.out_of_form("create_payment"),
             ancestors_malformed=framed.malformed,
             readers_over=readers.released.over(),
+            throttled=limits.throttled.over(),
         ),
     )
     return report.install(app)

@@ -9,6 +9,13 @@
 // the agent's page is open in the page's frame, nothing of the page's is shown
 // anywhere: the frame takes the whole window, and the agent's page scrolls in
 // it (DM-333).
+//
+// No screen is a dead end in the product's window (DM-419; TZ 5.3): a refusal
+// and a failure have a button that signals ``velpay.close``, as the document of
+// an embedded form has (DM-411). A token refused, or none, leaves nothing to
+// name in the signal: the text alone, the product's window has its own button.
+// An answer over velpay's bound of requests (429) is a failure as any other;
+// its Retry-After is not read, the page never asks again by itself (DM-284).
 
 import {
   afterPayment,
@@ -17,6 +24,7 @@ import {
   embeddedAddress,
   formatAmount,
   initial,
+  invoiceKeyFrom,
   langFrom,
   next,
   readInvoice,
@@ -35,6 +43,7 @@ const hosts = meta("velpay-agent-hosts").split(" ").filter((host) => host !== ""
 const token = tokenFrom(window.location.hash);
 const inProduct = window.parent !== window;
 const lang = langFrom(token);
+const invoiceKey = invoiceKeyFrom(token);
 
 let texts = null;
 let state = initial();
@@ -67,6 +76,15 @@ function say(text, kind) {
   node.className = kind;
 }
 
+// The way out of a screen with nothing to choose, by the Brand's name, or
+// without the texts by the neutral one of the document.
+function wayOut(code) {
+  show("close", inProduct && invoiceKey !== null && code !== "bad_signature");
+  if (texts !== null) {
+    element("close").textContent = texts.close;
+  }
+}
+
 function channelButton(channel) {
   const button = document.createElement("button");
   button.type = "button";
@@ -96,6 +114,7 @@ function render() {
   document.documentElement.classList.toggle("framed", framed);
   show("choose", state.screen === "channels");
   show("wait", state.screen === "wait");
+  show("close", false);
   if (state.screen === "loading") {
     say("", "");
   } else if (state.screen === "channels") {
@@ -120,8 +139,10 @@ function render() {
     element("close").textContent = framed ? "" : texts.close;
   } else if (state.screen === "refused") {
     say(refusalText(texts, state.code), "refused");
+    wayOut(state.code);
   } else {
     say(texts.failure, "failure");
+    wayOut();
   }
 }
 
@@ -205,11 +226,12 @@ function fail() {
   show("wait", false);
   if (texts !== null) {
     say(texts.failure, "failure");
-    return;
+  } else {
+    const fallback = element("fallback");
+    fallback.hidden = false;
+    fallback.classList.add("now");
   }
-  const fallback = element("fallback");
-  fallback.hidden = false;
-  fallback.classList.add("now");
+  wayOut();
 }
 
 async function loadTexts() {
@@ -229,6 +251,9 @@ async function loadTexts() {
 // a page that loads slowly never shows a failure it has not had (DM-281).
 async function run() {
   element("fallback").hidden = true;
+  element("close").addEventListener("click", () => {
+    signal(closeSignal(state.invoice?.key ?? invoiceKey));
+  });
   show("head", !inProduct);
   const found = await loadTexts();
   if (found === null) {
@@ -244,9 +269,6 @@ async function run() {
     logo.src = "/brand/logo.svg";
     logo.hidden = false;
   }
-  element("close").addEventListener("click", () => {
-    signal(closeSignal(state.invoice.key));
-  });
   await start();
 }
 

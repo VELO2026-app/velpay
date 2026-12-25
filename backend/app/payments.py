@@ -21,7 +21,9 @@ page (DM-261), not the contract's for products:
   alone (contract 6, v0.17; DM-315), when the connection has taken its
   ``attempt.per_minute`` new orders in the last 60 seconds: no payment, no
   call, no fact, the counter of health untouched, a line
-  ``connection.throttled`` (``app.state.ThrottleLog``).
+  ``connection.throttled`` (``app.state.ThrottleLog``);
+* 429 -- over the bound of the invoice's requests (``app.page_limit``,
+  DM-419), before any connection to the database.
 
 A live attempt (DM-281) is one ``created`` or ``pending``, on a connection
 available now, whose order still lives at the agent: until its action's
@@ -141,7 +143,9 @@ any transaction) and settles that answer, asked after the end was written:
   agent once more after the term, whatever came of the callback.
 
 Each callback is one line of the log (``callback.received``): the
-connection, the verdict and the sha256 of the body (TZ 10.13). The body
+connection, the verdict and the sha256 of the body (TZ 10.13) -- but of the
+refusals anybody makes without a pause one a minute of a kind, with their
+number (``app.callback_refusals``, DM-419). The body
 itself, and whatever of the payer it carries, is never stored nor logged.
 """
 
@@ -299,6 +303,9 @@ async def page_payment(request: Request) -> JSONResponse:
         invoice = check(body["token"], state.secret, at)
     except RefusalError as refusal:
         return refused(refusal.code)  # before any connection (DM-278)
+    over = state.limits.invoice(request, invoice.key)
+    if over is not None:
+        return over
     available = state.connections.available()
     try:
         async with state.engine.begin() as conn:
@@ -480,7 +487,11 @@ def _headers(request: Request) -> dict[str, str]:
 
 
 def _log(
-    connection: str, body: bytes, verdict: str, outcome: str | None = None
+    connection: str,
+    body: bytes,
+    verdict: str,
+    outcome: str | None = None,
+    refused: int | None = None,
 ) -> None:
     ctx: dict[str, JsonValue] = {
         "connection": connection,
@@ -489,12 +500,33 @@ def _log(
     }
     if outcome is not None:
         ctx["outcome"] = outcome
+    if refused is not None:
+        ctx["refused"] = refused
     logger.info(
         "a callback of %s: %s",
         connection,
         verdict,
         extra={"event": "callback.received", "ctx": ctx},
     )
+
+
+def _log_refused(
+    state: PageState,
+    connection: str,
+    body: bytes,
+    verdict: CallbackRefused | NotOurs | None,
+    word: str,
+    outcome: str | None = None,
+) -> None:
+    """The line of a callback velpay does nothing by: of a kind anybody makes,
+    once in a while with their number (``app.callback_refusals``, DM-419)."""
+    kind = state.connections.refusal(connection, verdict)
+    if kind is None:
+        _log(connection, body, word, outcome)
+        return
+    count = state.connections.refused("callback.received", connection, kind)
+    if count is not None:
+        _log(connection, body, word, outcome, count)
 
 
 def _reply(reply: RawReply) -> Response:
@@ -511,13 +543,13 @@ async def callback(connection: str, request: Request) -> Response:
     try:
         verdict = await state.connections.parse_callback(connection, raw)
     except ConnectionFailedError:
-        _log(connection, body, "error")
+        _log_refused(state, connection, body, None, "error")
         return _reply(NOT_TAKEN)
     if isinstance(verdict, CallbackRefused):
-        _log(connection, body, f"refused:{verdict.reason}")
+        _log_refused(state, connection, body, verdict, f"refused:{verdict.reason}")
         return _reply(NOT_TAKEN)
     if isinstance(verdict, NotOurs):
-        _log(connection, body, "not_ours", "ignored")
+        _log_refused(state, connection, body, verdict, "not_ours", "ignored")
         return _reply(await state.connections.callback_reply(connection, verdict))
     try:
         async with state.engine.begin() as conn:

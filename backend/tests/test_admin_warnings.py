@@ -35,6 +35,7 @@ from app.admin_warnings import (
     TARIFF_MISSING,
     TARIFFS_UNNAMED,
     TARIFFS_UNREADABLE,
+    THROTTLED,
     secrets_warnings,
     tariffs_warnings,
     warnings_of,
@@ -236,6 +237,32 @@ def test_the_readers_of_the_feed_are_right_before_the_extra() -> None:
     assert warnings_of(SecretsState(), TariffsState(), readers_over=False) == []
 
 
+def test_the_requests_refused_are_right_before_the_readers() -> None:
+    """DM-419: who cannot open the page before who loads the database."""
+    line = (
+        "velpay refused more than 100 requests to the payment page within a"
+        " minute: one address or one payment sends too many. If people say that"
+        " the page does not open, report it to the velpay team."
+    )
+    found = warnings_of(
+        secrets(malformed={"c3": ["x"]}, extra={"zz"}),
+        tariffs(extra={"yy"}),
+        outcomes=["c1"],
+        readers_over=True,
+        throttled=True,
+    )
+    assert found == [
+        OUTCOME_FORM.format("c1"),
+        KEY_MALFORMED.format("c3"),
+        line,
+        READERS_OVER,
+        KEY_EXTRA.format("zz"),
+        TARIFF_EXTRA.format("yy"),
+    ]
+    assert warnings_of(SecretsState(), TariffsState(), throttled=True) == [line]
+    assert warnings_of(SecretsState(), TariffsState(), throttled=False) == []
+
+
 def test_the_agents_share_the_bound_of_ten() -> None:
     """Changed by DM-399: the three kinds of an agent's line share it."""
     names = {f"k{n}" for n in range(9)}
@@ -254,7 +281,7 @@ def test_every_line_fits_with_the_longest_name() -> None:
     and of the blank's form of a line -- no cutting anywhere. Changed by
     DM-399: three lines of an agent for one. Changed by DM-409: the count of
     the entries with no name to say, two lines more. Changed by DM-415: the
-    readers of the feed."""
+    readers of the feed. Changed by DM-419: the requests refused."""
     found = [
         *secrets_warnings(
             secrets(missing={LONGEST}, malformed={LONGEST: ["x"]}, extra={LONGEST})
@@ -271,9 +298,10 @@ def test_every_line_fits_with_the_longest_name() -> None:
         KEY_REFUSED.format(LONGEST),
         CREATION_FORM.format(LONGEST),
         READERS_OVER,
+        THROTTLED,
         MORE.format(9999),
     ]
-    assert len(found) == 16
+    assert len(found) == 17
     assert len(ANCESTORS_MALFORMED) == 183
     assert len(KEY_REFUSED.format(LONGEST)) == 211
     assert max(len(line) for line in found) <= WARNING_LONGEST == 300
