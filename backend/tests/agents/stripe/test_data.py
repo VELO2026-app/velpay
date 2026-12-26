@@ -1010,10 +1010,16 @@ async def _waiting(watch: AsyncConnection, count: int) -> None:
 
 
 def _race(
-    app: ASGIApp, url: str, agent: Wire, event_: tuple[bytes, dict[str, str]]
+    app: ASGIApp,
+    url: str,
+    agent: Wire,
+    event_: tuple[bytes, dict[str, str]],
+    first: str = "event",
 ) -> int:
     """The reconciliation holds the agent's answer, the event comes with it;
-    both wait for the invoice, held by the test, then go."""
+    both wait for the invoice, held by the test, then go. ``first`` -- who is in
+    the queue of the invoice first: the other comes when it is seen waiting, so
+    the order is the test's, not the machine's (DM-425)."""
     page = _inside(app).state.page  # type: ignore[attr-defined]
     agent.free.clear()
     body, headers = event_
@@ -1033,10 +1039,15 @@ def _race(
                 step = asyncio.create_task(reconciler.reconcile())
                 await agent.asked.wait()
                 await hold.execute(text("SELECT 1 FROM invoices FOR UPDATE"))
-                call = asyncio.create_task(
-                    client.post("/v1/callback/c1", content=body, headers=headers)
-                )
-                agent.free.set()
+                sent = client.post("/v1/callback/c1", content=body, headers=headers)
+                if first == "event":
+                    call = asyncio.create_task(sent)
+                    await _waiting(watch, 1)
+                    agent.free.set()
+                else:
+                    agent.free.set()
+                    await _waiting(watch, 1)
+                    call = asyncio.create_task(sent)
                 await _waiting(watch, 2)
                 await hold.rollback()
                 await step
@@ -1048,11 +1059,17 @@ def _race(
     return asyncio.run(go())
 
 
+@pytest.mark.parametrize("first", ["event", "reconciliation"])
 def test_the_event_paid_against_the_answer_expired_is_one_end(
-    tmp_path: Path, migrated_db: str, agent: Wire
+    tmp_path: Path, migrated_db: str, agent: Wire, first: str
 ) -> None:
     """Whoever is first at the invoice: with the event second, ``approved``
-    over an unpaid end is asked of the agent again, who then says ``paid``."""
+    over an unpaid end is asked of the agent again, who then says ``paid``.
+
+    Changed by DM-425: each order is a run of its own, and the page's clock is a
+    second later than the reconciliation's. The order was the machine's, one
+    moment was both clocks', and the event second -- some 2% of the runs --
+    asked the agent at the very moment of the end, not after it."""
     ident = _with_order(migrated_db)
     paid = own(ident, status="complete", payment_status="paid", payment_intent=intent())
     given = iter([own(ident, status="expired")])
@@ -1064,15 +1081,17 @@ def test_the_event_paid_against_the_answer_expired_is_one_end(
         await agent.free.wait()
         return httpx.Response(200, json=body)
 
-    app = make_app(tmp_path / "set", migrated_db, LATER)
+    app = make_app(tmp_path / "set", migrated_db, LATER + timedelta(seconds=1))
     page = _inside(app).state.page  # type: ignore[attr-defined]
     client = httpx.AsyncClient(transport=httpx.MockTransport(answers))
     for health in page.connections._health.values():
         health.adapter._client = client
-    assert _race(app, migrated_db, agent, bring(PAID, paid)) == 200
+    assert _race(app, migrated_db, agent, bring(PAID, paid), first) == 200
     after = state(migrated_db)
     assert (after["payment"], after["invoice"]) == ("approved", "paid")
-    assert [f[0] for f in after["facts"]].count("invoice.paid") == 1  # type: ignore[attr-defined]
+    facts = [fact for fact, _ in after["facts"]]  # type: ignore[attr-defined]
+    ends = {"event": [], "reconciliation": ["invoice.attempt_failed"]}[first]
+    assert facts == [*ends, "invoice.paid"]
 
 
 async def _lost(url: str) -> uuid.UUID:

@@ -5,15 +5,16 @@ no line is written for each of them:
 
 * the access log of uvicorn is off (``logging.json``, ``uvicorn.access`` with
   no handler: uvicorn does not even make its line). What velpay says of a
-  request is a line of its own, with the id of the request; the path and the
-  status of a request with none -- one answered, a ``401``, ``404``, ``409``
-  or ``422`` -- are in no log of velpay (the dispatcher, 2026-12-26);
+  request is a line of its own, with the id of the request; a request answered
+  well has none (the owner, 2026-12-26);
 * a line of one kind is written at once and then at most once in ``REPEAT_S``,
   with the number of its kind since the last one (``Repeats``): the lines of
   the feed (``app.feed``), and the two of ``MALFORMED``;
 * the failure of a request (``request.failed`` of ``primer_report``, its
-  traceback some 10 KB) is written each time while ``FAILURES`` holds: a
-  failure alone keeps its line with its id, a flood of them does not.
+  traceback some 10 KB) and a refusal (``request.refused``,
+  ``app.refusal_log``) are written each time while ``FAILURES`` and
+  ``REFUSALS`` hold (``Bounded``): one alone keeps its line with its id, a
+  flood of them does not.
 
 ``LogLimit`` is the filter that holds the lines velpay does not write itself.
 ``logging.json`` sets it on the two loggers that do; ``primer_report`` is a
@@ -38,6 +39,9 @@ REPEAT_S: Final = 60.0
 FAILURES: Final = Bucket(size=30, per_s=1 / 60)
 """The lines ``request.failed`` of one class of error: 30 at once, then one a
 minute. Two people who fail in one minute are both found by their ids."""
+
+REFUSALS: Final = Bucket(size=30, per_s=1 / 60)
+"""The lines ``request.refused`` of one kind, as of the failures (DM-424)."""
 
 MALFORMED: Final = frozenset(
     {"Invalid HTTP request received.", "Unsupported upgrade request."}
@@ -67,6 +71,23 @@ class Repeats:
         return 1 if last is None else last[1] + 1
 
 
+class Bounded:
+    """The lines of each kind while its ``bucket`` holds. The kinds are
+    velpay's own, as those of ``Repeats``. The memory of the process."""
+
+    def __init__(self, bucket: Bucket) -> None:
+        self._buckets = Buckets(bucket)
+        self._skipped: dict[Hashable, int] = {}
+
+    def take(self, kind: Hashable) -> int | None:
+        """How many of ``kind`` had no line since the last one, for the line
+        now; ``None`` -- no line, only counted."""
+        if self._buckets.take(repr(kind)):
+            self._skipped[kind] = self._skipped.get(kind, 0) + 1
+            return None
+        return self._skipped.pop(kind, 0)
+
+
 class LogLimit(logging.Filter):
     """The filter of ``logging.json`` (the module's docstring); any other line
     of its loggers passes as it is."""
@@ -74,8 +95,7 @@ class LogLimit(logging.Filter):
     def __init__(self) -> None:
         super().__init__()
         self._repeats = Repeats()
-        self._failures = Buckets(FAILURES)
-        self._skipped: dict[str, int] = {}
+        self._failures = Bounded(FAILURES)
 
     def filter(self, record: logging.LogRecord) -> bool:
         if record.msg in MALFORMED:
@@ -89,11 +109,7 @@ class LogLimit(logging.Filter):
 
     def _failure(self, record: logging.LogRecord) -> bool:
         error = record.exc_info[0] if record.exc_info else None
-        name = "" if error is None else error.__name__
-        if self._failures.take(name):
-            self._skipped[name] = self._skipped.get(name, 0) + 1
-            return False
-        skipped = self._skipped.pop(name, 0)
+        skipped = self._failures.take("" if error is None else error.__name__)
         if skipped:
             record.ctx = {"skipped": skipped}
-        return True
+        return skipped is not None

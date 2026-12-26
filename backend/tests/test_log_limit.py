@@ -305,7 +305,10 @@ BACKGROUND = {
 
 
 def test_a_flood_on_every_path_is_a_line_of_each_kind(migrated_db: str) -> None:
-    """Every path of the entry: 40 requests each, hundreds in all."""
+    """Every path of the entry: 40 requests each, hundreds in all.
+
+    Changed by DM-424: a refusal of the page and of the feed is a line of its
+    own, thirty of a kind -- here three kinds."""
     outside = {"X-Real-IP": "203.0.113.7"}
     with Server(migrated_db) as server:
         assert httpx.get(f"http://127.0.0.1:{server.port}/ready").status_code == 200
@@ -330,6 +333,7 @@ def test_a_flood_on_every_path_is_a_line_of_each_kind(migrated_db: str) -> None:
                 assert server.raw(data) == b"HTTP/1.1 400 Bad Request"
     said = {k: v for k, v in server.written().items() if k not in BACKGROUND}
     assert said == {
+        "request.refused": 3 * 30,
         "request.too_large": 1,
         "agent.call": 1,
         "callback.received": 1,

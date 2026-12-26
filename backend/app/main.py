@@ -97,6 +97,7 @@ from app.page_view import router as page_view_router
 from app.payments import router as payments_router
 from app.profile import Publisher, body
 from app.reconcile import Reconciler
+from app.refusal_log import RefusalLog
 from app.stand_invoice import TEST_ROLE
 from app.stand_page import make as make_stand
 from app.stand_page import router as stand_router
@@ -315,7 +316,10 @@ def create_app(
         )
         app.include_router(stand_router)  # before the page's: the root is its
     app.include_router(page_view_router)
-    # Added first, so inside PageHeaders: a refusal by size has the page's
+    # Innermost, right around the router: what is refused outside of it has a
+    # line of its own (DM-424).
+    app.add_middleware(RefusalLog)
+    # Added next, so inside PageHeaders: a refusal by size has the page's
     # headers too (DM-316); both inside the middleware of the request id.
     app.add_middleware(BodyLimit, limit=MAX_BODY_BYTES)
     # Outside BodyLimit: a request over the bound of its address is refused
