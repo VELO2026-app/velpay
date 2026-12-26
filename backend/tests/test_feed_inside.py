@@ -229,7 +229,11 @@ def test_from_outside_it_is_logged_with_the_method_and_the_path_alone(
     found = [r for r in caplog.records if getattr(r, "event", None) == "feed.outside"]
     assert len(found) == 1
     assert found[0].levelno == logging.WARNING
-    assert found[0].ctx == {"method": "POST", "path": "/v1/facts/ack"}  # type: ignore[attr-defined]
+    assert found[0].ctx == {  # type: ignore[attr-defined]
+        "method": "POST",
+        "path": "/v1/facts/ack",
+        "refused": 1,
+    }
     text = caplog.text
     assert TEST_ENV["VELPAY_API_KEY"] not in text
     assert "203.0.113.7" not in text

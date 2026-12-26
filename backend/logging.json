@@ -4,6 +4,9 @@
   "formatters": {
     "json": {"()": "primer_report.JsonFormatter", "service": "velpay"}
   },
+  "filters": {
+    "limit": {"()": "app.log_limit.LogLimit"}
+  },
   "handlers": {
     "stdout": {
       "class": "logging.StreamHandler",
@@ -13,8 +16,9 @@
   },
   "loggers": {
     "uvicorn": {"handlers": ["stdout"], "level": "INFO", "propagate": false},
-    "uvicorn.error": {"handlers": [], "level": "INFO", "propagate": true},
-    "uvicorn.access": {"handlers": ["stdout"], "level": "INFO", "propagate": false}
+    "uvicorn.error": {"handlers": [], "filters": ["limit"], "level": "INFO", "propagate": true},
+    "uvicorn.access": {"handlers": [], "level": "INFO", "propagate": false},
+    "primer_report.logs": {"handlers": [], "filters": ["limit"], "level": "INFO", "propagate": true}
   },
   "root": {"handlers": ["stdout"], "level": "INFO"}
 }

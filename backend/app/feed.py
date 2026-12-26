@@ -20,22 +20,23 @@
   feed's row is taken ``FOR UPDATE``: two at once are one after the other.
 * ``GET /v1/profile`` -- ``app.profile.body``.
 
-Inside only (contract 4.1, DM-270). The route of the domain ``pay`` leads
-into velpay whole, so velpay keeps the feed and the profile from outside
-itself: a request to ``/v1/facts``, ``/v1/profile`` or below either that
-came through the machine's proxy is answered as a path that does not exist
--- ``404 {"detail": "Not Found"}``, the router's own answer -- before the
-router (no ``405`` with ``Allow``, no ``307`` to the path without ``/``),
-before the key (not read) and before readiness; logged as ``feed.outside``
-with the method and the path alone. Through the proxy means a header
-``X-Real-IP`` or ``X-Forwarded-For``, of any value, empty too: nginx of the
-machine sets both to ``$remote_addr`` on every location it proxies
-(primer v0.1.21, ``pridem/stacks/routes.py``, ``_proxied``) and is the
-outermost proxy, so a client can neither drop them nor send its own; the
-product asks ``VELPAY_URL`` -- ``http://<entry>-app:8000`` on the network
-``pridem`` (``pridem/stacks/env.py``, ``address``) -- past nginx, and sends
-neither (contract 4.1). The address of the peer tells nothing: nginx and
-the product are both on that network.
+Inside only (contract 4.1, DM-270). The route of the domain ``pay`` leads into
+velpay whole, so velpay keeps the feed and the profile from outside itself: a
+request to ``/v1/facts``, ``/v1/profile`` or below either that came through the
+machine's proxy is answered as a path that does not exist -- ``404 {"detail":
+"Not Found"}``, the router's own answer -- before the router (no ``405`` with
+``Allow``, no ``307`` to the path without ``/``), before the key (not read) and
+before readiness; logged as ``feed.outside`` with the method and the path
+alone, at once and then at most once a minute with the number of them
+(``app.log_limit``, DM-421), whatever their paths. Through the proxy means a
+header ``X-Real-IP`` or ``X-Forwarded-For``, of any value, empty too: nginx of
+the machine sets both to ``$remote_addr`` on every location it proxies (primer
+v0.1.21, ``pridem/stacks/routes.py``, ``_proxied``) and is the outermost proxy,
+so a client can neither drop them nor send its own; the product asks
+``VELPAY_URL`` -- ``http://<entry>-app:8000`` on the network ``pridem``
+(``pridem/stacks/env.py``, ``address``) -- past nginx, and sends neither
+(contract 4.1). The address of the peer tells nothing: nginx and the product
+are both on that network.
 
 One connection of the process, outside the pool, listens for every reader
 (``Readers.run``, DM-410): a notification comes from any process at its
@@ -47,13 +48,16 @@ once it is back every reader looks again: no fact is missed, only late.
 
 Every request inside is checked by one dependency, in this order (contract
 4.6):
-the key -- exactly one ``Authorization: Bearer <VELPAY_API_KEY>``, compared
-in constant time; anything else ``401`` with ``WWW-Authenticate: Bearer`` and
-no body, nothing read; then readiness -- the database's revision is the head
-of the migrations, the conditions of ``/ready``; else ``503`` with no body.
-A failure of the database in the middle of a request is ``503`` too, logged
-as ``feed.db_error`` with the kind of the error. A request not of its form is
-``422 {"code": "bad_request"}``; nothing is cut to fit. The key is never
+the key -- exactly one ``Authorization: Bearer <VELPAY_API_KEY>``, compared in
+constant time; anything else ``401`` with ``WWW-Authenticate: Bearer`` and no
+body, nothing read; then readiness -- the database's revision is the head of
+the migrations, the conditions of ``/ready``; else ``503`` with no body, logged
+as ``feed.not_ready`` with why: the kind of the error, or ``REVISION``. A
+failure of the database in the middle of a request is ``503`` too, logged as
+``feed.db_error`` with the kind of the error. Both lines come at once and then
+at most once a minute for a cause, with the number of requests
+(``app.log_limit``): a product asks again and again. A request not of its form
+is ``422 {"code": "bad_request"}``; nothing is cut to fit. The key is never
 logged nor answered.
 """
 
@@ -79,6 +83,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app import strict_json
 from app.database import CONNECT_TIMEOUT_S, make_engine, read_revision
+from app.log_limit import Repeats
 from app.models import BIGINT_MAX
 from app.waiting import woken_within
 
@@ -113,6 +118,10 @@ _FACTS = text(
 _ISSUE = text("UPDATE feed SET issued_up_to = :seq WHERE issued_up_to < :seq")
 _ACK = text("UPDATE feed SET acked_up_to = :seq")
 
+REVISION: Final = "revision"
+"""The cause of ``feed.not_ready`` that is no error: the database is there, its
+revision is not the head of the migrations."""
+
 FEED_PATHS: Final = ("/v1/facts", "/v1/profile")
 """The paths kept inside, each with everything below it."""
 
@@ -137,6 +146,7 @@ class Inside:
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
+        self._repeats = Repeats()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if (
@@ -144,13 +154,19 @@ class Inside:
             and feed_path(scope["path"])
             and through_proxy(scope["headers"])
         ):
-            logger.warning(
-                "a request to the feed came from outside",
-                extra={
-                    "event": "feed.outside",
-                    "ctx": {"method": scope["method"], "path": scope["path"]},
-                },
-            )
+            count = self._repeats.due("outside")
+            if count is not None:
+                logger.warning(
+                    "a request to the feed came from outside",
+                    extra={
+                        "event": "feed.outside",
+                        "ctx": {
+                            "method": scope["method"],
+                            "path": scope["path"],
+                            "refused": count,
+                        },
+                    },
+                )
             not_found = JSONResponse({"detail": "Not Found"}, status_code=404)
             await not_found(scope, receive, send)
             return
@@ -166,6 +182,7 @@ class FeedState:
     head: str
     profile: Callable[[], dict[str, JsonValue]]
     readers: "Readers"
+    repeats: Repeats = field(default_factory=Repeats)
 
 
 class RefusalError(Exception):
@@ -343,17 +360,26 @@ def _state(request: Request) -> FeedState:
     return state
 
 
-async def _db[T](make: Callable[[], Awaitable[T]]) -> T:
+def _failed(state: FeedState, level: int, event: str, cause: str) -> None:
+    """The line of a ``503`` of the feed, once in a while for a cause."""
+    count = state.repeats.due((event, cause))
+    if count is not None:
+        logger.log(
+            level,
+            "%s (%s): %d requests answered 503",
+            event,
+            cause,
+            count,
+            extra={"event": event, "ctx": {"error": cause, "refused": count}},
+        )
+
+
+async def _db[T](state: FeedState, make: Callable[[], Awaitable[T]]) -> T:
     """``make()``; a failure of the database is ``503``, logged."""
     try:
         return await make()
     except (DBAPIError, OSError, PoolTimeoutError) as error:
-        kind = type(error).__name__
-        logger.error(
-            "the database failed in a request of the feed (%s)",
-            kind,
-            extra={"event": "feed.db_error", "ctx": {"error": kind}},
-        )
+        _failed(state, logging.ERROR, "feed.db_error", type(error).__name__)
         raise RefusalError(503) from None
 
 
@@ -370,9 +396,11 @@ async def guard(request: Request) -> FeedState:
         raise RefusalError(401, headers={"WWW-Authenticate": "Bearer"})
     try:
         revision = await read_revision(state.engine)
-    except Exception:  # the db check of /ready: any failure is not ready
+    except Exception as error:  # the db check of /ready: any failure is not ready
+        _failed(state, logging.WARNING, "feed.not_ready", type(error).__name__)
         raise RefusalError(503) from None
     if revision != state.head:
+        _failed(state, logging.WARNING, "feed.not_ready", REVISION)
         raise RefusalError(503)
     return state
 
@@ -442,7 +470,7 @@ async def read_facts(request: Request, state: Guarded) -> JSONResponse:
         raise bad_request()
     limit = _param(request, "limit", LIMIT)
     wait = _param(request, "wait", WAIT)
-    found = await _db(lambda: _read(state, limit, wait))
+    found = await _db(state, lambda: _read(state, limit, wait))
     return JSONResponse(found)
 
 
@@ -473,7 +501,7 @@ async def _ack(engine: AsyncEngine, up_to: int) -> int:
 @router.post("/facts/ack")
 async def ack(request: Request, state: Guarded) -> JSONResponse:
     up_to = _up_to(await request.body())
-    acked = await _db(lambda: _ack(state.engine, up_to))
+    acked = await _db(state, lambda: _ack(state.engine, up_to))
     return JSONResponse({"acked_up_to": acked})
 
 

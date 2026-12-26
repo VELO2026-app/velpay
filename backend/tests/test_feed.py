@@ -209,7 +209,9 @@ def test_a_failure_of_the_database_in_a_request_is_503_logged(
     assert response.status_code == 503
     assert response.content == b""
     found = [r for r in caplog.records if getattr(r, "event", "") == "feed.db_error"]
-    assert [r.ctx for r in found] == [{"error": "ProgrammingError"}]  # type: ignore[attr-defined]
+    assert [r.ctx for r in found] == [  # type: ignore[attr-defined]
+        {"error": "ProgrammingError", "refused": 1}
+    ]
 
 
 # -- the form of a request -------------------------------------------------------

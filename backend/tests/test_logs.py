@@ -115,6 +115,10 @@ def test_logs_are_json_with_the_fixed_fields_of_protocol_9_4(
 
     Changed by DM-255: ``app.started`` carries ``config`` too -- the label and
     the fingerprint of the configuration taken.
+
+    Changed by DM-421: the access log is off, so a request answered leaves no
+    line; the ids are read from the answers, and the id within a line where
+    velpay writes one (``test_a_500_carries_the_request_id_and_its_failure_line``).
     """
     sent = [
         {},
@@ -148,10 +152,7 @@ def test_logs_are_json_with_the_fixed_fields_of_protocol_9_4(
     assert started[0][CTX] == {"script_head": script_head(), "config": CONFIG_DETAILS}
     assert all(MARKER not in line for line in lines)
 
-    access = [
-        r for r in records if r["event"] == "uvicorn.access" and "/health" in r["msg"]
-    ]
-    assert [r["request_id"] for r in access] == ids
+    assert not [r for r in records if r["event"] == "uvicorn.access"]
     assert ids[1] == "probe.a_b"
     for generated in (ids[0], ids[2], ids[3], ids[4]):
         assert GENERATED_ID.fullmatch(generated)
@@ -264,6 +265,8 @@ def test_a_500_carries_the_request_id_and_its_failure_line(
     Changed by DM-327: the server is given secrets of no connection (``{}``)
     -- the tests' ``conn-1`` would be an extra key, a line ``error`` of the
     start that is not a failure of a request.
+
+    Changed by DM-421: no line of the access log beside the failure's.
     """
     sent = [
         {"X-Request-ID": "probe-74.a_b"},
@@ -290,6 +293,5 @@ def test_a_500_carries_the_request_id_and_its_failure_line(
     # DM-410: the database is not there, and the feed's connection says it once
     assert [r["event"] for r in errors if r not in failed] == ["feed.listener_down"]
     assert [r for r in errors if r in failed] == failed
-    access = [r for r in records if r["event"] == "uvicorn.access"]
-    assert [r["request_id"] for r in access if FAILING_PATH in r["msg"]] == ids
-    assert all(" 500" in r["msg"] for r in access if FAILING_PATH in r["msg"])
+    assert not [r for r in records if r["event"] == "uvicorn.access"]
+    assert all(CTX not in r for r in failed)  # none was skipped
